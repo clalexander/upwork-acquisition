@@ -1,10 +1,10 @@
 # Upwork Acquisition Service: Architecture and Implementation Plan
 
-> Status: IN PROGRESS (Phase 0 complete, Phases 1 to 3 written and waiting for a first run; per-phase file allowlists and validation commands follow repository bootstrap by design)
+> Status: IN PROGRESS (Phase 0 complete; Phases 1 to 3 running since 2026-12-15 without the Claude steps, which wait for an Anthropic API key)
 >
-> Plan version: 0.4
+> Plan version: 0.5
 >
-> Revision: 7
+> Revision: 8
 >
 > Last updated: 2026-12-15
 >
@@ -20,7 +20,7 @@
 >
 > Current phase: Phases 1 to 3, first run
 >
-> Implementation authorization: all phases, in order, without stopping at acceptance gates; stop only when Chris's input is needed (Chris, 2026-12-15, SRC-011). Commits and pushes are approved. Dependency additions, container start/stop and every Upwork write still need approval
+> Implementation authorization: all phases, in order, without stopping at acceptance gates; stop only when Chris's input is needed (Chris, 2026-12-15, SRC-011). Commits and pushes, packages for this project and starting the Compose stack are approved (SRC-011, SRC-012). Every Upwork write still needs Chris's tap in Slack
 >
 > Supersedes: the ChatGPT "Upwork Acquisition Agent v9.1" (instructions only, not a plan)
 
@@ -130,9 +130,9 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | Phase | Conceptual Boundary | Test Scope | Dependencies | Risk | Status | Stage A (Types/APIs) | Stage B (Tests) | Stage C (Impl/Closeout) | Backlog Progress | Authorization | Acceptance |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0 | Feasibility spike: Upwork MCP from code | NONE (spike) | — | High (unknowns) | COMPLETE (go) | NOT APPLICABLE | NOT APPLICABLE | COMPLETE | 6 / 6 | Received 2026-12-14 | Not received |
-| 1 | Foundation, discovery, Slack basics (no Claude) | Rate lane reservation (TST-004) | Phase 0 go | Medium | IN PROGRESS | WRITTEN | WRITTEN | WRITTEN, NOT RUN | 0 / 12 | Received 2026-12-15 (SRC-011) | Not received |
-| 2 | Policy rewrite, seed strategy catalog, judgment pipeline | Policy engine and money math (TST-001, TST-002) | Phase 1 | Medium | IN PROGRESS | WRITTEN | WRITTEN | WRITTEN, NOT RUN | 0 / 14 active | Received 2026-12-15 (SRC-011) | Not received |
-| 3 | Revision loop, assisted submission, tracking, cutover | Submission guard (TST-003) | Phase 2 | High (writes) | IN PROGRESS | WRITTEN | WRITTEN | WRITTEN, NOT RUN | 0 / 12 | Received 2026-12-15 (SRC-011) | Not received |
+| 1 | Foundation, discovery, Slack basics (no Claude) | Rate lane reservation (TST-004) | Phase 0 go | Medium | IN PROGRESS | WRITTEN | WRITTEN | RUNNING | 0 / 12 | Received 2026-12-15 (SRC-011) | Not received |
+| 2 | Policy rewrite, seed strategy catalog, judgment pipeline | Policy engine and money math (TST-001, TST-002) | Phase 1 | Medium | IN PROGRESS | WRITTEN | WRITTEN | WRITTEN, NEEDS THE ANTHROPIC KEY | 0 / 14 active | Received 2026-12-15 (SRC-011) | Not received |
+| 3 | Revision loop, assisted submission, tracking, cutover | Submission guard (TST-003), proposal monitoring (TST-005) | Phase 2 | High (writes) | IN PROGRESS | WRITTEN | WRITTEN | PARTLY RUNNING | 0 / 17 | Received 2026-12-15 (SRC-011) | Not received |
 | 4 | Assisted submission (optional) | — | — | — | SUPERSEDED (merged into Phase 3, revision 2) | — | — | — | 0 / 0 active | — | — |
 | 5 | Strategy development workflow, evaluation and tuning | Guardrail validation in TST-002 | Phase 3 | Medium | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED | 0 / 8 active | Not received | Not received |
 
@@ -151,6 +151,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-009 | Chris, 2026-12-14 (fourth round) | Initiative | Private companion repository together with the local database for private content; strategies developed with Chris, drafted autonomously but raised with him, never activated autonomously; asked whether JSON is the right format for strategy state (answered: markdown with front matter, DEC-027) |
 | SRC-010 | Chris, 2026-12-14 (fifth round) | Initiative | Yes to Q-013 (service commits to the private clone); create both repositories; start Phase 0 |
 | SRC-011 | Chris, 2026-12-15 | Process | Approves all necessary commits and pushes; get the service working as fast as possible, stopping only when his input is needed |
+| SRC-012 | Chris, 2026-12-15 (second message) | Initiative | Log the errors and issues of every step that uses AI, with enough context to act on them later; separate the workflows, so analysis does not depend on a search having run; trigger workflows from Slack, with AI interpreting the message and choosing an action; a workflow that reviews active proposals, follows their state and suggests actions; a boost strategy that submits organically and boosts at the first sign that the client is active |
 
 ## Active Requirements
 
@@ -176,6 +177,10 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | FR-016 | A separate strategy analysis workflow, with its own versioned state (the strategy context), studies market data and outcomes and proposes new strategy context versions and settings recommendations | SRC-008 | — | SUPERSEDED by FR-017 and FR-018 (revision 4: strategies developed with Chris, draft by draft) |
 | FR-017 | A separate strategy analysis workflow, with its own state, drafts new, changed or retired strategies and settings recommendations from market data and outcomes, and raises each draft with Chris in Slack. Strategies are developed with Chris (discussion and revision in the draft's thread) and become active only when he accepts them | SRC-008, SRC-009 | Phase 5 acceptance; ANL cases | ACTIVE |
 | FR-018 | Chris can start a strategy draft himself (from an idea, or from a job thread) and can edit strategy files directly; every path goes through the same validation, and Claude-drafted changes need his acceptance | SRC-009 | Phase 5 acceptance; ANL-009, ANL-011 | ACTIVE |
+| FR-019 | Every problem in a step that uses Claude is recorded with what is needed to act on it: step, job, model, message, the exact prompt and input, the raw output, and a status. Repeats of an open issue are counted, not duplicated. Chris can list and report issues from Slack, and read them in full and resolve them from the command line | SRC-012 | Review; issue log self test | ACTIVE |
+| FR-020 | Chris can start any workflow and ask anything from Slack in plain words. Claude reads the message and picks from a fixed list of actions; the main ones also exist as `/upwork` commands | SRC-012 | Walkthrough in Slack | ACTIVE |
+| FR-021 | A separate workflow follows every submitted proposal: status, whether the client opened it, and the client's activity on the job. Changes lead to advice in Slack, such as boosting, preparing for a call or withdrawing | SRC-012 | MON cases; TST-005 | ACTIVE |
+| FR-022 | A boost can be planned for later: the proposal goes out without one, and the service offers the boost at the first sign that the client is active | SRC-012 | MON-005; first real attempt | ACTIVE |
 
 ### Domain and Data Requirements
 
@@ -201,7 +206,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | --- | --- | --- | --- | --- |
 | AR-001 | Claude used only for triage, assessment and drafting | SRC-002 | — | SUPERSEDED by AR-009 (revision 2) |
 | AR-002 | Totals, gates, economics, Connects and boost math, strategy applicability and parameter validation, dedup, expiry, counts and style checks are code | SRC-002, SRC-008 | Review; TST-001, TST-002 | ACTIVE |
-| AR-003 | Claude calls are single structured-output requests with no tools (no agent loop) | SRC-006, goal 2 | Review | ACTIVE |
+| AR-003 | Claude calls are single structured-output requests with no tools (no agent loop) | SRC-006, goal 2 | — | SUPERSEDED by AR-015 (revision 8) |
 | AR-004 | Model and effort are chosen per step and configurable | SRC-002 | Settings review | ACTIVE |
 | AR-005 | Upwork is reached through the official MCP server by a code MCP client | SRC-004 | Phase 0 findings | ACTIVE |
 | AR-006 | Runs locally under Docker Compose (app + database) | SRC-002 | Phase 1 acceptance | ACTIVE |
@@ -210,8 +215,10 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | AR-009 | Claude used only for triage, assessment, strategy, drafting, draft review, revisions and the weekly memo | SRC-002, SRC-007 | — | SUPERSEDED by AR-012 (revision 3) |
 | AR-010 | Policy prose lives in versioned markdown in git. Policy numbers and operational settings are seeded from a file and changed only by Chris from Slack, versioned in the database. The service never changes policy or settings on its own. Policy files live in the private companion repository (DEC-028) | SRC-003, SRC-007 | Review | ACTIVE |
 | AR-011 | The Slack app uses Socket Mode, so no public endpoint is exposed | SRC-007 | Review | ACTIVE |
-| AR-012 | Code orchestrates both workflows. Claude is used only for triage, assessment, drafting with strategy selection and application, draft review, revisions and answers in job threads, and the strategy analysis and strategy revise calls | SRC-002, SRC-008, SRC-009 | Review: no other Claude call sites | ACTIVE |
-| AR-013 | The job pipeline and the strategy analysis workflow are separate: separate triggers, separate state; the pipeline only reads active strategies | SRC-008 | Review | ACTIVE |
+| AR-012 | Code orchestrates both workflows. Claude is used only for triage, assessment, drafting with strategy selection and application, draft review, revisions and answers in job threads, and the strategy analysis and strategy revise calls | SRC-002, SRC-008, SRC-009 | — | SUPERSEDED by AR-015 (revision 8) |
+| AR-013 | The job pipeline and the strategy analysis workflow are separate: separate triggers, separate state; the pipeline only reads active strategies | SRC-008 | — | SUPERSEDED by AR-014 (revision 8) |
+| AR-014 | Discovery, analysis, proposals and (Phase 5) strategy analysis are independent workflows. They share the database and the Upwork gateway, never call or wait for each other, and each can be paused alone. A job can enter analysis from a feed, a search, an invitation or Chris | SRC-008, SRC-012 | Review | ACTIVE |
+| AR-015 | Code orchestrates every workflow. The workflow steps call Claude with a single structured-output request and no tools. Only the command step, which handles Chris's own messages, gives Claude tools: the fixed action list of FR-020, with a limited number of rounds. No action can create or confirm an Upwork preview | SRC-002, SRC-006, SRC-012 | Review: call sites of `ask` and `act` | ACTIVE |
 
 ### Operational Requirements
 
@@ -235,11 +242,11 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | --- | --- | --- | --- | --- |
 | SR-001 | No Upwork write without Chris's explicit approval of that action; preview and submit are separate approvals; no Connects spent without approval | SRC-003 | Review; TST-003 | ACTIVE |
 | SR-002 | Background code in V1 holds no write path to Upwork | SRC-003 | — | SUPERSEDED by SR-007 (revision 2) |
-| SR-003 | Job and client text is untrusted data; Claude calls have no tools; outputs are schema-validated | SRC-006 | Review | ACTIVE |
+| SR-003 | Job and client text is untrusted data and is marked as such in every prompt. Workflow steps have no tools. The command step's tools can read stored data, start workflows and change how the service treats a job, but nothing on Upwork (revision 8). Outputs are schema-validated | SRC-006, SRC-012 | Review | ACTIVE |
 | SR-004 | Secrets (Anthropic key, Upwork OAuth tokens, Slack tokens) stay out of the repo and logs | SRC-005 | Review; `.gitignore` | ACTIVE |
 | SR-005 | Only Chris's Slack user ID can trigger actions | SRC-002 | Review; TST-003 | ACTIVE |
 | SR-006 | Drafts never invent claims; every factual claim maps to the evidence register | SRC-003 | Draft check in code | ACTIVE |
-| SR-007 | Upwork writes happen only on the interactive submission path, from Chris's Slack button presses. Its allowlist is the reads Upwork requires first (`find_jobs get`, `list_freelancer_proposals invitations` and `list`), `manage_proposals create` (preview) and `confirm_preview` with type `proposal`. Every other write, `acknowledge_policy` included, is refused in code (revision 7). Background code cannot call any of these write operations | SRC-003, SRC-007 | Review; TST-003 | ACTIVE |
+| SR-007 | Upwork writes happen only on the interactive submission path, from Chris's Slack button presses. Its allowlist is the reads Upwork requires first (`find_jobs get`, `list_freelancer_proposals invitations` and `list`), `manage_proposals create` (preview), `manage_proposals edit` with nothing but a proposal and a boost (preview, revision 8), and `confirm_preview` with type `proposal` or `proposal_edit_terms`. Every other write, `acknowledge_policy` included, is refused in code. Background code and Claude's actions cannot call any of these write operations | SRC-003, SRC-007, SRC-012 | Review; TST-003 | ACTIVE |
 | SR-008 | Free-text Slack messages never trigger an Upwork write or Connects spend; only buttons bound to a specific preview do | SRC-007 | Review; TST-003 | ACTIVE |
 | SR-009 | A preview is confirmed at most once, only while unexpired, and only if the stored terms hash equals the terms Chris was shown | SRC-003 | TST-003 | ACTIVE |
 | SR-010 | The public repository holds code, templates, synthetic fixtures and docs only: no secrets, no real policy, evidence register, settings values, strategies or analysis context, and no real Upwork job or client data (third-party personal data) | SRC-008 | Review before every push; secret scan | ACTIVE |
@@ -251,7 +258,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | --- | --- | --- | --- | --- |
 | TR-001 | Each phase's test scope is set by Chris before that phase starts | SRC-005 | Answered: minimal, necessary only (SRC-007) | ACTIVE |
 | TR-002 | Build, typecheck, lint and format run at phase gates even though V1 code is not reviewed closely | SRC-005 | Gate evidence | ACTIVE |
-| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation. Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
+| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation, TST-005 proposal monitoring rules (revision 8). Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
 
 ### Process Requirements
 
@@ -297,6 +304,9 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | AC-013 | The analysis workflow produces a schema-valid proposed strategy context; activation switches new drafts to it | FR-016, DR-009, DR-010 | — (SUPERSEDED by AC-015) |
 | AC-014 | The public repository contains none of the SR-010 content, and neither repository contains SR-011 data | SR-010, SR-011 | Review and secret scan at each phase closeout |
 | AC-015 | Analysis runs raise each strategy draft in Slack; Chris can discuss, revise, accept or reject each one; only accepted drafts change strategy files; new job drafts use the accepted revision while earlier submissions keep their recorded snapshot | FR-017, FR-018, DR-011, DR-012 | Phase 5 walkthrough |
+| AC-016 | A failed or poor Claude result leaves an issue that explains it without needing the logs | FR-019 | Review of the first real issues |
+| AC-017 | Chris analyzes a job from a pasted link, asks about a proposal and changes a draft, each in plain words in Slack | FR-020 | Walkthrough |
+| AC-018 | A change on a submitted proposal reaches Chris within about an hour of Upwork publishing it, and a planned boost is offered at the first sign of activity | FR-021, FR-022 | First real case |
 
 ## Assumptions
 
@@ -311,6 +321,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | ASM-007 | Chris can create a custom Slack app with Socket Mode in the Synaptech workspace | Chris confirmed, 2026-12-14 | — | Resolved |
 | ASM-008 | Upwork previews expire; expiry is readable from `get_preview` | v9 policy mentions preview expiry | Confirm on stale preview | Phase 0 tool help; SUB-006 |
 | ASM-009 | A strategy analysis needs no exploratory data fetching: code-computed aggregates plus rate insights are enough for one Claude call | Design | Analysis too shallow | Drift guard; revisit in Phase 5 |
+| ASM-010 | A boost can still be added hours or days after a proposal was submitted | The MCP server documents `manage_proposals edit` with a boost "for a limited time after a proposal is submitted"; the Help Center says it is not possible at all | Planned boosts (FR-022) never go through, and the default must be to boost when submitting | First real attempt; a refusal is shown to Chris |
 
 ## Material Open Questions
 
@@ -383,45 +394,37 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 ```mermaid
 flowchart LR
   subgraph compose["Docker Compose (Chris's PC now, in-house server later)"]
-    subgraph pipeline["Job pipeline"]
-      SCH[Scheduler] --> POL[Pollers: feed, search, account, proposals]
-      WRK[Pipeline worker]
-    end
-    subgraph analysis["Strategy analysis workflow"]
-      ANS[Analysis runner] --> AGG[Aggregates: market and outcomes]
-    end
-    POL --> GW[Upwork gateway: lanes, reservation, cooldowns, allowlists]
-    WRK --> GW
-    ANS --> GW
-    GW -->|MCP over HTTPS, OAuth| UP[(mcp.upwork.com)]
-    POL --> DB[(Postgres: job pipeline state)]
-    WRK --> DB
-    AGG --> DB
-    ANS --> SC[(Private repo: strategies/*.md, analysis/context.md)]
-    WRK -->|reads active strategies| SC
-    WRK --> LLM[Claude gateway: structured outputs, caching, budget]
-    ANS --> LLM
-    LLM -->|Messages API| AN[(Anthropic API)]
-    WRK --> PE[Policy engine and money math]
-    ANS --> PE
-    WRK --> SL[Slack adapter]
-    ANS --> SL
-    SL <-->|Socket Mode| SK[(Slack, Synaptech)]
-    SL --> ACT[Action handlers]
-    ACT --> SUB[Submission service: interactive lane only]
+    DIS["Discovery: feed, searches, invitations"] --> DB[(Postgres)]
+    ANA["Analysis: screen, triage, detail, assess, draft, notify"] <--> DB
+    PRO["Proposals: sync, watch, advise"] <--> DB
+    CMD["Commands: Chris's messages to actions"] <--> DB
+    STR["Strategy analysis (Phase 5)"] <--> DB
+    DIS & ANA & PRO --> GW[Upwork gateway: lanes, reservation, allowlists]
+    ANA & PRO & CMD & STR --> LLM[Claude gateway: structured outputs, caching, daily cap]
+    LLM --> ISS[(AI issue log)]
+    ANA --> PE[Policy engine and money math]
+    PRO --> PE
+    ANA -->|reads active strategies| SC[(Private repo: policy, strategies, analysis context)]
+    SL[Slack adapter] --> CMD
+    ANA & PRO & CMD --> SL
+    SL -->|buttons only| SUB[Submission service: interactive lane]
     SUB --> GW
-    ACT --> SET[Settings service]
-    ACT -->|write accepted draft| SC
   end
+  GW -->|MCP over HTTPS, OAuth| UP[(mcp.upwork.com)]
+  LLM -->|Messages API| AN[(Anthropic API)]
+  SL <-->|Socket Mode| SK[(Slack, Synaptech)]
 ```
 
 Components:
 
-- **Scheduler**: in-process timers per source with day and night cadences from settings; also triggers the analysis runner on its own schedule.
-- **Pollers**: call Upwork through the gateway's background lanes, store observations, upsert jobs, advance high-water marks.
+- **Runner**: one process runs every workflow, because they share one Upwork rate budget. Each regular read has its own cadence; each step takes work from the database as soon as there is some. Workflows are paused one by one (AR-014).
+- **Discovery**: reads the feed, searches and invitations on the background lanes and stores new jobs. It knows nothing about what happens to them.
 - **Upwork gateway**: the only code that talks to Upwork. One MCP client session, OAuth token storage and refresh, per-lane allowlists (background lanes: read tools only; interactive lane: SR-007 list), lane budgets with interactive priority, cooldown handling, and a call audit row per request.
-- **Pipeline worker**: claims jobs by stage and runs the next step. Steps are idempotent and resumable. Reads, never writes, the strategy catalog.
-- **Analysis runner**: the separate strategy analysis workflow. Builds aggregates from the database (and `get_rate_insights` on the background account lane), reads the analysis context, makes one Claude call, validates the drafts, stores them, updates the analysis context, and raises each draft with Chris.
+- **Analysis**: claims jobs by stage and runs the next step, wherever the job came from. Steps are idempotent and resumable. Reads, never writes, the strategy catalog.
+- **Proposals**: syncs the proposal list, looks at each live proposal when it is due, records changes as events, and has Claude advise on them (MON cases).
+- **Commands**: turns Chris's Slack messages into actions (FR-020). The same action code serves buttons and `/upwork` commands.
+- **AI issue log**: every problem of a Claude step, with its context (FR-019).
+- **Strategy analysis runner** (Phase 5): the separate strategy analysis workflow. Builds aggregates from the database (and `get_rate_insights` on the background account lane), reads the analysis context, makes one Claude call, validates the drafts, stores them, updates the analysis context, and raises each draft with Chris.
 - **Strategy store**: loads and validates `strategies/*.md` (front matter against the JSON Schema), keeps the last good set if a file is invalid, and writes accepted drafts (DEC-030).
 - **Claude gateway**: the only code that calls Anthropic. Structured outputs validated against schemas, prompt caching of the static policy prefix, refusal fallback, usage and cost per call, daily cap.
 - **Policy engine and money math**: pure functions for gates, score, disposition, economics, Connects, boost ceiling, strategy applicability, parameter validation, analysis guardrails and draft checks. No I/O.
@@ -429,7 +432,7 @@ Components:
 - **Submission service**: the only code that calls Upwork write operations, reachable only from action handlers.
 - **Settings service**: versioned settings; a change triggers re-evaluation (LOOP-008).
 
-Dependency direction: pollers, worker, analysis runner and handlers depend on gateways, the policy engine, settings and the strategy store; the policy engine depends on nothing.
+Dependency direction: workflows and Slack handlers depend on the gateways, the policy engine, settings and the strategy store; the policy engine depends on nothing.
 
 ## Settled Design Decisions
 
@@ -463,10 +466,14 @@ Dependency direction: pollers, worker, analysis runner and handlers depend on ga
 | DEC-026 | Public repository with private content kept elsewhere (pending Q-011) | — | — | — | SUPERSEDED by DEC-028 (revision 4, Q-011 answered) |
 | DEC-027 | Strategy state is markdown, not JSON: one file per strategy with YAML front matter for the fields code needs (applicability, pricing and bidding bounds, status, revision, default flag) and a markdown body for the prose (positioning, opening, proof points, client questions, risk reversal, rationale, evidence). The analysis context is a plain markdown document. Claude returns front matter fields as structured output and the body as markdown; code writes the file, so the model never hand-writes YAML | Code needs exact fields to filter and validate; Chris and Claude work in prose; markdown reads, edits and diffs well in git; prose inside JSON is escaped and hard to read or edit | All JSON (unreadable prose, painful edits); all markdown (code would have to parse prose to filter and validate) | Front matter schema and loader in Phase 2 | Front matter grows beyond simple fields |
 | DEC-028 | Private companion repository `upwork-acquisition-private`, cloned into the gitignored `private/` folder and mounted into the container, holds policy prose, the evidence register, the settings seed, strategies and the analysis context. Runtime data stays in the local Postgres; real Upwork fixtures and database backups stay in the gitignored `data/` folder. This plan stays in the public repository with policy numbers replaced by setting names when first committed | Chris's answer to Q-011; keeps business terms and third-party data out of the public repository; one home for each number (the settings seed) | Local folder without history; everything public | Two repositories; the container needs read access to the private clone (and write access per DEC-030) | Hosting moves |
-| DEC-029 | The strategy analysis workflow is separate from the job pipeline: its own schedule (weekly, plus `/upwork analyze`), its own state (strategy files and analysis context, plus its own draft tables), one Claude call over code-computed aggregates, code guardrails. Strategies are developed with Chris: each draft, from an analysis run or started by Chris, is raised as its own Slack message with Accept, Reject and Discuss; thread replies go to a strategy revise step; nothing becomes active without Accept; his reasons go to the decision log | Chris's direction: strategies are developed with his input, drafted autonomously but raised with him; keeps the per-job path fast and cheap | Whole-version activation; autonomous activation within guardrails | More Slack interactions; strategies change one reviewed piece at a time | When the details are worked through with Chris before Phase 5 |
+| DEC-029 | The strategy analysis workflow is separate from the job pipeline: its own schedule (weekly, plus `/upwork strategy analyze`), its own state (strategy files and analysis context, plus its own draft tables), one Claude call over code-computed aggregates, code guardrails. Strategies are developed with Chris: each draft, from an analysis run or started by Chris, is raised as its own Slack message with Accept, Reject and Discuss; thread replies go to a strategy revise step; nothing becomes active without Accept; his reasons go to the decision log | Chris's direction: strategies are developed with his input, drafted autonomously but raised with him; keeps the per-job path fast and cheap | Whole-version activation; autonomous activation within guardrails | More Slack interactions; strategies change one reviewed piece at a time | When the details are worked through with Chris before Phase 5 |
 | DEC-031 | The boost amount is set from live bids when Chris taps Prepare: a first preview without a boost shows the bids, and a second one carries the lowest bid that takes a top slot, if it fits the ceiling. Chris can fix an amount in Edit terms | Upwork shows live bids only in the preview and refuses lower bids (phase-0-findings.md) | Amount chosen at draft time | Two preview calls for boosted proposals; only the last preview can be confirmed | Upwork shows bids elsewhere |
 | DEC-032 | Seed strategies start in `strategies/proposed/`. The service raises each one in Slack with Accept and Reject, and Accept moves the file into the active catalog. Drafting waits until a default strategy is accepted | Nothing becomes active without Chris's Accept (FR-017), and the first run needs no separate session | Activating the seeds directly | Qualified jobs wait until Chris accepts | Phase 5 adds discussion in the thread |
 | DEC-033 | Node 24 runs the TypeScript sources directly; `typescript` is used only for checking types; tests use `node:test` | No build step and fewer packages for V1 | tsx, tsdown, Vitest | Only erasable TypeScript syntax | The service outgrows it |
+| DEC-034 | Workflows are separate modules in one process that meet only in the database | Upwork's rate budget and the MCP session must be shared, and a job's stage already says what is next | One container per workflow; a queue | Nothing can call across workflows | The stack moves to several hosts |
+| DEC-035 | Chris's messages go to Claude with a fixed list of actions as tools. Actions that touch Upwork's write side only post a button | Plain words cover requests nobody planned a command for, and a misread message can never spend Connects | Only slash commands; a classifier with one action per message | One more Claude step, at low effort | Misread messages are common in the issue log |
+| DEC-036 | Client activity is read from Upwork's proposal insights (proposals opened, shortlisted, messaged), right after their hourly recalculation, and from the job's activity (interviewing, offers, hires) | It is the only activity signal the official server gives; there is no "client is online" | Polling the job page more often | Up to about an hour of delay | Upwork adds a faster signal |
+| DEC-037 | Boosts on submitted proposals keep two taps (Prepare, then Confirm), also when the boost was planned in advance | Chris has not approved unattended spending | Boosting automatically up to the limit | Chris's reaction time is part of the delay | Chris pre-approves planned boosts |
 | DEC-030 | When Chris accepts a strategy draft, or an analysis run updates the context document, the service writes the file and commits it in the private clone with a message naming the change; pushing stays with Chris (Q-013 approved) | History and rollback for every strategy change without manual steps | Service never commits (Chris commits by hand); service also pushes | The container needs git and a commit identity for the private clone only | Q-013 answer |
 
 ## Domain Model
@@ -489,6 +496,10 @@ Dependency direction: pollers, worker, analysis runner and handlers depend on ga
 | `upwork_call` | Audit and rate accounting | `lane`, `tool`, `action`, `params_hash`, `started_at`, `duration_ms`, `status`, `error_code`, `trace_id` |
 | `llm_call` | Claude usage and cost | `step`, `job_id`, `model`, `effort`, token counts, `cost_usd`, `latency_ms`, `stop_reason`, `prompt_version` |
 | `account_snapshot` | Dashboard state | `connects_balance`, `summary`, `observed_at` |
+| `proposal_snapshot` | What Upwork showed for a proposal at one look | `proposal_id`, `state` (JSONB: status, viewed, counts of proposals, opened, shortlisted, messaged, interviewing, offers, hires), `observed_at` |
+| `proposal_event` | A change between two looks, or a review Chris asked for | `proposal_id`, `type`, `detail`, `created_at`, `handled_at` |
+| `command` | A message from Chris and what was done with it | `text`, `thread_ts`, `job_id`, `status`, `actions`, `reply`, `finished_at` |
+| `ai_issue`, `ai_prompt` | Problems of Claude steps (FR-019), and the prompts they happened with | `type`, `step`, `job_id`, `message`, `context` (JSONB), `fingerprint`, `occurrences`, `status`, `resolution` |
 | `analysis_run` | Audit of analysis workflow runs | `id`, `trigger` (`schedule`, `command`), `started_at`, `input_summary`, `drafts_raised`, `context_commit`, `status`, `error` |
 | `strategy_draft` | A strategy change under discussion | `id`, `analysis_run_id` (nullable), `source` (`analysis`, `chris`), `type` (`add`, `change`, `retire`), `target_strategy_id`, `base_revision`, `revision` (of the draft), `front_matter` (JSONB), `body` (markdown), `rationale`, `evidence_basis`, `status` (`raised`, `discussing`, `accepted`, `rejected`, `stale`), `decision_reason`, `slack_ref` |
 
@@ -581,6 +592,7 @@ Seeded from the v9 commercial policy; evidence and sample sizes are added as out
 | `submitted` | Proposal sync links the application | `monitoring` | — |
 | `monitoring` | Proposal sync | `closed` on terminal outcome | — |
 | `closed` | Chris reopens | `awaiting_user` (after refresh if stale) | — |
+| `closed` | Proposal sync finds a live proposal for it | `monitoring` | — |
 | any (not submitted) | Listing closed or too old | `closed` with disposition `closed` or `expired` | — |
 
 (Revision 3 removed `strategy_queued`; selection and application happen in `draft_queued`.)
@@ -625,7 +637,7 @@ Details are worked through with Chris before Phase 5 (Chris, revision 4). These 
 
 | Case ID | Condition | Result |
 | --- | --- | --- |
-| ANL-001 | Weekly schedule (default Monday 06:00 ET) or `/upwork analyze` | Run starts; only one run at a time |
+| ANL-001 | Weekly schedule (default Monday 06:00 ET) or `/upwork strategy analyze` | Run starts; only one run at a time |
 | ANL-002 | Run starts | Code computes aggregates: market (jobs seen by category, budgets and rates, proposals tiers at discovery, client quality, posting times), outcomes by strategy and features (sample sizes included), Connects and boost spend, Chris's strategy switches and edits; fetches `get_rate_insights` for key categories on the background account lane |
 | ANL-003 | Too few new outcomes since the last run (setting, default 10) | Market-only analysis; no outcome-based drafts |
 | ANL-004 | Claude returns drafts | Each draft is validated: front matter matches the schema; pricing cannot go below the floor; boost rules stay within policy caps; no new evidence claims; a default strategy remains; insights are labeled correlational with their basis. An invalid draft gets one retry, then is dropped and reported in the run summary |
@@ -652,6 +664,7 @@ Details are worked through with Chris before Phase 5 (Chris, revision 4). These 
 | BOOST-008 | Live competitive bid data exposed by Upwork (U-008) | Recommend the lowest bid that reaches the target slot if ≤ ceiling; otherwise organic |
 | BOOST-009 | No live bid data | The applied strategy's bidding rule sets the amount; code clamps to the ceiling; card says "final auction check needed" |
 | BOOST-010 | Balance − base reserve ≤ 0 | Boost 0, and the card warns that Connects are low |
+| BOOST-011 | Boost timing: the strategy's `boost` (`never`, `when_eligible`, `when_client_active`), or Chris's choice on the card, which wins | `when_client_active` submits with boost 0 and keeps the limit for later (MON-005) |
 
 USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Connects cost × reserved applications (setting, default 10).
 
@@ -672,6 +685,20 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | SUB-011 | Upwork requires `acknowledge_policy` | Shown to Chris with its text; Chris acknowledges it on upwork.com (revision 7: the service does not call it) |
 | SUB-012 | The preview asks screening questions the draft does not answer | No preview is kept; the questions go to a redraft; Chris taps Prepare again |
 | SUB-013 | Confirm returns or fails | The proposal list is read back; the job counts as submitted if Upwork lists it, or if Upwork accepted the confirm without objection |
+| SUB-014 | The boost is planned for later (BOOST-011) | The preview carries no boost and says so |
+| SUB-015 | Chris taps Prepare a boost for a submitted proposal | `manage_proposals edit` with the limit, then with the lowest bid that takes a top slot; Confirm spends it, once; the proposal is read back |
+| SUB-016 | The bid needed is over the limit | Nothing is kept; Chris can name a higher amount |
+
+### Proposal Monitoring Rules (proposals workflow)
+
+| Case ID | Condition | Result |
+| --- | --- | --- |
+| MON-001 | A look differs from the last one | One event per kind of change. The first look is only a baseline, and numbers Upwork did not give are never a change |
+| MON-002 | The client opened, shortlisted, messaged, invited or started interviewing applicants since the last look | The client counts as active. More proposals, an offer, a hire or a closed job do not |
+| MON-003 | Already boosted, opened by the client, someone hired, job closed, not waiting any more, or over 7 days old | A boost cannot help, so none is suggested |
+| MON-004 | Cadence (setting `monitor`) | Up to 7 days old: hourly, just after Upwork recalculates its numbers. Older: twice a day. After 30 days: no longer watched |
+| MON-005 | The client is active, and the boost was planned for this moment | Offered to Chris at once, without waiting for advice and also in quiet hours |
+| MON-006 | Other events, or Chris asks for a review | Claude advises (wait, boost, prepare for a call, answer the client, consider withdrawing, stop following); Chris hears only what is worth telling. Held in quiet hours |
 
 ### Revision Loop Rules (action handlers)
 
@@ -736,8 +763,10 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | Revise | Job pipeline | `claude-opus-5-5` | high | Current draft, applied strategy, job, thread history, Chris's reply | `type` (`answer`, `revision`), answer text or revised draft fields | LOOP-001; check or review failure |
 | Strategy analysis | Analysis workflow | `claude-opus-5-5` | high | Active strategies, the analysis context, code-computed aggregates (ANL-002), rate insights, commercial rubric | `drafts[]` (each: `type` add, change or retire; target ID; front matter fields; body markdown; rationale; evidence basis), context updates (insights, hypotheses, questions for Chris), settings recommendations | ANL-001 |
 | Strategy revise | Analysis workflow | `claude-opus-5-5` | high | The draft, its thread, the current strategy, the analysis context, Chris's message or idea | `type` (`answer`, `revision`), answer text or revised draft fields | ANL-009, ANL-010 |
+| Advise | Proposals | `claude-opus-5-5` | medium | The changes on up to a batch of proposals, their last looks, terms, letter, job and the boost limit from code | Per proposal: action, reason, whether it is worth telling Chris | MON-006 |
+| Command | Commands | `claude-opus-5-5` | low | Chris's message, the conversation, the job of the thread | Action calls (FR-020) and a short reply | A Slack message |
 
-- Requests use structured outputs (`output_config.format`), never forced tool choice. Opus requests set effort explicitly (its default is `medium`), enable server-side refusal fallback, and check `stop_reason` before reading content. Long outputs stream.
+- Except for the command step (AR-015), requests use structured outputs (`output_config.format`), never forced tool choice. Opus requests set effort explicitly (its default is `medium`), enable server-side refusal fallback, and check `stop_reason` before reading content. Long outputs stream.
 - The static prefix (policy, profile, evidence, writing guide, active strategies) comes first and is cached; per-job content follows. An accepted strategy change changes the prefix once.
 - Draft checks in code: no em dashes; no "not only … but also"; word count in the policy band (80–150 default, up to 200 for complex jobs, client instructions override); every claim in `claim_audit` references an evidence ID at level L0–L2; the opening does not start with title, years, JSS or earnings; no availability statement unless provided (Q-006). A failure triggers one revise call listing the violations.
 - Credentials: the container reads `ANTHROPIC_API_KEY` from `.env`. For local scripts outside the container, `ant auth login` also works. If Claude Code warns that its own `/login` is expiring, run `/login` first so Claude Code does not switch to the Console sign-in.
@@ -760,12 +789,12 @@ Assumptions: 150 new distinct jobs/day; 25 reach assessment; 10 qualify for draf
 
 - **Where:** the Synaptech workspace. Job cards, digests, strategy drafts and system alerts go to Chris directly from the app (default); a private channel is a setting.
 - **Job card** (parent message): linked title, verdict and score, age, competition, client summary, applied strategy (name, version, one-line fit), recommended terms, Connects base + boost and USD, conditions and flags, stale marker if any. Buttons: Prepare on Upwork, Revise draft, Edit terms, Switch strategy (menu of applicable strategies), Skip, Details. An interest selector (1–5) adjusts boost.
-- **Thread:** the applied strategy and parameters, the cover letter and screening answers (copyable), a claim audit summary, the client-lens notes, and change history. Replying in the thread is how Chris gives free-form feedback or asks why (LOOP-001).
+- **Thread:** the applied strategy and parameters, the cover letter and screening answers (copyable), a claim audit summary, the client-lens notes, and change history. Replying in the thread is how Chris gives free-form feedback or asks why (LOOP-001). A message anywhere else in the conversation is a request in plain words (FR-020).
 - **Modals:** Edit terms; Edit draft (letter and answers editable); Skip (reason, exclude client or keyword); Provide fact; Details (requirements map, factor ratings, economics, boost math, strategy facts).
 - **Submission:** Prepare posts the official preview into the thread with Confirm submit and Cancel (SUB cases). The card then shows Submitted.
 - **Strategy drafts:** each draft is its own message: what changes and why, evidence with sample sizes, a before/after view for changes, and Accept, Reject (optional reason) and Discuss. Replying in its thread discusses and revises it. `/upwork strategy new <idea>`, or "Make this a strategy" in a job thread, starts a draft from Chris's idea. Settings recommendations come separately, each with Apply.
 - **App Home:** queues (needs you, preview ready, submitted awaiting response), today's numbers, Connects balance, Claude spend, source health, active strategies and open drafts, and buttons for Settings, Strategies, Analyze now and Pause/Resume.
-- **`/upwork` command:** `status`, `pause`, `resume`, `settings`, `reload`, `reassess`, `analyze`, `strategies`, `strategy new <idea>`, `exclude <keyword>`, `reopen <job>`.
+- **`/upwork` command:** `status`, `analyze <job link>`, `proposals`, `issues`, `strategies`, `settings`, `reload`, `digest`, `exclude <keyword>`, `pause` and `resume` with an optional workflow; anything else is read as plain words. Phase 5 adds `reassess`, `strategy new <idea>` and the strategy analysis trigger.
 - A redraft edits the existing card and posts the new draft in the thread; it does not create a new card.
 
 ### Events
@@ -776,12 +805,13 @@ Assumptions: 150 new distinct jobs/day; 25 reach assessment; 10 qualify for draf
 | N-002 | `apply` or `optional_apply` with score 70–79 | Normal | Immediate; held in quiet hours |
 | N-003 | `conditional_apply` | Normal | Immediate; held in quiet hours |
 | N-004 | Invitation received | High | Immediate |
-| N-005 | Proposal status change (viewed, interview, offer, hire) | Low | Digest (Upwork alerts are real-time) |
+| N-005 | Proposal news (opened, shortlisting, interviews, hire, status change) with advice | Normal | When the advice says it is worth telling; held in quiet hours |
 | N-006 | System problem (auth expired, persistent throttle, budget cap, stalled source, error spike, failed analysis run) | High | Immediate |
 | N-007 | Daily digest | Low | 08:00 ET |
 | N-008 | Preview ready | High | In the job thread |
 | N-009 | Submission result | High | Card update and thread message |
 | N-010 | Strategy drafts raised (replaces the weekly memo) | Normal | After each analysis run; held in quiet hours |
+| N-011 | Time for a planned boost (MON-005) | High | Immediate |
 
 ## Hosting and Uptime
 
@@ -828,6 +858,7 @@ Test scope (answered by Chris: minimal, necessary only):
 | TST-002 | Money math: economics, BOOST-001 to BOOST-010, Connects reserve, STRAT-001 and STRAT-004 (applicability and parameter validation), ANL-004 guardrails | 2 (ANL-004 in 5) | Wrong results spend Connects or underprice |
 | TST-003 | Submission guard: SUB-001 to SUB-011, write operations unreachable from background code, actor check | 3 | Prevents unapproved writes and double submission |
 | TST-004 | Lane reservation: background pauses and yields to interactive calls | 1 | Chris must never be blocked from submitting |
+| TST-005 | Proposal monitoring: MON-001 to MON-004 and boost timing (BOOST-011) | 3 | Wrong results offer boosts that cannot help, or miss the moment |
 
 No other unit tests in V1. Phase 5 builds an evaluation set for the Claude steps.
 
@@ -859,17 +890,17 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 
 | Task ID | Task | Requirements | Deliverable | Status |
 | --- | --- | --- | --- | --- |
-| P1-T001 | Bootstrap: TypeScript, pnpm scripts, Dockerfile, Compose (app + Postgres, private repository and local data folder mounted), `.env.example` | AR-006, TR-002, SR-010 | Runnable skeleton | WRITTEN, NOT RUN |
-| P1-T002 | Settings seed file (in the private repository) with a public `*.example` template, and source categories | AR-010, SR-010 | Seed, template and loader | WRITTEN, NOT RUN |
-| P1-T003 | Schema and migrations for `job`, `observation`, `source_state`, `upwork_call`, `account_snapshot`, `exclusion`, `settings_version` | DR-001–008 | Migrations | WRITTEN, NOT RUN |
-| P1-T004 | Upwork gateway: MCP client, token store, `pnpm auth:upwork`, per-lane allowlists, limiter, cooldowns, call audit | AR-005, OR-004, SR-007 | Gateway module | WRITTEN, NOT RUN |
-| P1-T005 | Pollers: feed, search rotation, account; day/night cadence; high-water marks; paging rules; observation storage; upsert | FR-001, OR-001, OR-007, OR-009 | Pollers | WRITTEN, NOT RUN |
-| P1-T006 | Prefilter: DISP-001 to DISP-003 | AR-002 | Policy engine module | WRITTEN, NOT RUN |
-| P1-T007 | Slack app: manifest (Chris creates the app in Synaptech), Socket Mode connection, direct messages to Chris (channel optional), system alerts N-006, shadow digest, App Home skeleton | FR-004, FR-012, AR-011, OR-006 | Slack adapter | WRITTEN, NOT RUN |
+| P1-T001 | Bootstrap: TypeScript, pnpm scripts, Dockerfile, Compose (app + Postgres, private repository and local data folder mounted), `.env.example` | AR-006, TR-002, SR-010 | Runnable skeleton | RUNNING |
+| P1-T002 | Settings seed file (in the private repository) with a public `*.example` template, and source categories | AR-010, SR-010 | Seed, template and loader | RUNNING |
+| P1-T003 | Schema and migrations for `job`, `observation`, `source_state`, `upwork_call`, `account_snapshot`, `exclusion`, `settings_version` | DR-001–008 | Migrations | RUNNING |
+| P1-T004 | Upwork gateway: MCP client, token store, `pnpm auth:upwork`, per-lane allowlists, limiter, cooldowns, call audit | AR-005, OR-004, SR-007 | Gateway module | RUNNING |
+| P1-T005 | Pollers: feed, search rotation, account; day/night cadence; high-water marks; paging rules; observation storage; upsert | FR-001, OR-001, OR-007, OR-009 | Pollers | RUNNING |
+| P1-T006 | Prefilter: DISP-001 to DISP-003 | AR-002 | Policy engine module | RUNNING |
+| P1-T007 | Slack app: manifest (Chris creates the app in Synaptech), Socket Mode connection, direct messages to Chris (channel optional), system alerts N-006, shadow digest, App Home skeleton | FR-004, FR-012, AR-011, OR-006 | Slack adapter | RUNNING |
 | P1-T008 | Health endpoint, logs, nightly backup | OR-006 | Ops | WRITTEN, NOT RUN |
 | P1-T009 | Update this plan with measured volumes and cadence | — | Plan revision | NOT STARTED |
-| P1-T010 | Interactive lane reservation and background pause (DEC-018) with TST-004 | OR-008 | Gateway feature + test | WRITTEN, NOT RUN |
-| P1-T011 | Settings service: versioned settings seeded from file, read by all components | AR-010, DR-008 | Settings module | WRITTEN, NOT RUN |
+| P1-T010 | Interactive lane reservation and background pause (DEC-018) with TST-004 | OR-008 | Gateway feature + test | RUNNING |
+| P1-T011 | Settings service: versioned settings seeded from file, read by all components | AR-010, DR-008 | Settings module | RUNNING |
 | P1-T012 | Restart and clock-jump handling: catch-up, Slack reconnect | OR-010 | Resilience | WRITTEN, NOT RUN |
 
 ### Phase 2: Policy Rewrite, Seed Strategy Catalog and Judgment Pipeline
@@ -905,7 +936,7 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | --- | --- | --- | --- |
 | P3-T001 | Button and modal actions with identity check: skip with reason and exclusions, provide fact, set interest, mark submitted (manual path), reopen | FR-005, FR-009, SR-005 | WRITTEN, NOT RUN |
 | P3-T002 | Redraft flows for facts, strategy switch and terms edits (LOOP-002, -003, -005; STRAT-005) | FR-009, FR-015 | WRITTEN, NOT RUN |
-| P3-T003 | Proposal sync to `application` with strategy ID, revision, hash, snapshot, parameters and features | FR-006, DR-012 | WRITTEN, NOT RUN |
+| P3-T003 | Proposal sync to `application` with strategy ID, revision, hash, snapshot, parameters and features | FR-006, DR-012 | RUNNING |
 | P3-T004 | Invitation priority path | FR-002 | WRITTEN, NOT RUN |
 | P3-T005 | Daily digest N-007 | FR-007 | WRITTEN, NOT RUN |
 | P3-T006 | Weekly triage recall sample (rejected jobs rechecked by Opus) | DEC-007 | NOT STARTED |
@@ -915,6 +946,11 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T010 | Thread replies → revise step (LOOP-001, LOOP-010); edit-draft modal (LOOP-004) | FR-009 | WRITTEN, NOT RUN |
 | P3-T011 | Settings modal, re-evaluation of active jobs (LOOP-008), `/upwork` commands, App Home dashboard | FR-012, FR-013 | WRITTEN, NOT RUN |
 | P3-T012 | Staleness markers (including STRAT-006 re-apply), `/upwork reload` and `/upwork reassess` with cost confirmation (LOOP-009) | FR-009, DR-007 | NOT STARTED |
+| P3-T013 | Split the pipeline into independent workflows with their own pause (AR-014) | AR-014 | RUNNING |
+| P3-T014 | AI issue log and its command line (FR-019) | FR-019 | WRITTEN, SELF TEST PASSED |
+| P3-T015 | Commands in plain words (FR-020) | FR-020, AR-015, SR-003 | WRITTEN, NEEDS THE ANTHROPIC KEY |
+| P3-T016 | Proposal watching and advice (FR-021), TST-005 | FR-021 | WATCHING RUNS; ADVICE NEEDS THE ANTHROPIC KEY |
+| P3-T017 | Boost for a submitted proposal and planned boosts (FR-022, SUB-014 to SUB-016) | FR-022, SR-007 | WRITTEN, NOT TRIED ON UPWORK (ASM-010) |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
 
@@ -941,7 +977,7 @@ Merged into Phase 3 in revision 2 because Chris wants assisted submission from t
 | P5-T006 | Weekly strategy memo | — | SUPERSEDED by P5-T008 (revision 3) |
 | P5-T007 | Proposed writing-guide updates from accumulated feedback, applied only after Chris approves | AR-010 | NOT STARTED |
 | P5-T008 | Analysis runner producing strategy context versions | — | SUPERSEDED by P5-T009 and P5-T010 (revision 4) |
-| P5-T009 | Analysis runner: schedule and `/upwork analyze`, aggregates in, drafts and context updates out, guardrails (ANL-004) with tests, `strategy_draft` and `analysis_run` tables | FR-017, AR-013, DR-011, DR-013 | NOT STARTED |
+| P5-T009 | Analysis runner: schedule and `/upwork strategy analyze`, aggregates in, drafts and context updates out, guardrails (ANL-004) with tests, `strategy_draft` and `analysis_run` tables | FR-017, AR-013, DR-011, DR-013 | NOT STARTED |
 | P5-T010 | Strategy development in Slack: draft messages with Accept, Reject and Discuss; strategy revise step; `/upwork strategy new` and "Make this a strategy"; accepted drafts written and committed (DEC-030); decision log; settings recommendations with Apply (ANL-005 to ANL-012) | FR-017, FR-018 | NOT STARTED |
 
 File allowlists, denylists and staged steps for Phases 1–5 are written before each phase is authorized, once the repository layout exists (P1-T001).
@@ -997,3 +1033,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 5 | 0.4 | 2026-12-14 | IN PROGRESS | Phase 0 authorized. Q-013 answered yes. Both repositories created as Chris and the local layout set up (P0-T001 in progress). Rate floor, minimum engagement and boost band values replaced by setting names so the plan can be public (DEC-028) | Claude, with Chris |
 | 6 | 0.4 | 2026-12-15 | IN PROGRESS | Commits, pushes and continuous progress through the phases authorized (SRC-011). P0-T001 complete | Claude, with Chris |
 | 7 | 0.4 | 2026-12-15 | IN PROGRESS | Phase 0 complete with a go ([findings](phase-0-findings.md)). Code for Phases 1 to 3 written but not run end to end: packages, Slack app, Anthropic key and containers wait for Chris. Added DEC-031 to DEC-033, SUB-012 and SUB-013; narrowed SR-007. Not written yet: exemplar proposals (P2-T011), triage recall sample (P3-T006), staleness markers and `/upwork reassess` (P3-T012), accepting invitations, Phase 5 | Claude |
+| 8 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's second message of the day (SRC-012): independent workflows (AR-014), AI issue log (FR-019), actions from plain Slack messages (FR-020, AR-015 supersedes AR-003 and AR-012), proposal monitoring (FR-021, MON cases, TST-005) and boosts planned for when the client is active (FR-022, BOOST-011, SUB-014 to SUB-016). SR-003 and SR-007 changed to match. First run of the stack: migrations, Slack, discovery and proposal reading work; the Claude steps wait for an API key | Claude, with Chris |

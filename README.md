@@ -2,20 +2,25 @@
 
 A self-hosted service that finds relevant Upwork jobs soon after they are posted, qualifies them against a business policy, applies a proposal strategy, drafts the proposal, and lets the freelancer revise and submit it from Slack. Code runs the pipeline and every calculation; Claude is used only for judgment and writing. Nothing is submitted to Upwork without the freelancer's explicit approval.
 
-Status: early development. The plan is [docs/development/upwork-acquisition-plan.md](docs/development/upwork-acquisition-plan.md).
+Status: first version, under test. The plan is [docs/development/upwork-acquisition-plan.md](docs/development/upwork-acquisition-plan.md).
 
 ## How it works
 
-1. Pollers read the personalized feed, title searches, invitations and proposals through Upwork's official MCP server.
-2. Each new job moves through code rules, a quick screen, the full details, an assessment, and a draft that applies one strategy from the catalog.
-3. Qualified jobs arrive in Slack as a card, with the draft in its thread. Reply in the thread to ask or revise; use the buttons to change terms, strategy or text.
-4. **Prepare on Upwork** creates the official preview. **Submit** confirms that exact preview, once.
+Three workflows run on their own and share only the database. Each can be paused without stopping the others.
+
+- **Discovery** reads the personalized feed, title searches and invitations through Upwork's official MCP server.
+- **Analysis** takes each stored job, wherever it came from, through code rules, a quick screen, the full details, an assessment, and a draft that applies one strategy from the catalog. Qualified jobs arrive in Slack as a card, with the draft in its thread.
+- **Proposals** follows what was submitted: status, whether the client opened it, and how active the client is. It suggests what to do, such as adding a boost.
+
+You steer them from Slack. Write to the app in plain words ("analyze <job link>", "how are my proposals doing?", "skip the Shopify job"), reply in a job's thread to ask or revise, or use the buttons. Claude turns messages into actions from a fixed list, and none of those actions can write to Upwork.
+
+Writing to Upwork always takes two taps. **Prepare on Upwork** creates the official preview, and **Submit** confirms that exact preview, once. A boost for a submitted proposal works the same way.
 
 ## Setup
 
 1. Clone the private repository into `private/`, or start from `examples/private/`.
 2. Create a Slack app from `slack-manifest.yaml`, install it, and create an app-level token with `connections:write`.
-3. Copy `.env.example` to `.env` and fill it in.
+3. Copy `.env.example` to `.env` and fill it in. Without `ANTHROPIC_API_KEY` the service still collects jobs and follows proposals, and the Claude steps wait.
 4. `pnpm install`, then `pnpm auth:upwork` to sign in to Upwork once in the browser.
 5. `docker compose up -d --build`
 
@@ -24,11 +29,16 @@ Status: early development. The plan is [docs/development/upwork-acquisition-plan
 | Task | How |
 | --- | --- |
 | See the state | `/upwork status`, the app's Home tab, `docker compose logs -f app`, or `http://localhost:8080/health` |
-| Pause and resume | `/upwork pause`, `/upwork resume`. Preparing and submitting still work while paused |
+| Pause and resume | `/upwork pause`, `/upwork resume`, or one workflow: `/upwork pause discovery`. Preparing and submitting still work while paused |
+| Analyze a job | `/upwork analyze <job link>`, or paste the link in a message |
+| Review submitted proposals | `/upwork proposals` |
+| Review problems of the Claude steps | `/upwork issues` for the list. `docker compose exec app node src/issues.ts <id>` shows the prompt, input and output; `… resolve <id> "what was done"` closes it |
+| Report a bad result | Say so in Slack, for example "log an issue: the score ignores the budget" |
 | Change numbers and cadences | `/upwork settings` |
 | Change policy text or strategies | Edit the files in `private/`, then `/upwork reload` |
 | Review proposed strategies | `/upwork strategies` |
 | Sign in to Upwork again | `pnpm auth:upwork` on the host |
+| Apply changes to `.env` or the code | `docker compose up -d --build` |
 | Restore a backup | `docker compose stop app`, then `docker compose exec -T db pg_restore -U upwork -d upwork --clean --if-exists < data/backups/upwork-Mon.dump`, then `docker compose start app` |
 | Move to another host | Copy this folder with `.env`, `private/` and `data/`, start the database, restore a backup, then start the rest |
 
@@ -36,8 +46,8 @@ Development: `pnpm test` and `pnpm typecheck`.
 
 ## Repository layout
 
-- `src/`: the service. `policy/` holds the rules and calculations, `upwork/` and `claude/` the gateways, `slack/` the interface.
-- `test/`: tests for the rules, the money math, the submission guard and the rate lanes.
+- `src/`: the service. `workflows/` holds discovery, analysis, proposals and the Slack commands, `policy/` the rules and calculations, `upwork/` and `claude/` the gateways, `slack/` the interface.
+- `test/`: tests for the rules, the money math, the submission guard, the rate lanes and proposal monitoring.
 - `examples/private/`: the expected layout of the private repository, with made-up values.
 - `private/`: a clone of a separate private repository that holds the policy, evidence register, settings seed and strategies. It is not part of this repository.
 - `data/`: local-only database backups, Upwork fixtures and OAuth tokens. Never committed.
