@@ -4,7 +4,7 @@
 >
 > Plan version: 0.5
 >
-> Revision: 15
+> Revision: 16
 >
 > Last updated: 2026-12-15
 >
@@ -159,6 +159,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-017 | Chris, 2026-12-15 (tenth message and a follow-up) | Initiative | Judge for each job and client whether a team fits, and lead with the team or with Chris accordingly; no hard limit on letter length, only not too long, and the style is worked out on live proposals; Claude must fit a fixed monthly budget and stay responsive; the Fortune 50 platform is the BlackGlove work and the fintech product is Swypeless; blockchain jobs only with a strong fit otherwise; a client's stated maximum is not set in stone, though paying more is unlikely, and prices must be competitive without going below the floor |
 | SRC-018 | Chris, 2026-12-15 (eleventh message) | Initiative | All strategies may go down to the rate floor; the Claude Code library becomes evidence; the service may be rebuilt; asked whether n8n would help, without converting |
 | SRC-019 | Chris, 2026-12-15 (twelfth message) | Initiative | Jobs that require several proofs the register cannot support are rejected before a letter; the permission error on opening jobs is reviewed and handled for the future |
+| SRC-020 | Chris, 2026-12-15 (thirteenth and fourteenth message) | Initiative | The service may always be restarted; single jobs are discussed in Slack, not in working sessions; letters use numbered lists only for short items and never as paragraph headings unless the posting asks for it; no daily Claude limit on the day of the setup |
 
 ## Active Requirements
 
@@ -241,7 +242,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | OR-002 | Work is triggered per job as data arrives, not as whole-pipeline runs | SRC-002 | Architecture review | ACTIVE |
 | OR-003 | Target: strong jobs notified within ~10 minutes of appearing in the feed during the day, p50 (confirm after Phase 1) | SRC-002 | Latency metric in digest | ACTIVE |
 | OR-004 | Upwork calls stay within a configured global budget, honor `JOB_BROWSE_COOLDOWN`, never retry in bursts, and stop a lane on persistent throttling. A refused job page (`PERMISSION` on `find_jobs get`) counts as throttling and never as a failure of the job | SRC-004 | Call audit; 48 h run | ACTIVE |
-| OR-005 | Claude stays within a monthly budget (setting `claude.monthly_budget_usd`). A day may use up to twice an even share of what is left of the month; at 80% of that Chris is told, at 100% background steps wait until the next day while discovery continues. Steps that answer Chris may use the rest of the month. Replaces the daily cap of 2026-12-14 (revision 13) | Goal 2, SRC-008, SRC-017 | TST-007 | ACTIVE |
+| OR-005 | Claude stays within a monthly budget (setting `claude.monthly_budget_usd`). A day may use up to twice an even share of what is left of the month; at 80% of that Chris is told, at 100% background steps wait until the next day while discovery continues. Steps that answer Chris may use the rest of the month, and so may all work on a day named in `claude.no_daily_limit_on`. Replaces the daily cap of 2026-12-14 (revision 13) | Goal 2, SRC-008, SRC-017 | TST-007 | ACTIVE |
 | OR-006 | Health alerts for expired Upwork auth, stalled pollers, persistent throttling, Claude errors and budget cap | SRC-002 | Simulated failures | ACTIVE |
 | OR-007 | After downtime or a restart, discovery resumes from the last high-water mark (capped at 36 hours) | SRC-003 | Restart test | ACTIVE |
 | OR-008 | Background Upwork use never blocks Chris's actions: an interactive lane has priority and reserved headroom, background lanes pause while an interactive action runs, and background detail fetches stay far below the browse throttle | SRC-007 | TST-004; audit shows no throttled interactive call | ACTIVE |
@@ -1078,3 +1079,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 13 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and the monthly budget (SRC-017): OR-005 changed, first pass (DEC-045, DISP-013), searches without pay filters (DEC-046), team or Chris per job (FR-027), competitive prices (FR-028), no fixed letter length, measured costs replace the estimate, TST-007. With the new price rubric the first job qualified and got a draft and a card. Revision 12 is running, revision 13 waits for a build | Claude, with Chris |
 | 14 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-018: strategies may go down to the rate floor, new evidence entry, no workflow tool inside the service (DEC-047). The build of revision 13 runs. Chris skipped the first qualified job in Slack: too old, and too many required proofs | Claude, with Chris |
 | 15 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-019: job pages are opened late and rarely, and a refusal no longer drops jobs (DEC-048, OR-004, job stages, TST-008); rule on required proof (DEC-049). The eight refused jobs were judged again from their search results; none qualified. Built and running since 14:34 ET | Claude, with Chris |
+| 16 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-020: one day without the daily share of the Claude budget (OR-005), rule on numbered paragraphs in the writing guide | Claude, with Chris |
