@@ -1,6 +1,6 @@
 # Upwork Acquisition Service: Architecture and Implementation Plan
 
-> Status: IN PROGRESS (Phase 0 complete; Phases 1 to 3 running since 2026-12-15. Triage and assessment run and all eight strategies are accepted; no job has qualified for a draft yet)
+> Status: IN PROGRESS (Phase 0 complete; Phases 1 to 3 running since 2026-12-15. Triage and assessment run and all eight strategies are accepted; the first job qualified on 2026-12-15 and its draft is in Slack)
 >
 > Plan version: 0.5
 >
@@ -1068,4 +1068,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 10 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's fifth message of the day (SRC-014): development leaves Slack (FR-012, FR-013, FR-017 and FR-018 changed; DEC-040 and DEC-041 supersede DEC-017, DEC-029, DEC-030 and DEC-032; most ANL cases, P5-T009 and P5-T010 superseded), a separate workspace (DEC-042), background and voice documents (FR-025), boosts after submission confirmed (ASM-010, DEC-037), all eight strategies accepted | Claude, with Chris |
 | 11 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and requests (SRC-015): experience facts in the private register, pay limits (DEC-044, DISP-012), structured Home tab (FR-026), icons. Discovery measured and widened to whole categories (FR-001, DEC-043). On the first day none of the assessed jobs qualified, mostly because of their pay | Claude, with Chris |
 | 12 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's original guides adapted into the background, voice and policy files (SRC-016, P3-T020). Newer decisions win over the guides: pay limits (DEC-044), the AI experience, no availability in drafts. The build of revision 11 runs | Claude, with Chris |
-| 13 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and the monthly budget (SRC-017): OR-005 changed, first pass (DEC-045, DISP-013), searches without pay filters (DEC-046), team or Chris per job (FR-027), competitive prices (FR-028), no fixed letter length, measured costs replace the estimate, TST-007. Revision 12 is running, revision 13 waits for a build | Claude, with Chris |
+| 13 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and the monthly budget (SRC-017): OR-005 changed, first pass (DEC-045, DISP-013), searches without pay filters (DEC-046), team or Chris per job (FR-027), competitive prices (FR-028), no fixed letter length, measured costs replace the estimate, TST-007. With the new price rubric the first job qualified and got a draft and a card. Revision 12 is running, revision 13 waits for a build | Claude, with Chris |
