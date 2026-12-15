@@ -4,7 +4,7 @@
 >
 > Plan version: 0.5
 >
-> Revision: 11
+> Revision: 12
 >
 > Last updated: 2026-12-15
 >
@@ -155,6 +155,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-013 | Chris, 2026-12-15 (third and fourth message) | Initiative | What a proposal suggestion shows (name, link, summary, match score, Connects cost, full draft, reasons and risks, boost assessment, amount, proposal activity, client activity); visually structured with colors and collapsible parts; answers through checkboxes, radio buttons, menus and text fields; emoji must render in the titles of collapsible parts |
 | SRC-014 | Chris, 2026-12-15 (fifth message) | Initiative | A separate Slack workspace only for Chris; boosting after submission has worked for Chris, probably once per proposal, and two taps for it are fine; documents that show Chris's background and voice belong in the private repository; all eight strategies approved; strategies are developed in working sessions, and Slack is reserved for notifications, feedback, approvals and starting workflows, nothing that is part of the development; the ChatGPT agent stays in use as needed until this service replaces it |
 | SRC-015 | Chris, 2026-12-15 (sixth to eighth message) | Initiative | Facts about Chris's experience for the evidence register; two profile claims may be used; jobs whose advertised pay is below two limits are skipped before the assessment; the Home tab shows whether the service runs, its current numbers and the jobs it pulled, with as much structure as possible (tables, colors, folded parts); icons for the Slack workspace and the app |
+| SRC-016 | Chris, 2026-12-15 (ninth message) | Initiative | The original experience, voice, proposal and pricing guides, with the warning that they may be badly outdated and must be adapted; the service may be rebuilt; changes to the workspace icons |
 
 ## Active Requirements
 
@@ -966,7 +967,7 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T017 | Boost for a submitted proposal and planned boosts (FR-022, SUB-014 to SUB-016) | FR-022, SR-007 | WRITTEN, NOT TRIED ON UPWORK (ASM-010) |
 | P3-T018 | Job card with folded parts and forms (FR-023, FR-024), sample card, TST-006 | FR-023, FR-024 | SAMPLE POSTED; FORMS NOT TRIED BY CHRIS |
 | P3-T019 | Development out of Slack, private files applied while running, move to another workspace (DEC-040 to DEC-042) | FR-012, FR-013 | WRITTEN; RUNS AFTER THE NEXT BUILD |
-| P3-T020 | Background and voice documents: folders and prompts, first versions from the Upwork profile and past letters, then Chris's originals | FR-025 | FIRST VERSIONS WRITTEN; ORIGINALS WAIT FOR CHRIS |
+| P3-T020 | Background and voice documents: folders and prompts, first versions from the Upwork profile and past letters, then Chris's originals | FR-025, SRC-016 | WRITTEN FROM CHRIS'S ORIGINALS; TRIED ON TWO STORED JOBS |
 | P3-T021 | Home tab with structured status, job table and chart (FR-026) | FR-026 | WRITTEN, ACCEPTED BY SLACK WITH REAL DATA; RUNS AFTER THE NEXT BUILD |
 | P3-T022 | Marketplace categories as a source (DEC-043) and the pay limits (DEC-044, DISP-012), TST-001 extended | FR-001, FR-003 | WRITTEN, SEARCHES TRIED BY HAND; RUNS AFTER THE NEXT BUILD |
 
@@ -1055,3 +1056,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 9 | 0.5 | 2026-12-15 | IN PROGRESS | The job card redesigned around what Chris needs to decide, with forms on the card (SRC-013, FR-023, FR-024, DEC-038, DEC-039, LOOP-013, TST-006); LOOP-003 and LOOP-005 changed to match. With the API key set, triage and assessment run. Paging of the proposal list fixed: Upwork filters pages after cutting them and reports more pages forever | Claude, with Chris |
 | 10 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's fifth message of the day (SRC-014): development leaves Slack (FR-012, FR-013, FR-017 and FR-018 changed; DEC-040 and DEC-041 supersede DEC-017, DEC-029, DEC-030 and DEC-032; most ANL cases, P5-T009 and P5-T010 superseded), a separate workspace (DEC-042), background and voice documents (FR-025), boosts after submission confirmed (ASM-010, DEC-037), all eight strategies accepted | Claude, with Chris |
 | 11 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and requests (SRC-015): experience facts in the private register, pay limits (DEC-044, DISP-012), structured Home tab (FR-026), icons. Discovery measured and widened to whole categories (FR-001, DEC-043). On the first day none of the assessed jobs qualified, mostly because of their pay | Claude, with Chris |
+| 12 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's original guides adapted into the background, voice and policy files (SRC-016, P3-T020). Newer decisions win over the guides: pay limits (DEC-044), the AI experience, no availability in drafts. The build of revision 11 runs | Claude, with Chris |
