@@ -193,7 +193,8 @@ export class Commands {
           const application = await store.application(proposal_id);
           if (!application) throw new Error('No proposal with that ID is stored.');
           if (connects !== null && !(Number.isInteger(connects) && connects > 0)) throw new Error('The amount must be a whole number above zero.');
-          await notifier.proposals('Boost a proposal', [{ application, text: connects ? `With ${connects} Connects, as you asked.` : 'Within the limit for this job, from live bids.', boost: connects }]);
+          const [last] = await store.proposalStates(proposal_id, 1);
+          await notifier.proposals('Boost a proposal', [{ application, state: last?.state ?? null, text: connects ? `With ${connects} Connects, as you asked.` : 'Within the limit for this job, from live bids.', boost: connects }]);
           return 'The button is posted. Nothing is spent until Chris taps it and confirms the preview.';
         }),
       action('pause_workflow', 'Pause or resume a workflow: discovery (finding jobs), analysis (judging and drafting), proposals (following submitted ones), or all.',

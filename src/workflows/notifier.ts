@@ -1,8 +1,11 @@
 import type { ApplicationRow } from '../store.ts';
+import type { ProposalState } from '../upwork/parse.ts';
 
 /** One proposal in a message to Chris, with a boost button when a boost makes sense. */
 export interface ProposalNotice {
   application: ApplicationRow;
+  /** The last look at it, when there was one. */
+  state: ProposalState | null;
   text: string;
   /** Connects for the button: a fixed number, or null to decide from live bids. Absent means no button. */
   boost?: number | null;

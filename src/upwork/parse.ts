@@ -119,6 +119,42 @@ function activityOf(posting: Json): JobActivity {
   };
 }
 
+/** Amounts other freelancers bid. Upwork gives no unit, so they are never shown as hourly or total. */
+export interface BidStats {
+  min: number | null;
+  average: number | null;
+  max: number | null;
+}
+
+export interface ClientRecord {
+  timezone: string | null;
+  feedback_count: number | null;
+  hire_rate_percent: number | null;
+  jobs_posted: number | null;
+  open_jobs: number | null;
+  contracts_total: number | null;
+  contracts_active: number | null;
+}
+
+function bidsOf(posting: Json): BidStats | null {
+  const b = posting.activityStat?.applicationsBidStats;
+  const [min, average, max] = [num(b?.minRateBid?.rawValue), num(b?.avgRateBid?.rawValue), num(b?.maxRateBid?.rawValue)];
+  return max ? { min, average, max } : null;
+}
+
+function clientOf(response: Json, posting: Json): ClientRecord {
+  const r = response.client_record ?? {};
+  return {
+    timezone: posting.clientCompanyPublic?.timezone ?? null,
+    feedback_count: r.feedback_count ?? null,
+    hire_rate_percent: r.hire_rate_percent ?? null,
+    jobs_posted: r.jobs_posted ?? null,
+    open_jobs: r.open_jobs ?? null,
+    contracts_total: r.contracts_total ?? null,
+    contracts_active: r.contracts_active ?? null,
+  };
+}
+
 export interface JobDetail {
   title: string;
   url: string;
@@ -128,6 +164,8 @@ export interface JobDetail {
   budget_max: number | null;
   open: boolean;
   activity: JobActivity;
+  bids: BidStats | null;
+  client: ClientRecord;
   applied: boolean | null;
   can_apply: boolean | null;
   connects_cost: number | null;
@@ -154,6 +192,8 @@ export function parseDetail(response: Json): JobDetail {
     budget_max: hourly?.hourlyBudgetMax ?? fixed,
     open: (posting.workFlowState?.status ?? 'ACTIVE') === 'ACTIVE',
     activity: activityOf(posting),
+    bids: bidsOf(posting),
+    client: clientOf(response, posting),
     applied: response.applied ?? null,
     can_apply: response.can_apply ?? null,
     connects_cost: response.connects_cost ?? null,

@@ -70,9 +70,10 @@ export function totalScore(ratings: Record<Factor, number>, policy: Settings['po
 export interface AssessmentInput {
   facts: GateFacts;
   ratings: Record<Factor, number>;
-  conditions: string[];
-  ai_gaps: string[];
-  soft_downsides: string[];
+  /** Only whether there are any matters here. */
+  conditions: readonly unknown[];
+  ai_gaps: readonly unknown[];
+  soft_downsides: readonly unknown[];
 }
 
 export interface ScoredVerdict extends Verdict {

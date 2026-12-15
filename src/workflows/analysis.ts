@@ -9,10 +9,11 @@ import { boostPlan, termProblems } from '../policy/money.ts';
 import { decide, prefilter } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
-import { REQUESTED_PRIORITY, type AssessmentRow, type DraftRow, type JobRow, type Stage, type Store } from '../store.ts';
+import { REQUESTED_PRIORITY, type AssessmentRow, type DraftRow, type JobRow, type Stage, type Store, type StoredDraft } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type UpworkGateway } from '../upwork/gateway.ts';
 import { parseDetail, tierOf } from '../upwork/parse.ts';
+import type { DraftEditor } from './job-actions.ts';
 import type { Notifier } from './notifier.ts';
 
 const DETAIL_FRESH_MS = 6 * 3_600_000;
@@ -29,7 +30,7 @@ class WaitError extends Error {}
  * matter whether a job came from the feed, a search, an invitation or a message from Chris.
  * Each method handles one step and returns whether it found work.
  */
-export class Analysis {
+export class Analysis implements DraftEditor {
   private readonly store: Store;
   private readonly upwork: UpworkGateway;
   private readonly claude: ClaudeGateway;
@@ -176,7 +177,9 @@ export class Analysis {
         }
       }
       const strategy = allowed.find((s) => s.id === output.strategy_id) ?? allowed.find((s) => s.default) ?? allowed[0];
-      await this.saveDraft(job, 'claude', strategy, fixed ? 'chris' : 'claude', strategies, output, null, problems, review);
+      // An amount that Chris fixed outlives the draft it was set on.
+      const boost = (await this.store.draft(job.id))?.output.boost_connects ?? null;
+      await this.saveDraft(job, 'claude', strategy, fixed ? 'chris' : 'claude', strategies, output, boost, problems, review);
       await this.store.advance(job.id, 'draft_queued', 'notify_queued');
     });
   };
@@ -258,8 +261,16 @@ export class Analysis {
     return changed;
   }
 
-  /** Saves Chris's own edit, or Claude's, with fresh checks. */
-  async saveDraft(
+  /** Saves Chris's own change to the current draft, with fresh checks. The caller moves the job on. */
+  async saveEdit(job: JobRow, change: (draft: StoredDraft) => StoredDraft): Promise<void> {
+    const [draft, assessment] = await Promise.all([this.store.draft(job.id), this.store.assessment(job.id)]);
+    if (!draft || !assessment) throw new Error('This job has no draft yet.');
+    const { boost_connects, ...output } = change(draft.output);
+    const strategy = draft.strategy_snapshot;
+    await this.saveDraft(job, 'chris', strategy, draft.strategy_chosen_by, this.strategiesFor(job, assessment), output, boost_connects, this.problems(output, [strategy], assessment), null);
+  }
+
+  private async saveDraft(
     job: JobRow,
     author: DraftRow['author'],
     strategy: Strategy | DraftRow['strategy_snapshot'],
@@ -287,7 +298,7 @@ export class Analysis {
     );
   }
 
-  strategiesFor(job: JobRow, assessment: AssessmentRow): Strategy[] {
+  private strategiesFor(job: JobRow, assessment: AssessmentRow): Strategy[] {
     if (this.policy.strategies.length === 0) throw new WaitError('no active strategies');
     return applicable(this.policy.strategies, {
       contract_type: job.contract_type ?? 'hourly',
@@ -297,7 +308,7 @@ export class Analysis {
     });
   }
 
-  problems(output: Draft, allowed: Pick<Strategy, 'id' | 'pricing'>[], assessment: AssessmentRow): string[] {
+  private problems(output: Draft, allowed: Pick<Strategy, 'id' | 'pricing'>[], assessment: AssessmentRow): string[] {
     const strategy = allowed.find((s) => s.id === output.strategy_id);
     const problems = draftProblems(output, this.policy.evidenceIds, assessment.output.facts.client_sets_proposal_length);
     problems.push(...termProblems(termsOf({ output: { ...output, boost_connects: null } }), this.settings.current.policy, strategy?.pricing));

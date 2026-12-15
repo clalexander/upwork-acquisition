@@ -141,6 +141,13 @@ export class Store {
     return row;
   }
 
+  /** The boost bids that the last official preview of a job showed. */
+  async lastBids(jobId: string): Promise<{ boost: Record<string, unknown> | null; at: Date } | undefined> {
+    const [row] = await this.sql<{ boost: Record<string, unknown> | null; at: Date }[]>`
+      select response->'boost' as boost, created_at as at from preview where job_id = ${jobId} order by created_at desc limit 1`;
+    return row;
+  }
+
   async jobByThread(ts: string): Promise<JobRow | undefined> {
     const [row] = await this.sql<JobRow[]>`select * from job where slack_ts = ${ts}`;
     return row;

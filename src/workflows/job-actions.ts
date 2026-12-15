@@ -1,5 +1,6 @@
+import { errorText, log } from '../db.ts';
 import type { BoostTiming } from '../policy/strategy.ts';
-import { REQUESTED_PRIORITY, type JobRow, type Stage, type Store } from '../store.ts';
+import { REQUESTED_PRIORITY, type JobRow, type Stage, type Store, type StoredDraft } from '../store.ts';
 import { parseRow } from '../upwork/parse.ts';
 import type { Notifier } from './notifier.ts';
 
@@ -12,6 +13,43 @@ export function jobIdIn(text: string): string | null {
   return /~02(\d{15,})/.exec(text)?.[1] ?? /\b(\d{15,})\b/.exec(text)?.[1] ?? null;
 }
 
+type Terms = StoredDraft['terms'];
+
+/** Parts of a draft that Chris sets directly. What is absent stays as it is. */
+export interface DraftEdit {
+  amount?: number;
+  hours?: number;
+  duration?: Terms['duration'];
+  milestones?: Terms['milestones'];
+  boost_connects?: number | null;
+  highlight_evidence_ids?: string[];
+  cover_letter?: string;
+  screening_answers?: StoredDraft['screening_answers'];
+}
+
+/** Everything Chris filled in on a job card. */
+export interface JobChanges {
+  answers: { question: string; answer: string }[];
+  facts: string;
+  /** A question or a change request for the draft, in Chris's words. */
+  instruction: string;
+  edit: DraftEdit;
+  strategy_id?: string;
+  interest_level?: number;
+  boost_timing?: BoostTiming | null;
+}
+
+export function applyEdit(draft: StoredDraft, edit: DraftEdit): StoredDraft {
+  const { amount = draft.terms.amount, hours = draft.terms.hours.base, duration = draft.terms.duration, milestones = draft.terms.milestones, ...rest } = edit;
+  const { low, high } = draft.terms.hours;
+  return { ...draft, ...rest, terms: { ...draft.terms, amount, duration, milestones, hours: { low: Math.min(low, hours), base: hours, high: Math.max(high, hours) } } };
+}
+
+/** Saves a change by Chris as a new version of the current draft. */
+export interface DraftEditor {
+  saveEdit(job: JobRow, change: (draft: StoredDraft) => StoredDraft): Promise<void>;
+}
+
 /**
  * What Chris can do with a job. Buttons, slash commands and messages all end up here.
  * Each method returns one sentence for Chris. Nothing here writes to Upwork.
@@ -20,11 +58,65 @@ export class JobActions {
   private readonly store: Store;
   private readonly notifier: Notifier;
   private readonly userId: string;
+  private readonly drafts: DraftEditor;
 
-  constructor(store: Store, notifier: Notifier, userId: string) {
+  constructor(store: Store, notifier: Notifier, userId: string, drafts: DraftEditor) {
     this.store = store;
     this.notifier = notifier;
     this.userId = userId;
+    this.drafts = drafts;
+  }
+
+  /**
+   * Takes everything from a job card in one go and sends the job to the earliest step that needs it:
+   * answers start a new assessment, another strategy a new draft, an instruction a revision, and
+   * plain edits are only saved.
+   */
+  async respond(jobId: string, changes: JobChanges): Promise<string> {
+    const job = await this.existing(jobId);
+    const { answers, facts, instruction, edit, strategy_id, ...preferences } = changes;
+    const edited = Object.keys(edit).length > 0;
+    const preferred = Object.keys(preferences).length > 0;
+    const answered = answers.length > 0 || facts !== '';
+    if (!answered && !instruction && !edited && !strategy_id && !preferred) throw new Error('Nothing was answered or changed.');
+    if (!EDITABLE.includes(job.stage)) throw this.notEditable(job);
+    await this.store.recordAction(this.userId, 'respond', jobId, changes);
+    if (preferred) await this.store.patch(jobId, preferences);
+    if (edited) await this.drafts.saveEdit(job, (draft) => applyEdit(draft, edit));
+
+    if (answered || strategy_id) {
+      const told = [
+        ...answers.map((a) => `${a.question} Chris: ${a.answer}`),
+        ...(facts ? [facts] : []),
+        // The next draft is written from scratch, so what Chris set or asked for goes along.
+        ...(edited ? [`Chris set this in the last draft, so keep it: ${JSON.stringify(edit)}`] : []),
+        ...(instruction ? [`Chris asks for the next draft: ${instruction}`] : []),
+      ];
+      const patch = { facts: [...job.facts, ...told], priority: REQUESTED_PRIORITY, ...(strategy_id ? { fixed_strategy_id: strategy_id } : {}) };
+      const done = await this.requeue(jobId, answered ? 'assess_queued' : 'draft_queued', patch, answered ? 'Thanks. Assessing the job again with your answers.' : 'Redrafting with that strategy.');
+      await this.refresh(jobId);
+      return done;
+    }
+    if (instruction) {
+      const done = await this.discuss(jobId, instruction);
+      await this.refresh(jobId);
+      return done;
+    }
+    return this.requeue(jobId, 'notify_queued', {}, 'Saved.');
+  }
+
+  /** Saves a change to the draft that needs no new writing. */
+  async edit(jobId: string, edit: DraftEdit): Promise<string> {
+    const job = await this.existing(jobId);
+    if (!EDITABLE.includes(job.stage)) throw this.notEditable(job);
+    await this.store.recordAction(this.userId, 'edit_draft', jobId);
+    await this.drafts.saveEdit(job, (draft) => applyEdit(draft, edit));
+    return this.requeue(jobId, 'notify_queued', {}, 'Saved.');
+  }
+
+  /** Shows that the job is being worked on. The change itself is already saved, so a failure here only costs the label. */
+  private async refresh(jobId: string): Promise<void> {
+    await this.notifier.card(jobId).catch((error) => log('card_failed', { job_id: jobId, error: errorText(error) }));
   }
 
   /** Starts the analysis of any job, whether or not a search has found it. */
@@ -76,14 +168,12 @@ export class JobActions {
     return queued;
   }
 
-  async setInterest(jobId: string, level: number): Promise<void> {
-    await this.store.recordAction(this.userId, 'set_interest', jobId, { level });
-    await this.change(jobId, { interest_level: level });
-  }
-
   async setBoostTiming(jobId: string, timing: BoostTiming | null): Promise<void> {
     await this.store.recordAction(this.userId, 'set_boost_timing', jobId, { timing });
-    await this.change(jobId, { boost_timing: timing });
+    await this.store.patch(jobId, { boost_timing: timing });
+    await this.store.cancelPreviews(jobId);
+    await this.store.advance(jobId, 'preview_ready', 'awaiting_user');
+    await this.notifier.card(jobId);
   }
 
   async skip(jobId: string, reason: string, exclude: { client?: boolean; keyword?: string } = {}): Promise<string> {
@@ -102,22 +192,18 @@ export class JobActions {
   }
 
   /** Sends a job back to an earlier step, cancelling any open preview first (LOOP-010). */
-  async requeue(jobId: string, to: 'draft_queued' | 'assess_queued' | 'revise_queued', patch: Partial<JobRow>, done: string): Promise<string> {
+  async requeue(jobId: string, to: 'draft_queued' | 'assess_queued' | 'revise_queued' | 'notify_queued', patch: Partial<JobRow>, done: string): Promise<string> {
     await this.store.cancelPreviews(jobId);
     if (await this.store.advance(jobId, EDITABLE, to, patch)) return done;
-    const { stage } = await this.existing(jobId);
-    throw new Error(
+    throw this.notEditable(await this.existing(jobId));
+  }
+
+  private notEditable({ stage }: JobRow): Error {
+    return new Error(
       stage === 'closed' ? 'This job is closed. Reopen it first.'
       : stage === 'submitted' || stage === 'monitoring' ? 'This proposal is already submitted.'
       : `This job is being worked on (${stage.replaceAll('_', ' ')}). Try again in a minute.`,
     );
-  }
-
-  private async change(jobId: string, patch: Partial<JobRow>): Promise<void> {
-    await this.store.patch(jobId, patch);
-    await this.store.cancelPreviews(jobId);
-    await this.store.advance(jobId, 'preview_ready', 'awaiting_user');
-    await this.notifier.card(jobId);
   }
 
   private async existing(jobId: string): Promise<JobRow> {

@@ -134,7 +134,7 @@ export class Proposals {
     if (plan.timing !== 'when_client_active' || plan.limit <= 0) return false;
     if (boostClosed({ boosted: application.boosted, posted_at: job.published_at ?? application.submitted_at }, state)) return false;
     await this.notifier.proposals(':zap: The client is active: time for the planned boost', [
-      { application, text: `${signs.join(', ')}. ${standing(state)} Limit: ${plan.limit} Connects.`, boost: null },
+      { application, state, text: `${signs.join(', ')}. ${standing(state)} Limit: ${plan.limit} Connects.`, boost: null },
     ]);
     return true;
   }
@@ -165,7 +165,7 @@ export class Proposals {
           await this.claude.issues.record('failed_checks', 'The advice suggests a boost that is not possible', trace, { proposal_id: c.application.proposal_id, facts: c.facts });
         }
         const action = advice.action === 'wait' || (advice.action === 'boost' && !boost) ? '' : `*${advice.action.replaceAll('_', ' ')}:* `;
-        notices.push({ application: c.application, text: `${action}${advice.reason}`, ...(boost ? { boost: null } : {}) });
+        notices.push({ application: c.application, state: c.state, text: `${action}${advice.reason}`, ...(boost ? { boost: null } : {}) });
       }
       if (notices.length > 0) await this.notifier.proposals(requested ? 'Your active proposals' : 'News on your proposals', notices);
     } catch (error) {
@@ -193,6 +193,7 @@ export class Proposals {
     const [{ payload }] = await this.sql`select payload from application where proposal_id = ${proposalId}`;
     return {
       application,
+      state,
       facts: {
         proposal_id: proposalId,
         status: application.status,

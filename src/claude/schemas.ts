@@ -17,6 +17,14 @@ export const TriageSchema = z.object({
 
 const rating = z.object({ rating: z.number().describe('0 to 5'), why: z.string().describe('One sentence of evidence') });
 
+const question = z.object({
+  question: z.string().describe('One clear question or request to Chris, at most 150 characters'),
+  why: z.string().describe('What it changes, at most 100 characters'),
+  type: z.enum(['yes_no', 'choose_one', 'choose_many', 'text']).describe('How Chris answers. Prefer a choice over text when the likely answers are known'),
+  options: z.array(z.string()).describe('For choose_one and choose_many: two to eight answers of at most 70 characters. Otherwise empty'),
+});
+export type Question = z.infer<typeof question>;
+
 export const AssessmentSchema = z.object({
   summary: z.object({
     client: z.string().describe('Who the client is and how reliable they look, in one or two sentences'),
@@ -54,9 +62,11 @@ export const AssessmentSchema = z.object({
     value_stability: rating,
     arrangement: rating,
   }),
-  conditions: z.array(z.string()).describe('Facts only Chris can supply, or instructions only Chris can follow, each as one clear request'),
-  ai_gaps: z.array(z.string()).describe('AI experience the client wants that the evidence does not document, each as a question for Chris'),
-  soft_downsides: z.array(z.string()),
+  conditions: z.array(question).describe('Facts only Chris can supply, or instructions only Chris can follow'),
+  ai_gaps: z.array(question).describe('AI experience the client wants that the evidence does not document'),
+  reasons_to_apply: z.array(z.string()).describe('Up to four short, specific reasons why this job fits Chris, the strongest first'),
+  soft_downsides: z.array(z.string()).describe('Real drawbacks, each one short sentence'),
+  risks: z.array(z.string()).describe('Up to four other risks of the project, the client or a proposal that Chris should know but that are no drawback of the job itself. Do not repeat soft_downsides'),
 });
 export type Assessment = z.infer<typeof AssessmentSchema>;
 
@@ -70,6 +80,7 @@ export const DraftSchema = z.object({
     price_position: z.string().describe('Why this price, relative to the budget, the bids and the value'),
     client_question: z.string().describe('The question or next step that invites a reply'),
   }),
+  boost_assessment: z.string().describe('One or two sentences: whether a boost is worth its Connects on this job, and when, given the competition, the value and the client activity. Code sets the amount'),
   terms: z.object({
     contract_type: z.enum(['hourly', 'fixed']),
     amount: z.number().describe('Hourly rate in USD, or the total for fixed price'),

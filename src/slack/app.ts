@@ -2,27 +2,27 @@ import bolt from '@slack/bolt';
 import type { ClaudeGateway } from '../claude/gateway.ts';
 import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
-import { BOOST_TIMINGS } from '../policy/strategy.ts';
 import { digestText, statusText } from '../report.ts';
 import { SettingsStore } from '../settings.ts';
-import type { DraftRow, JobRow, Store } from '../store.ts';
+import type { JobRow, Store } from '../store.ts';
 import type { ConfirmResult, PrepareResult, SubmissionService } from '../submission.ts';
 import type { Analysis } from '../workflows/analysis.ts';
 import type { Commands } from '../workflows/commands.ts';
-import { EDITABLE, type JobActions } from '../workflows/job-actions.ts';
+import type { JobActions } from '../workflows/job-actions.ts';
 import type { Notifier, ProposalNotice } from '../workflows/notifier.ts';
 import type { Proposals } from '../workflows/proposals.ts';
 import { setPaused, WORKFLOWS, type Workflow } from '../workflows/runner.ts';
-import {
-  boostPreviewBlocks, detailsModal, draftModal, draftNotes, draftText, escape, factModal, jobCard, previewBlocks, proposalBlocks, section, settingsModal, skipModal, strategyBlocks,
-  termsModal, type Block, type CardData,
-} from './blocks.ts';
+import { bidsLine, boostPreviewBlocks, draftModal, previewBlocks, proposalBlocks, settingsModal, skipModal, strategyBlocks } from './blocks.ts';
+import { readForm } from './card-form.ts';
+import { cardTitle, draftText, jobCard, type CardData } from './job-card.ts';
+import { escape, readOne, section, type Block, type FormState } from './kit.ts';
+import { isSample, sampleCard } from './sample.ts';
 
 const ALERT_REPEAT_MS = 6 * 3_600_000;
 const HELP = [
   'Write to me in plain words, for example: "analyze <job link>", "how are my proposals doing?", "skip the Shopify job, too small", "boost the AWS one with 40".',
   'Reply in a job\'s thread to ask about it or to change its draft.',
-  '`/upwork` status, analyze <job link>, proposals, issues, strategies, settings, reload, digest, exclude <keyword>, pause or resume [discovery, analysis, proposals]',
+  '`/upwork` status, analyze <job link>, proposals, issues, strategies, settings, reload, digest, sample, exclude <keyword>, pause or resume [discovery, analysis, proposals]',
 ].join('\n');
 
 export interface SlackConfig {
@@ -104,18 +104,25 @@ export class SlackInterface implements Notifier {
 
   private async cardData(job: JobRow): Promise<CardData> {
     const { store, policy, settings } = this.services;
-    const [assessment, draft, balance, application] = await Promise.all([
-      store.assessment(job.id), store.draft(job.id), store.connectsBalance(), store.applicationForJob(job.id),
+    const [assessment, draft, balance, application, preview] = await Promise.all([
+      store.assessment(job.id), store.draft(job.id), store.connectsBalance(), store.applicationForJob(job.id), store.lastBids(job.id),
     ]);
-    return { job, assessment, draft, balance, application, strategies: policy.strategies, settings: settings.current };
+    const [look] = application ? await store.proposalStates(application.proposal_id, 1) : [];
+    const bids = bidsLine((preview?.boost ?? null) as Parameters<typeof bidsLine>[0]);
+    return {
+      job, assessment, draft, balance, application,
+      state: look?.state ?? null,
+      bids: preview && bids ? { text: bids, at: preview.at } : null,
+      strategies: policy.strategies, evidence: policy.evidence, settings: settings.current,
+    };
   }
 
   async card(jobId: string): Promise<void> {
     const { store } = this.services;
     const job = (await store.job(jobId))!;
     const data = await this.cardData(job);
-    const blocks = jobCard(data);
-    const text = `${job.title} (${job.score ?? 'not scored'})`;
+    const { main: blocks, more } = jobCard(data);
+    const text = cardTitle(data);
     let thread = job.slack_ts;
     if (thread) {
       await this.app.client.chat.update({ channel: job.slack_channel!, ts: thread, text, blocks: blocks as never });
@@ -124,12 +131,28 @@ export class SlackInterface implements Notifier {
       thread = sent.ts;
       await store.patch(jobId, { slack_channel: sent.channel, slack_ts: sent.ts });
     }
+    await this.threadPages(jobId, thread, more);
     const posted = await getValue<number>(this.sql, `draft_posted:${jobId}`);
     if (data.draft && job.stage !== 'closed' && posted !== data.draft.version) {
       await this.app.client.chat.postMessage({ channel: this.channel, thread_ts: thread, text: draftText(data.draft), mrkdwn: false, unfurl_links: false });
-      await this.send(draftNotes(data.draft), undefined, thread);
       await setValue(this.sql, `draft_posted:${jobId}`, data.draft.version);
     }
+  }
+
+  /** Keeps the parts of a card that did not fit into its message up to date in the thread. */
+  private async threadPages(jobId: string, thread: string, pages: Block[][]): Promise<void> {
+    const key = `card_pages:${jobId}`;
+    const saved = await getValue<{ thread: string; ts: string[] }>(this.sql, key);
+    const known = saved?.thread === thread ? saved.ts : [];
+    const { chat } = this.app.client;
+    const ts: string[] = [];
+    for (const [i, blocks] of pages.entries()) {
+      const text = 'More about this job';
+      if (known[i]) await chat.update({ channel: this.channel, ts: known[i], text, blocks: blocks as never });
+      ts.push(known[i] ?? (await this.send(text, blocks, thread)).ts);
+    }
+    for (const extra of known.slice(pages.length)) await chat.delete({ channel: this.channel, ts: extra });
+    if (ts.length > 0 || known.length > 0) await setValue(this.sql, key, { thread, ts });
   }
 
   private register(): void {
@@ -181,25 +204,33 @@ export class SlackInterface implements Notifier {
 
   private registerButtons(): void {
     const { store, submission, settings, policy, jobs } = this.services;
-    /** `run` gets the button value, or "<job id>|<choice>" for a menu. */
-    const on = (id: string, run: (value: string, triggerId: string) => Promise<unknown>) =>
+    /** `run` gets the button's value and everything filled in on the message. Errors go to the message's thread. */
+    const on = (id: string, run: (value: string, triggerId: string, state: FormState) => Promise<unknown>) =>
       this.app.action(id, async ({ ack, body, action }) => {
         await ack();
-        const a = action as Record<string, any>;
-        const job = /^choose:(.+)$/.exec(a.block_id ?? '')?.[1];
+        const b = body as Record<string, any>;
+        const { value } = action as Record<string, any>;
+        const state: FormState = b.state?.values ?? {};
+        const thread = b.message?.thread_ts ?? b.message?.ts;
         try {
-          await run(a.type === 'static_select' ? `${job}|${a.selected_option.value}` : a.value, (body as Record<string, any>).trigger_id);
+          if (isSample(value)) await this.say(this.sampleReply(id, state), thread);
+          else await run(value, b.trigger_id, state);
         } catch (error) {
           log('slack_action_failed', { action: id, error: errorText(error) });
-          await this.send(`:warning: That did not work: ${escape(errorText(error)).slice(0, 500)}`);
+          await this.say(`:warning: That did not work: ${escape(errorText(error)).slice(0, 500)}`, thread);
         }
       });
+    this.app.action('open_link', async ({ ack }) => ack());
+    // Inputs on a card are read when a save button is tapped; Slack may still report each change.
+    this.app.action('value', async ({ ack }) => ack());
     const open = (trigger_id: string, view: Block) => this.app.client.views.open({ trigger_id, view: view as never });
 
-    on('details', async (id, trigger) => open(trigger, detailsModal(await this.cardData((await store.job(id))!))));
-    on('edit_terms', async (id, trigger) => open(trigger, termsModal((await store.draft(id))!)));
+    on('save_card', async (id, _, state) => {
+      const { assessment, draft, ...data } = await this.cardData((await store.job(id))!);
+      if (!assessment || !draft) throw new Error('This job has no draft yet.');
+      await this.note(id, await jobs.respond(id, readForm(state, { ...data, assessment, draft })));
+    });
     on('edit_draft', async (id, trigger) => open(trigger, draftModal((await store.draft(id))!)));
-    on('provide_fact', async (id, trigger) => open(trigger, factModal(id)));
     on('skip', async (id, trigger) => open(trigger, skipModal((await store.job(id))!)));
     on('open_settings', async (_, trigger) => open(trigger, settingsModal(settings.toYaml())));
     on('reopen', async (id) => this.note(id, await jobs.analyze(id)));
@@ -220,18 +251,6 @@ export class SlackInterface implements Notifier {
       await submission.cancel(this.userId, id);
       await this.note(id, 'Preview cancelled. Nothing was sent.');
     });
-    on('switch_strategy', async (value) => {
-      const [id, strategyId] = value.split('|');
-      await this.note(id, await jobs.redraft(id, strategyId));
-    });
-    on('interest', async (value) => {
-      const [id, level] = value.split('|');
-      await jobs.setInterest(id, Number(level));
-    });
-    on('boost_timing', async (value) => {
-      const [id, timing] = value.split('|');
-      await jobs.setBoostTiming(id, BOOST_TIMINGS.find((t) => t === timing) ?? null);
-    });
     const settle = (accepted: boolean) => async (id: string) => {
       policy.settle(id, accepted);
       await store.recordAction(this.userId, accepted ? 'accept_strategy_draft' : 'reject_strategy_draft', null, { strategy_id: id });
@@ -244,12 +263,10 @@ export class SlackInterface implements Notifier {
 
   private registerModals(): void {
     const { store, analysis, settings, jobs } = this.services;
-    type Values = Record<string, { value: { value?: string | null; selected_option?: { value: string } | null } }>;
     /** `run` returns field errors to show in the modal, or nothing when the change was saved. */
     const on = (id: string, run: (jobId: string, read: (block: string) => string) => Promise<Record<string, string> | void>) =>
       this.app.view(id, async ({ ack, view }) => {
-        const values = view.state.values as unknown as Values;
-        const read = (block: string) => (values[block]?.value.selected_option?.value ?? values[block]?.value.value ?? '').trim();
+        const read = (block: string) => readOne(view.state.values as unknown as FormState, block) ?? '';
         let errors: Record<string, string> | void;
         try {
           errors = await run(view.private_metadata, read);
@@ -260,54 +277,12 @@ export class SlackInterface implements Notifier {
         else await ack();
       });
 
-    const saveEdit = async (jobId: string, type: string, change: (output: DraftRow['output']) => DraftRow['output']) => {
-      const [job, draft, assessment] = await Promise.all([store.job(jobId), store.draft(jobId), store.assessment(jobId)]);
-      if (!job || !draft || !assessment || !EDITABLE.includes(job.stage)) throw new Error('This job is being worked on. Try again in a moment.');
-      const { boost_connects, ...output } = change(draft.output);
-      const strategy = draft.strategy_snapshot;
-      const problems = analysis.problems(output, [strategy], assessment);
-      await store.recordAction(this.userId, type, jobId);
-      await analysis.saveDraft(job, 'chris', strategy, draft.strategy_chosen_by, analysis.strategiesFor(job, assessment), output, boost_connects, problems, null);
-      await store.advance(jobId, EDITABLE, 'notify_queued');
-    };
-
-    on('edit_terms', async (jobId, read) => {
-      const number = (block: string) => Number(read(block).replace(/[$,]/g, ''));
-      const errors: Record<string, string> = {};
-      if (!(number('amount') > 0)) errors.amount = 'Enter an amount above zero.';
-      if (!(number('hours') > 0)) errors.hours = 'Enter the expected hours.';
-      if (read('boost') !== '' && !(Number.isInteger(number('boost')) && number('boost') >= 0)) errors.boost = 'Enter a whole number, or leave it empty.';
-      const milestones = read('milestones').split('\n').filter(Boolean).map((line) => {
-        const [amount, ...description] = line.split('|');
-        return { amount: Number(amount.replace(/[$,\s]/g, '')), description: description.join('|').trim().slice(0, 200) };
-      });
-      if (milestones.some((m) => !(m.amount > 0) || !m.description)) errors.milestones = 'Use one "amount | description" per line.';
-      if (Object.keys(errors).length > 0) return errors;
-      await saveEdit(jobId, 'edit_terms', (output) => ({
-        ...output,
-        boost_connects: read('boost') === '' ? null : number('boost'),
-        terms: {
-          ...output.terms,
-          amount: number('amount'),
-          hours: { ...output.terms.hours, base: number('hours') },
-          duration: read('duration') as DraftRow['output']['terms']['duration'],
-          milestones,
-        },
-      }));
-    });
-
     on('edit_draft', async (jobId, read) => {
-      if (!read('letter')) return { letter: 'The cover letter cannot be empty.' };
-      await saveEdit(jobId, 'edit_draft', (output) => ({
-        ...output,
+      const { output } = (await store.draft(jobId))!;
+      await jobs.edit(jobId, {
         cover_letter: read('letter'),
         screening_answers: output.screening_answers.map((a, i) => ({ ...a, answer: read(`answer_${i}`) })),
-      }));
-    });
-
-    on('provide_fact', async (jobId, read) => {
-      const done = await jobs.addFact(jobId, read('fact'));
-      void this.note(jobId, done).catch((error) => log('note_failed', { error: errorText(error) }));
+      });
     });
 
     on('skip', async (jobId, read) => {
@@ -327,6 +302,19 @@ export class SlackInterface implements Notifier {
         .then(({ opened, closed }) => this.send(`Settings saved (version ${settings.version}). ${opened} jobs opened and ${closed} closed by the change.`))
         .catch((error) => log('reevaluate_failed', { error: errorText(error) }));
     });
+  }
+
+  /** A made-up job with every part of the card, to look at and to try the inputs on. */
+  async postSample(): Promise<void> {
+    const data = sampleCard(this.services.settings.current);
+    const { main, more } = jobCard(data);
+    const { ts } = await this.send(cardTitle(data), main);
+    for (const page of more) await this.send('More about this job', page, ts);
+  }
+
+  private sampleReply(action: string, state: FormState): string {
+    if (action !== 'save_card') return 'This is only a sample, so the button does nothing here.';
+    return `This is only a sample. I read from the card:\n\`\`\`${escape(JSON.stringify(readForm(state, sampleCard(this.services.settings.current)), null, 1)).slice(0, 3000)}\`\`\``;
   }
 
   private async showPreview(jobId: string, result: PrepareResult): Promise<void> {
@@ -404,6 +392,9 @@ export class SlackInterface implements Notifier {
         const proposed = await this.raiseStrategies();
         return `Active: ${policy.strategies.map((s) => `${s.name}${s.default ? ' (default)' : ''}`).join(', ') || 'none'}. Proposed: ${proposed}.`;
       }
+      case 'sample':
+        await this.postSample();
+        return 'Posted.';
       case 'digest':
         return this.digest();
       case 'help':

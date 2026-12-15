@@ -44,9 +44,9 @@ const store = new Store(sql);
 const upwork = new UpworkGateway(sql, new LaneGate(() => settings.current.upwork), config.orgUid, config.dataDir);
 const claude = new ClaudeGateway(sql, settings, new IssueLog(sql), config.anthropicKey);
 const slack = new SlackInterface(config.slack, sql);
-const jobs = new JobActions(store, slack, config.slack.userId);
 const discovery = new Discovery(store, upwork, settings);
 const analysis = new Analysis(store, upwork, claude, policy, settings, slack);
+const jobs = new JobActions(store, slack, config.slack.userId, analysis);
 const proposals = new Proposals(store, upwork, claude, policy, settings, slack);
 const commands = new Commands({ store, settings, policy, claude, discovery, proposals, jobs, notifier: slack });
 const submission = new SubmissionService({
