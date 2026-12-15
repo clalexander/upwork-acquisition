@@ -60,6 +60,10 @@ export class Runner {
   /** Runs a read on its cadence. It goes by the clock, so it catches up after sleep or a restart. */
   async poll(source: Source, minutes: () => number, tick: () => Promise<void>, failed: (error: unknown, lastSuccess: Date | null, minutes: number) => Promise<void>): Promise<void> {
     await this.sql`insert into source_state (source) values (${source}) on conflict do nothing`;
+    // A read cut off by a restart left neither a success nor an error. It runs again now instead of at its next turn.
+    await this.sql`
+      update source_state set last_run_at = null
+      where source = ${source} and last_error is null and last_run_at > coalesce(last_success_at, '-infinity')`;
     while (!this.stopping) {
       try {
         const [state] = await this.sql`select last_run_at, last_success_at, last_error from source_state where source = ${source}`;
