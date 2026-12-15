@@ -4,6 +4,8 @@ import type { Settings } from '../src/settings.ts';
 export const settings = {
   policy: {
     rate_floor: 50,
+    skip_hourly_below: 30,
+    skip_fixed_up_to: 200,
     public_rate: 100,
     minimum_hours: 10,
     minimum_hours_at_public_rate: 4,

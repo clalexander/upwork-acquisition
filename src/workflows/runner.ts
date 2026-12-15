@@ -5,7 +5,7 @@ export const WORKFLOWS = ['discovery', 'analysis', 'proposals'] as const;
 export type Workflow = (typeof WORKFLOWS)[number];
 
 /** Each regular read of Upwork, and the workflow it belongs to. */
-export const SOURCES = { feed: 'discovery', search: 'discovery', account: 'discovery', proposals: 'proposals' } as const satisfies Record<string, Workflow>;
+export const SOURCES = { market: 'discovery', feed: 'discovery', search: 'discovery', account: 'discovery', proposals: 'proposals' } as const satisfies Record<string, Workflow>;
 export type Source = keyof typeof SOURCES;
 
 const RETRY_MINUTES = 5;

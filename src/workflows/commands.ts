@@ -139,7 +139,7 @@ export class Commands {
       action('search_upwork', 'Search Upwork job titles now and store what is new. New jobs are then analyzed like any others.',
         z.object({ title: z.string().describe('One to three words; every word must appear in the title') }),
         async ({ title }) => `${await discovery.searchTitle(title)} new jobs found and queued for analysis.`),
-      action('read_upwork_now', 'Read one of the regular sources now instead of waiting for its schedule: the job feed, the next title search, the account (Connects, invitations) or the proposal list.',
+      action('read_upwork_now', 'Read one of the regular sources now instead of waiting for its schedule: the marketplace searches, the job feed, the next title search, the account (Connects, invitations) or the proposal list.',
         z.object({ source: z.enum(Object.keys(SOURCES) as [Source, ...Source[]]) }),
         async ({ source }) => {
           await readNow(this.sql, source);

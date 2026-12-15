@@ -6,7 +6,7 @@ import { errorText, log } from '../db.ts';
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { boostPlan, termProblems } from '../policy/money.ts';
-import { decide, prefilter } from '../policy/score.ts';
+import { decide, prefilter, underpaid } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
 import { REQUESTED_PRIORITY, type AssessmentRow, type DraftRow, type JobRow, type Stage, type Store, type StoredDraft } from '../store.ts';
@@ -63,6 +63,7 @@ export class Analysis implements DraftEditor {
           excluded: await this.store.exclusionFor(job.summary, job.client_id),
           published_at: job.published_at?.toISOString() ?? null,
           invited: job.invitation_uid !== null,
+          pay: job.summary,
         },
         policy,
       );
@@ -115,7 +116,9 @@ export class Analysis implements DraftEditor {
         if (detail.applied) return this.drop(job, 'already_applied', 'already applied');
         if (!detail.open) return this.drop(job, 'closed', 'the listing is closed');
         const excluded = await this.store.exclusionFor(job.summary, detail.client_id);
-        if (excluded && job.priority < REQUESTED_PRIORITY) return void (await this.store.close(job, 'skip', `excluded: ${excluded}`));
+        // The listing may have left the budget out.
+        const reason = excluded ? `excluded: ${excluded}` : underpaid(detail, this.settings.current.policy);
+        if (reason && job.priority < REQUESTED_PRIORITY) return void (await this.store.close(job, 'skip', reason));
       }
       await this.store.advance(job.id, 'detail_queued', 'assess_queued');
     });

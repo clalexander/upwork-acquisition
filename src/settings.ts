@@ -12,6 +12,9 @@ export const SettingsSchema = z.object({
   timezone: z.string(),
   policy: z.object({
     rate_floor: z.number().positive(),
+    /** Jobs that advertise less are skipped before anything is spent on them. */
+    skip_hourly_below: z.number().min(0),
+    skip_fixed_up_to: z.number().min(0),
     public_rate: z.number().positive(),
     minimum_hours: z.number().positive(),
     minimum_hours_at_public_rate: z.number().positive(),
@@ -46,6 +49,7 @@ export const SettingsSchema = z.object({
     day_start_hour: z.number().int().min(0).max(23),
     night_start_hour: z.number().int().min(0).max(23),
     feed_minutes: dayNight,
+    market_minutes: dayNight,
     search_minutes: dayNight,
     account_minutes: dayNight,
     proposals_minutes: dayNight,
@@ -57,6 +61,9 @@ export const SettingsSchema = z.object({
     older_minutes: z.number().positive(),
     max_age_days: z.number().positive(),
   }),
+  /** Searches of the whole marketplace, newest first. All of them run on every turn. `params` go to Upwork as they are. */
+  market_searches: z.array(z.object({ name: z.string().min(1), params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) })),
+  /** One title per turn, in rotation. */
   search_titles: z.array(z.string().min(1)).min(1),
   slack: z.object({
     quiet_start_hour: z.number().int().min(0).max(23),

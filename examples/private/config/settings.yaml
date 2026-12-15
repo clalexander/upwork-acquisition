@@ -1,7 +1,9 @@
-# Example values. This file seeds the settings on the first start.
+# Example values. The running service applies changes to this file within half a minute.
 timezone: America/New_York
 policy:
   rate_floor: 50
+  skip_hourly_below: 30
+  skip_fixed_up_to: 200
   public_rate: 100
   minimum_hours: 10
   minimum_hours_at_public_rate: 4
@@ -35,6 +37,7 @@ schedule:
   day_start_hour: 7
   night_start_hour: 23
   feed_minutes: { day: 5, night: 30 }
+  market_minutes: { day: 5, night: 30 }
   search_minutes: { day: 5, night: 30 }
   account_minutes: { day: 15, night: 30 }
   proposals_minutes: { day: 60, night: 120 }
@@ -43,6 +46,8 @@ monitor:
   fresh_minutes: 60
   older_minutes: 720
   max_age_days: 30
+market_searches:
+  - { name: software, params: { category: "Web, Mobile & Software Dev", job_type: hourly, rate_min: 30 } }
 search_titles:
   - web developer
   - api integration

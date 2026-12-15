@@ -6,8 +6,11 @@ import { parseRow } from '../upwork/parse.ts';
 
 const PAGE_SIZE = 10;
 const MAX_FEED_PAGES = 3;
-/** After downtime the feed is read further back, up to the recency window. */
+const MAX_SEARCH_PAGES = 2;
+/** After downtime the feed and the marketplace are read further back, up to the recency window. */
 const MAX_CATCH_UP_PAGES = 12;
+/** Upwork puts promoted jobs first whatever their age, so a few known jobs do not mean that the rest is known. */
+const PROMOTED_ROWS = 2;
 
 /**
  * Brings new jobs in and stores them as "new". What happens to them next is not its concern.
@@ -27,12 +30,19 @@ export class Discovery {
   }
 
   async feed(): Promise<void> {
-    const [state] = await this.sql`select last_success_at from source_state where source = 'feed'`;
-    const gapMinutes = state?.last_success_at ? (Date.now() - state.last_success_at.getTime()) / 60_000 : Infinity;
-    const pages = gapMinutes > 2 * this.settings.current.schedule.feed_minutes.night ? MAX_CATCH_UP_PAGES : MAX_FEED_PAGES;
-    await this.pages(pages, 'feed', (cursor) =>
+    await this.pages(await this.pageLimit('feed', MAX_FEED_PAGES), 'feed', (cursor) =>
       this.upwork.call('discovery', 'find_jobs', 'smart_search', { mode: 'most_recent', days_posted: 2, limit: PAGE_SIZE, ...cursor }),
     );
+  }
+
+  /** New jobs of whole categories, so a good job is found whatever its title says. */
+  async market(): Promise<void> {
+    const limit = await this.pageLimit('market', MAX_SEARCH_PAGES);
+    for (const { name, params } of this.settings.current.market_searches) {
+      await this.pages(limit, `market:${name}`, (cursor) =>
+        this.upwork.call('discovery', 'find_jobs', 'search', { ...params, sort: 'recency', limit: PAGE_SIZE, include_full_details: true, ...cursor }),
+      );
+    }
   }
 
   /** One title search per tick, rotating through the configured list. */
@@ -45,22 +55,34 @@ export class Discovery {
 
   /** Searches job titles now; returns how many jobs were new. */
   async searchTitle(title: string): Promise<number> {
-    return this.pages(2, `search:${title}`, (cursor) =>
+    return this.pages(MAX_SEARCH_PAGES, `search:${title}`, (cursor) =>
       this.upwork.call('discovery', 'find_jobs', 'search', { title, sort: 'recency', limit: PAGE_SIZE, include_full_details: true, ...cursor }),
     );
   }
 
-  /** Reads pages, newest first, until one contains a job that is already known. */
+  private async pageLimit(source: 'feed' | 'market', usual: number): Promise<number> {
+    const [state] = await this.sql`select last_success_at from source_state where source = ${source}`;
+    const gapMinutes = state?.last_success_at ? (Date.now() - state.last_success_at.getTime()) / 60_000 : Infinity;
+    return gapMinutes > 2 * this.settings.current.schedule[`${source}_minutes`].night ? MAX_CATCH_UP_PAGES : usual;
+  }
+
+  /** Reads pages, newest first, until one shows jobs that are already known or too old. */
   private async pages(max: number, source: string, fetch: (cursor: Json) => Promise<Json>): Promise<number> {
+    const oldest = Date.now() - this.settings.current.policy.max_age_hours * 3_600_000;
     let cursor: Json = {};
     let found = 0;
     for (let page = 0; page < max; page++) {
       const response = await fetch(cursor);
       const rows: Json[] = response.jobs ?? [];
       let unseen = 0;
-      for (const row of rows) if (await this.store.upsertJob(parseRow(row), source, row)) unseen++;
+      let last = Infinity;
+      for (const raw of rows) {
+        const job = parseRow(raw);
+        if (await this.store.upsertJob(job, source, raw)) unseen++;
+        if (job.published_at) last = Date.parse(job.published_at);
+      }
       found += unseen;
-      if (unseen < rows.length || rows.length === 0 || !response.next_cursor) break;
+      if (rows.length - unseen > PROMOTED_ROWS || last < oldest || rows.length === 0 || !response.next_cursor) break;
       cursor = { cursor: response.next_cursor };
     }
     return found;

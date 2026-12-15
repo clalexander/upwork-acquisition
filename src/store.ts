@@ -125,7 +125,7 @@ export class Store {
         contract_type = coalesce(job.contract_type, excluded.contract_type),
         sources = (select array_agg(distinct s) from unnest(job.sources || excluded.sources) s)
       returning (xmax = 0) as inserted`;
-    await this.observe(row.id, source.startsWith('search') ? 'search_row' : 'feed_row', source, raw);
+    await this.observe(row.id, /^(search|market):/.test(source) ? 'search_row' : 'feed_row', source, raw);
     return saved.inserted;
   }
 

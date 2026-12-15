@@ -1,4 +1,5 @@
 import type { Settings } from '../settings.ts';
+import type { JobSummary } from '../upwork/parse.ts';
 
 export const FACTORS = ['evidence', 'commercial', 'credibility', 'timing_competition', 'value_stability', 'arrangement'] as const;
 export type Factor = (typeof FACTORS)[number];
@@ -12,19 +13,32 @@ export interface PrefilterInput {
   excluded: string | null;
   published_at: string | null;
   invited: boolean;
+  pay: Pay;
 }
+
+export type Pay = Pick<JobSummary, 'contract_type' | 'budget_max'>;
 
 export interface Verdict {
   disposition: Disposition;
   reason: string | null;
 }
 
-/** Rules that need no judgment; null means the job goes on to triage (DISP-001 to DISP-003). */
+/** Why the advertised pay rules a job out, or null. An unknown budget never does (DISP-012). */
+export function underpaid({ contract_type, budget_max }: Pay, policy: Settings['policy']): string | null {
+  if (!budget_max) return null;
+  if (contract_type === 'hourly' && budget_max < policy.skip_hourly_below) return `pays at most $${budget_max} an hour`;
+  if (contract_type === 'fixed' && budget_max <= policy.skip_fixed_up_to) return `pays $${budget_max} in total`;
+  return null;
+}
+
+/** Rules that need no judgment; null means the job goes on to triage (DISP-001 to DISP-003, DISP-012). */
 export function prefilter(job: PrefilterInput, policy: Settings['policy'], now = Date.now()): Verdict | null {
   if (job.applied || job.has_application) return { disposition: 'already_applied', reason: 'already applied' };
   if (job.excluded) return { disposition: 'skip', reason: `excluded: ${job.excluded}` };
   const age = job.published_at ? now - Date.parse(job.published_at) : 0;
   if (!job.invited && age > policy.max_age_hours * 3_600_000) return { disposition: 'expired', reason: 'older than the recency window' };
+  const low = job.invited ? null : underpaid(job.pay, policy);
+  if (low) return { disposition: 'skip', reason: low };
   return null;
 }
 

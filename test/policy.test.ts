@@ -1,13 +1,13 @@
 // TST-001: dispositions and score.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decide, prefilter, totalScore, type AssessmentInput } from '../src/policy/score.ts';
+import { decide, prefilter, totalScore, underpaid, type AssessmentInput } from '../src/policy/score.ts';
 import { settings } from './fixtures.ts';
 
 const { policy } = settings;
 const now = Date.parse('2026-01-10T12:00:00Z');
 const hoursAgo = (h: number) => new Date(now - h * 3_600_000).toISOString();
-const fresh = { applied: null, has_application: false, excluded: null, published_at: hoursAgo(1), invited: false };
+const fresh = { applied: null, has_application: false, excluded: null, published_at: hoursAgo(1), invited: false, pay: { contract_type: 'hourly', budget_max: 80 } } as const;
 
 const good: AssessmentInput = {
   facts: {
@@ -31,6 +31,19 @@ test('prefilter settles jobs that need no judgment (DISP-001 to DISP-003)', () =
   assert.equal(prefilter({ ...fresh, published_at: hoursAgo(37) }, policy, now)?.disposition, 'expired');
   assert.equal(prefilter({ ...fresh, published_at: hoursAgo(37), invited: true }, policy, now), null);
   assert.equal(prefilter({ ...fresh, published_at: null }, policy, now), null);
+});
+
+test('advertised pay below the limits skips a job unless the client invited Chris (DISP-012)', () => {
+  const pay = (contract_type: 'hourly' | 'fixed' | null, budget_max: number | null) => underpaid({ contract_type, budget_max }, policy);
+  assert.ok(pay('hourly', 29));
+  assert.equal(pay('hourly', 30), null);
+  assert.ok(pay('fixed', 200));
+  assert.equal(pay('fixed', 201), null);
+  for (const unknown of [null, 0]) assert.equal(pay('hourly', unknown), null);
+  assert.equal(pay(null, 5), null);
+  const low = { ...fresh, pay: { contract_type: 'fixed', budget_max: 50 } } as const;
+  assert.equal(prefilter(low, policy, now)?.disposition, 'skip');
+  assert.equal(prefilter({ ...low, invited: true }, policy, now), null);
 });
 
 test('score is the weighted total of the six ratings', () => {
