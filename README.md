@@ -31,6 +31,7 @@ Writing to Upwork always takes two taps. **Prepare on Upwork** creates the offic
 | See the state | `/upwork status`, the app's Home tab, `docker compose logs -f app`, or `http://localhost:8080/health` |
 | Pause and resume | `/upwork pause`, `/upwork resume`, or one workflow: `/upwork pause discovery`. Preparing and submitting still work while paused |
 | Analyze a job | `/upwork analyze <job link>`, or paste the link in a message |
+| Answer or change a suggestion | Open the parts of its card, fill in the fields and tap the save button below them, or reply in its thread. `/upwork sample` posts an invented card to try |
 | Review submitted proposals | `/upwork proposals` |
 | Review problems of the Claude steps | `/upwork issues` for the list. `docker compose exec app node src/issues.ts <id>` shows the prompt, input and output; `… resolve <id> "what was done"` closes it |
 | Report a bad result | Say so in Slack, for example "log an issue: the score ignores the budget" |
