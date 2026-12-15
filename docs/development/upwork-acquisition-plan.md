@@ -1,10 +1,10 @@
 # Upwork Acquisition Service: Architecture and Implementation Plan
 
-> Status: IN PROGRESS (Phase 0 complete; Phases 1 to 3 running since 2026-12-15. Triage and assessment run and all eight strategies are accepted; the first job qualified on 2026-12-15 and its draft is in Slack)
+> Status: IN PROGRESS (Phase 0 complete; Phases 1 to 3 running since 2026-12-15. Triage and assessment run and all eight strategies are accepted; the first job qualified on 2026-12-15; Chris skipped it in Slack)
 >
 > Plan version: 0.5
 >
-> Revision: 13
+> Revision: 14
 >
 > Last updated: 2026-12-15
 >
@@ -157,6 +157,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-015 | Chris, 2026-12-15 (sixth to eighth message) | Initiative | Facts about Chris's experience for the evidence register; two profile claims may be used; jobs whose advertised pay is below two limits are skipped before the assessment; the Home tab shows whether the service runs, its current numbers and the jobs it pulled, with as much structure as possible (tables, colors, folded parts); icons for the Slack workspace and the app |
 | SRC-016 | Chris, 2026-12-15 (ninth message) | Initiative | The original experience, voice, proposal and pricing guides, with the warning that they may be badly outdated and must be adapted; the service may be rebuilt; changes to the workspace icons |
 | SRC-017 | Chris, 2026-12-15 (tenth message and a follow-up) | Initiative | Judge for each job and client whether a team fits, and lead with the team or with Chris accordingly; no hard limit on letter length, only not too long, and the style is worked out on live proposals; Claude must fit a fixed monthly budget and stay responsive; the Fortune 50 platform is the BlackGlove work and the fintech product is Swypeless; blockchain jobs only with a strong fit otherwise; a client's stated maximum is not set in stone, though paying more is unlikely, and prices must be competitive without going below the floor |
+| SRC-018 | Chris, 2026-12-15 (eleventh message) | Initiative | All strategies may go down to the rate floor; the Claude Code library becomes evidence; the service may be rebuilt; asked whether n8n would help, without converting |
 
 ## Active Requirements
 
@@ -494,6 +495,7 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 | DEC-044 | Advertised pay below two settings closes a job before anything is spent on it (DISP-012). Unknown pay never does, and neither do jobs with an invitation or a request from Chris | Chris approved it (SRC-015). It would have saved more than half of the assessments of the first day | Leaving it to the commercial rating | A client who would pay more than advertised is missed | Chris wins or wants such a job |
 | DEC-045 | Every job is first rated by a cheap model with the same rubric and output (`quick_assess`). Only a job that reaches the bounds in `policy.full_assessment_from` gets the full assessment (DISP-013). Invitations and jobs Chris asked for skip the first pass | The full assessment was 92% of the cost of the first day. On 80 stored jobs the cheap model agreed with it on every decision, at about 3% of the price | A cheaper model or less effort for every assessment; a shorter output, which would lose what the Home tab and the card show | A good job is lost when the cheap model rates it far too low; both ratings are stored, so this can be measured | The two ratings drift apart, or good jobs turn up among the dropped ones |
 | DEC-046 | The marketplace searches have no pay filter, one search per category | Upwork's filter also hides jobs without a stated budget, and the pay limits (DEC-044) drop badly paid jobs at no cost. Half as many calls per turn, so a turn can come more often | The filters of DEC-043 | More rows to store | A category brings more than two pages per turn |
+| DEC-047 | The service stays code; no workflow tool such as n8n or Zapier inside it | Most of the code is rules, state over days, cards with forms and the submission guard, which such a tool does not provide. Connectors and timers, which it does provide, are a small part | n8n for the whole flow; Zapier | Links to other apps have to be written | Follow-up work in several other apps is wanted, for example after a won job; then a tool beside the service, started by a webhook |
 | DEC-030 | The service commits accepted strategy changes to the private clone | — | — | — | SUPERSEDED by DEC-041 (revision 10): working sessions edit and commit the files |
 
 ## Domain Model
@@ -980,7 +982,7 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T020 | Background and voice documents: folders and prompts, first versions from the Upwork profile and past letters, then Chris's originals | FR-025, SRC-016 | WRITTEN FROM CHRIS'S ORIGINALS; TRIED ON TWO STORED JOBS |
 | P3-T021 | Home tab with structured status, job table and chart (FR-026) | FR-026 | WRITTEN, ACCEPTED BY SLACK WITH REAL DATA; RUNS AFTER THE NEXT BUILD |
 | P3-T022 | Marketplace categories as a source (DEC-043) and the pay limits (DEC-044, DISP-012), TST-001 extended | FR-001, FR-003 | WRITTEN, SEARCHES TRIED BY HAND; RUNS AFTER THE NEXT BUILD |
-| P3-T023 | Monthly budget, first pass, team or Chris, price rubric, searches without pay filters (OR-005, DEC-045, DEC-046, FR-027, FR-028), TST-001 extended, TST-007 | SRC-017 | WRITTEN, FIRST PASS TRIED ON STORED JOBS; CODE RUNS AFTER THE NEXT BUILD, POLICY AND SEARCHES RUN |
+| P3-T023 | Monthly budget, first pass, team or Chris, price rubric, searches without pay filters (OR-005, DEC-045, DEC-046, FR-027, FR-028), TST-001 extended, TST-007 | SRC-017 | RUNNING |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
 
@@ -1069,3 +1071,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 11 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and requests (SRC-015): experience facts in the private register, pay limits (DEC-044, DISP-012), structured Home tab (FR-026), icons. Discovery measured and widened to whole categories (FR-001, DEC-043). On the first day none of the assessed jobs qualified, mostly because of their pay | Claude, with Chris |
 | 12 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's original guides adapted into the background, voice and policy files (SRC-016, P3-T020). Newer decisions win over the guides: pay limits (DEC-044), the AI experience, no availability in drafts. The build of revision 11 runs | Claude, with Chris |
 | 13 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and the monthly budget (SRC-017): OR-005 changed, first pass (DEC-045, DISP-013), searches without pay filters (DEC-046), team or Chris per job (FR-027), competitive prices (FR-028), no fixed letter length, measured costs replace the estimate, TST-007. With the new price rubric the first job qualified and got a draft and a card. Revision 12 is running, revision 13 waits for a build | Claude, with Chris |
+| 14 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-018: strategies may go down to the rate floor, new evidence entry, no workflow tool inside the service (DEC-047). The build of revision 13 runs. Chris skipped the first qualified job in Slack: too old, and too many required proofs | Claude, with Chris |
