@@ -27,7 +27,7 @@ export interface CardData {
 type Assessed = CardData & { assessment: AssessmentRow };
 type Drafted = CardData & { draft: DraftRow };
 
-const VERDICTS: Record<string, Tag> = {
+export const VERDICTS: Record<string, Tag> = {
   apply: ['Apply', 'green'],
   optional_apply: ['Optional', 'yellow'],
   conditional_apply: ['Needs something from you', 'orange'],
@@ -43,17 +43,17 @@ const ratingColor = (n: number): Color => (n >= 4 ? 'green' : n >= 3 ? 'yellow' 
 const TIER_FLOORS: Record<ProposalsTier, number> = { fewer_than_5: 0, '5_to_10': 5, '10_to_15': 10, '15_to_20': 15, '20_to_50': 20, '50_plus': 50 };
 
 const count = (n: number | null | undefined) => (n === null || n === undefined ? 'unknown' : String(n));
-const range = (min: number | null | undefined, max: number | null | undefined) =>
+export const range = (min: number | null | undefined, max: number | null | undefined) =>
   [...new Set([min, max].filter((n) => n !== null && n !== undefined))].map(usd).join(' to ');
 export const proposalUrl = (id: string) => `https://www.upwork.com/nx/proposals/${id}`;
 
-function competition({ summary: s }: JobRow): { text: string; color: Color } {
+export function competition({ summary: s }: JobRow): { text: string; color: Color; floor: number | null } {
   const floor = s.proposals_count ?? (s.proposals_tier ? TIER_FLOORS[s.proposals_tier] : null);
   const text =
     s.proposals_count !== null ? `${s.proposals_count} proposals`
     : s.proposals_tier ? `${words(s.proposals_tier).replace(' plus', ' or more')} proposals`
     : 'Proposals unknown';
-  return { text, color: floor === null ? 'gray' : floor < 10 ? 'green' : floor < 20 ? 'yellow' : floor < 50 ? 'orange' : 'red' };
+  return { text, floor, color: floor === null ? 'gray' : floor < 10 ? 'green' : floor < 20 ? 'yellow' : floor < 50 ? 'orange' : 'red' };
 }
 
 function matchTag({ job: { score }, settings: { policy } }: CardData): Tag | null {

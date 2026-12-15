@@ -1,0 +1,199 @@
+import { JOB_LISTS, type Funnel, type JobList, type Period, type ServiceState, type SourceState } from '../report.ts';
+import type { ApplicationRow, JobRow, Stage } from '../store.ts';
+import type { ProposalState } from '../upwork/parse.ts';
+import { SOURCES, type Source } from '../workflows/runner.ts';
+import { competition, proposalUrl, range, VERDICTS } from './job-card.ts';
+import {
+  actions, ago, alert, barChart, beside, button, buttonCell, context, escape, fold, heading, linkCell, numberCell, plain, section, slackTime, sortableTable, table, tags, tiles,
+  timeCell, usd, words, type Block, type Cell, type Tag,
+} from './kit.ts';
+
+export interface HomeData {
+  at: Date;
+  timezone: string;
+  state: ServiceState;
+  funnel: Funnel;
+  periods: Period[];
+  /** Jobs that need an answer, each with the link to its card. */
+  waiting: { job: JobRow; url: string }[];
+  list: JobList;
+  jobs: JobRow[];
+  total: number;
+  proposals: (ApplicationRow & { state: ProposalState | null })[];
+  titles: number;
+  help: string;
+}
+
+const LISTS: Record<JobList, string> = {
+  newest: 'Newest',
+  in_progress: 'Being worked on',
+  best: 'Highest scores this week',
+  skipped: 'Skipped',
+};
+
+const STAGES: Partial<Record<Stage, Tag>> = {
+  new: ['Just found', 'blue'],
+  triage_queued: ['Waiting for first look', 'blue'],
+  detail_queued: ['Waiting for details', 'blue'],
+  assess_queued: ['Being assessed', 'blue'],
+  draft_queued: ['Proposal being written', 'purple'],
+  notify_queued: ['About to be sent', 'purple'],
+  awaiting_user: ['Waiting for you', 'orange'],
+  revise_queued: ['Being revised', 'purple'],
+  preview_pending: ['Preview coming', 'purple'],
+  preview_ready: ['Ready to submit', 'orange'],
+  submitted: ['Applied', 'green'],
+  monitoring: ['Applied', 'green'],
+};
+
+const SOURCE_NAMES: Record<Source, string> = {
+  market: 'Well-paid jobs, all of the marketplace',
+  feed: 'Your personal Upwork feed',
+  search: 'Title searches',
+  account: 'Invitations and Connects',
+  proposals: 'Your submitted proposals',
+};
+
+function problems({ paused, sources, spent, daily_cap, alert_at }: ServiceState): Block[] {
+  return [
+    ...(paused.length > 0 ? [alert('warning', `Paused: ${paused.join(', ')}. Nothing new happens there until you tap Resume.`)] : []),
+    ...sources.filter((s) => s.last_error).map((s) => alert('error', `${SOURCE_NAMES[s.source]}: the last read failed. ${escape(s.last_error!)}`)),
+    ...(spent === null ? [alert('error', 'There is no Anthropic API key, so jobs are collected but not judged.')] : []),
+    ...(spent !== null && spent >= alert_at ? [alert('warning', `Claude has cost ${usd(spent)} today. Work stops at ${usd(daily_cap)}.`)] : []),
+  ];
+}
+
+function sourcesFold({ sources, paused }: ServiceState, titles: number): Block {
+  const rows = sources.map(({ source, every_minutes, last_run_at, last_success_at, last_error, jobs }): Cell[] => {
+    const stopped = paused.includes(SOURCES[source]);
+    const next = last_run_at ? new Date(last_run_at.getTime() + every_minutes * 60_000) : null;
+    return [
+      source === 'search' ? `${SOURCE_NAMES.search}, one of ${titles} each time` : SOURCE_NAMES[source],
+      stopped ? ['Paused', 'yellow'] : last_error ? ['Failing', 'red'] : last_success_at ? ['Working', 'green'] : ['Not read yet', 'gray'],
+      `${every_minutes} min`,
+      last_success_at ? timeCell(last_success_at) : 'never',
+      stopped ? '-' : next && next.getTime() > Date.now() ? timeCell(next) : 'now',
+      source === 'proposals' ? '-' : String(jobs),
+    ];
+  });
+  const working = sources.filter((s) => s.last_success_at && !s.last_error).length;
+  const newest = Math.max(...sources.map((s) => s.last_success_at?.getTime() ?? 0));
+  return fold('satellite_antenna', 'What it reads, and when', [
+    [`${working} of ${sources.length} working`, working === sources.length ? 'green' : 'red'],
+    ...(newest > 0 ? [[`Last read ${ago(new Date(newest))}`, 'gray'] satisfies Tag] : []),
+  ], [table([['Source', 'State', 'Every', 'Last read', 'Next', 'Jobs in 24 h'], ...rows])]);
+}
+
+const scoreCell = (score: number | null): Cell => (score === null ? numberCell(-1, '-') : numberCell(score, String(score)));
+const postedCell = ({ published_at }: JobRow): Cell => (published_at ? numberCell(Math.floor(published_at.getTime() / 60_000), ago(published_at)) : numberCell(0, 'unknown'));
+
+function payCell({ summary: s, detail, contract_type }: JobRow): Cell {
+  const max = detail?.budget_max ?? s.budget_max;
+  const amount = range(detail?.budget_min ?? s.budget_min, max);
+  return amount ? numberCell(max ?? 0, contract_type === 'hourly' ? `${amount} /h` : `${amount} fixed`) : numberCell(0, 'Not stated');
+}
+
+function jobRow(job: JobRow): Cell[] {
+  const closed = job.stage === 'closed';
+  const { text, floor } = competition(job);
+  return [
+    linkCell(job.title, job.url),
+    closed ? (VERDICTS[job.disposition ?? 'closed'] ?? ['Closed', 'gray']) : (STAGES[job.stage] ?? [words(job.stage), 'blue']),
+    scoreCell(job.score),
+    payCell(job),
+    numberCell(floor ?? -1, text.replace(/ proposals$/, '').replace(/^Proposals /, '')),
+    postedCell(job),
+    closed ? words(job.closed_reason ?? '-') : '-',
+    closed && job.disposition !== 'already_applied' ? buttonCell('home_assess', 'Assess', job.id) : '-',
+  ];
+}
+
+function waitingFold(waiting: HomeData['waiting']): Block[] {
+  if (waiting.length === 0) return [];
+  return [
+    fold('point_right', 'Waiting for you', [[String(waiting.length), 'orange']], [
+      table([['Job, opens its card', 'Next step', 'Score', 'Pay', 'Posted'], ...waiting.map(({ job, url }): Cell[] => [linkCell(job.title, url), STAGES[job.stage]!, scoreCell(job.score), payCell(job), postedCell(job)])]),
+    ], true),
+  ];
+}
+
+function lastDay({ found, assessed, sent, closed }: Funnel, periods: Period[], timezone: string): Block {
+  const hour = new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'short', hour: 'numeric' });
+  return beside(
+    'Last 24 hours',
+    barChart('Jobs by the time they were found', periods.map((p) => hour.format(p.start).replace(', ', ' ')), [
+      { name: 'Found', values: periods.map((p) => p.found) },
+      { name: 'Assessed in full', values: periods.map((p) => p.assessed) },
+      { name: 'Sent to you', values: periods.map((p) => p.sent) },
+    ]),
+    table([
+      ['What happened', 'Jobs'],
+      ['Found', [String(found), 'blue']],
+      ['Assessed in full', [String(assessed), 'blue']],
+      ['Sent to you', [String(sent), sent > 0 ? 'green' : 'gray']],
+      ...closed.map((c): Cell[] => [`Not sent: ${words(c.reason)}`, [String(c.n), 'gray']]),
+    ]),
+  );
+}
+
+function proposalsFold(proposals: HomeData['proposals'], followed: number): Block {
+  const opened = proposals.filter((p) => p.client_viewed).length;
+  return fold('outbox_tray', 'Your newest proposals', [[`${followed} followed`, 'blue'], [`${opened} of these ${proposals.length} opened`, opened > 0 ? 'green' : 'gray']], [
+    table([
+      ['Job', 'Status', 'Client', 'Proposals opened', 'Submitted', 'Boost'],
+      ...proposals.map((p): Cell[] => [
+        linkCell(p.job_title, proposalUrl(p.proposal_id)),
+        [p.status, p.status === 'Hired' ? 'green' : p.status.startsWith('Declined') ? 'gray' : 'blue'],
+        p.client_viewed ? ['Opened yours', 'green'] : ['Not opened yet', 'gray'],
+        p.state?.proposals_total ? `${p.state.proposals_opened ?? 0} of ${p.state.proposals_total}` : 'unknown',
+        p.submitted_at ? ago(p.submitted_at) : 'unknown',
+        p.boosted ? ['Boosted', 'purple'] : ['None', 'gray'],
+      ]),
+    ]),
+  ]);
+}
+
+/** The app's Home tab: whether it runs, what needs an answer, the jobs it pulled, and what became of them. */
+export function homeBlocks(data: HomeData): Block[] {
+  const { at, state, waiting, list, jobs, total } = data;
+  const paused = state.paused.length > 0;
+  const working = state.stages.filter((s) => !['awaiting_user', 'preview_ready', 'submitted'].includes(s.stage)).reduce((sum, s) => sum + s.n, 0);
+  const option = (value: JobList) => ({ text: plain(LISTS[value]), value });
+  const shown = sortableTable(`home_jobs:${list}`, LISTS[list], ['Job', 'Result', 'Score', 'Pay', 'Proposals', 'Posted', 'Why', 'Again'], jobs.map(jobRow));
+  return [
+    tags([
+      paused ? ['Paused', 'yellow'] : ['Running', 'green'],
+      waiting.length > 0 ? [`${waiting.length} waiting for you`, 'orange'] : ['Nothing waits for you', 'gray'],
+    ]),
+    context(`As of ${slackTime(at)}. The page is written anew every five minutes and when you open it, so an old time here means that the service has stopped.`),
+    ...problems(state),
+    actions('home_controls', [
+      button('home_refresh', 'Refresh', 'refresh'),
+      button('home_check', 'Look for jobs now', 'check'),
+      paused ? button('home_resume', 'Resume', 'all', 'primary') : button('home_pause', 'Pause everything', 'all'),
+    ]),
+    tiles('Numbers', [
+      [
+        ['Being worked on', String(working), working > 0 ? 'blue' : 'gray'],
+        ['Proposals followed', String(state.proposals), 'blue'],
+        ['Connects', String(state.connects ?? 'unknown'), state.connects === null ? 'gray' : state.connects < state.connects_reserve ? 'orange' : 'green'],
+      ],
+      [
+        ['Claude today', state.spent === null ? 'no API key' : `${usd(state.spent)} of ${usd(state.daily_cap)}`, state.spent === null ? 'red' : state.spent >= state.alert_at ? 'orange' : 'green'],
+        ['Open AI issues', String(state.open_issues), state.open_issues > 0 ? 'orange' : 'green'],
+        ['Found in 24 h', String(data.funnel.found), 'blue'],
+      ],
+    ]),
+    ...waitingFold(waiting),
+    sourcesFold(state, data.titles),
+    heading('Jobs it found'),
+    actions('home_list', [{ type: 'static_select', action_id: 'home_list', options: JOB_LISTS.map(option), initial_option: option(list) }]),
+    ...(jobs.length > 0
+      ? [shown, context(`${shown.rows.length - 1} of ${total}. Tap a column title to sort. Assess runs the full analysis, whatever the result was before, and sends you the card.`)]
+      : [section('Nothing here right now.')]),
+    heading('Last 24 hours'),
+    lastDay(data.funnel, data.periods, data.timezone),
+    proposalsFold(data.proposals, state.proposals),
+    fold('speech_balloon', 'What you can write to me', [], [section(data.help)]),
+  ];
+}

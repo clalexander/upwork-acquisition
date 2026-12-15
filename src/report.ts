@@ -1,52 +1,167 @@
 import type { ClaudeGateway } from './claude/gateway.ts';
-import { pausedWorkflows } from './workflows/runner.ts';
-import type { SettingsStore } from './settings.ts';
-import type { Store } from './store.ts';
+import type { Sql } from './db.ts';
+import { isDay, type SettingsStore } from './settings.ts';
+import type { ApplicationRow, JobRow, Store } from './store.ts';
+import type { ProposalState } from './upwork/parse.ts';
+import { pausedWorkflows, SOURCES, type Source, type Workflow } from './workflows/runner.ts';
 
-const day = (at: Date | null) => (at ? `<!date^${Math.floor(at.getTime() / 1000)}^{time}|${at.toISOString()}>` : 'never');
+const clock = (at: Date | null) => (at ? `<!date^${Math.floor(at.getTime() / 1000)}^{time}|${at.toISOString()}>` : 'never');
 
-/** What the service is doing right now, as Slack text. */
-export async function statusText(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<string> {
+export interface SourceState {
+  source: Source;
+  every_minutes: number;
+  last_run_at: Date | null;
+  last_success_at: Date | null;
+  last_error: string | null;
+  /** Jobs of the last 24 hours that this source brought or also showed. */
+  jobs: number;
+}
+
+/** What the sources are called in `job.sources`. */
+const JOB_SOURCES: Partial<Record<Source, string>> = { market: 'market', feed: 'feed', search: 'search', account: 'invitation' };
+
+export interface ServiceState {
+  paused: Workflow[];
+  stages: { stage: JobRow['stage']; n: number }[];
+  sources: SourceState[];
+  connects: number | null;
+  /** Connects kept for plain applications; below this no boost is suggested. */
+  connects_reserve: number;
+  proposals: number;
+  /** Today's cost of Claude, null without an API key. */
+  spent: number | null;
+  daily_cap: number;
+  alert_at: number;
+  open_issues: number;
+}
+
+/** What the service is doing right now. */
+export async function serviceState(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<ServiceState> {
   const { sql } = store;
-  const [stages, sources, paused, balance, spent, issues, [live]] = await Promise.all([
-    sql`select stage, count(*)::int as n from job where stage not in ('closed', 'monitoring') group by stage order by stage`,
-    sql`select source, last_success_at, last_error from source_state order by source`,
+  const { schedule, boost, claude: limits } = settings.current;
+  const [stages, rows, paused, connects, spent, open_issues, [live], found] = await Promise.all([
+    sql<ServiceState['stages']>`select stage, count(*)::int as n from job where stage not in ('closed', 'monitoring') group by stage order by stage`,
+    sql<Omit<SourceState, 'every_minutes' | 'jobs'>[]>`select source, last_run_at, last_success_at, last_error from source_state`,
     pausedWorkflows(sql),
     store.connectsBalance(),
     claude.spentToday(),
     claude.issues.openCount(),
     sql`select count(distinct proposal_id)::int as n from proposal_snapshot where observed_at > now() - interval '1 day'`,
+    sql`
+      select split_part(s, ':', 1) as type, count(distinct id)::int as n from job, unnest(sources) s
+      where first_seen_at > now() - interval '24 hours' group by 1`,
   ]);
+  const time = isDay(settings.current) ? 'day' : 'night';
+  const sources = (Object.keys(SOURCES) as Source[]).map((source) => ({
+    last_run_at: null, last_success_at: null, last_error: null, ...rows.find((r) => r.source === source),
+    source, every_minutes: schedule[`${source}_minutes`][time], jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
+  }));
+  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spent: claude.configured ? spent : null, daily_cap: limits.daily_cap_usd, alert_at: limits.alert_usd, open_issues };
+}
+
+export async function statusText(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<string> {
+  const s = await serviceState(store, claude, settings);
   return [
-    paused.length > 0 ? `:double_vertical_bar: *Paused:* ${paused.join(', ')}` : ':satellite_antenna: *Running*',
-    `*Jobs:* ${stages.map((s) => `${s.stage.replaceAll('_', ' ')} ${s.n}`).join(', ') || 'none open'}`,
-    `*Proposals followed:* ${live.n}   *Connects:* ${balance ?? 'unknown'}`,
-    `*Claude today:* ${claude.configured ? `$${spent.toFixed(2)} of $${settings.current.claude.daily_cap_usd}` : 'no API key'}   *Open AI issues:* ${issues}`,
-    `*Last read:* ${sources.map((s) => `${s.source} ${day(s.last_success_at)}${s.last_error ? ' :warning:' : ''}`).join(', ') || 'nothing yet'}`,
+    s.paused.length > 0 ? `:double_vertical_bar: *Paused:* ${s.paused.join(', ')}` : ':satellite_antenna: *Running*',
+    `*Jobs:* ${s.stages.map(({ stage, n }) => `${stage.replaceAll('_', ' ')} ${n}`).join(', ') || 'none open'}`,
+    `*Proposals followed:* ${s.proposals}   *Connects:* ${s.connects ?? 'unknown'}`,
+    `*Claude today:* ${s.spent === null ? 'no API key' : `$${s.spent.toFixed(2)} of $${s.daily_cap}`}   *Open AI issues:* ${s.open_issues}`,
+    `*Last read:* ${s.sources.map((x) => `${x.source} ${clock(x.last_success_at)}, every ${x.every_minutes} min${x.last_error ? ' :warning:' : ''}`).join('; ')}`,
   ].join('\n');
+}
+
+export interface Funnel {
+  found: number;
+  assessed: number;
+  sent: number;
+  /** Typical time from finding a job to its card. */
+  minutes: number | null;
+  closed: { reason: string; n: number }[];
+}
+
+/** What became of the jobs of the last 24 hours. */
+export async function funnel(sql: Sql): Promise<Funnel> {
+  const [[counts], closed] = await Promise.all([
+    sql`
+      select count(*)::int as found,
+        count(*) filter (where exists (select 1 from assessment a where a.job_id = job.id))::int as assessed,
+        count(*) filter (where notified_at is not null)::int as sent,
+        (percentile_cont(0.5) within group (order by extract(epoch from notified_at - first_seen_at) / 60) filter (where notified_at is not null))::float8 as minutes
+      from job where first_seen_at > now() - interval '24 hours' and sources <> '{proposal}'`,
+    sql<Funnel['closed']>`
+      select case when closed_reason like 'pays %' then 'advertised pay too low' else split_part(coalesce(closed_reason, 'other'), ':', 1) end as reason, count(*)::int as n
+      from job where stage = 'closed' and updated_at > now() - interval '24 hours' group by 1 order by n desc limit 6`,
+  ]);
+  return { ...(counts as Omit<Funnel, 'closed'>), closed: [...closed] };
 }
 
 export async function digestText(store: Store, claude: ClaudeGateway, settings: SettingsStore, escape: (s: string) => string): Promise<string> {
   const { sql } = store;
-  const [funnel] = await sql`
-    select count(*)::int as found,
-      count(*) filter (where exists (select 1 from assessment a where a.job_id = job.id))::int as assessed,
-      count(*) filter (where notified_at is not null)::int as notified,
-      (percentile_cont(0.5) within group (order by extract(epoch from notified_at - first_seen_at) / 60) filter (where notified_at is not null))::float8 as minutes
-    from job where first_seen_at > now() - interval '24 hours' and sources <> '{proposal}'`;
-  const skips = await sql`
-    select closed_reason, count(*)::int as n from job where stage = 'closed' and updated_at > now() - interval '24 hours'
-    group by closed_reason order by n desc limit 6`;
+  const jobs = await funnel(sql);
   const changes = await sql`
     select job_title, status, client_viewed from application where updated_at > now() - interval '24 hours' order by updated_at desc limit 10`;
   const [calls] = await sql`
     select count(*)::int as total, count(*) filter (where status = 'throttled')::int as throttled from upwork_call where started_at > now() - interval '24 hours'`;
   return [
     '*Last 24 hours*',
-    `Found ${funnel.found}, assessed ${funnel.assessed}, sent to you ${funnel.notified}${funnel.minutes === null ? '' : `, typically ${Math.round(funnel.minutes)} min after discovery`}`,
-    `Closed: ${skips.map((s) => `${escape(s.closed_reason ?? 'other')} (${s.n})`).join(', ') || 'none'}`,
+    `Found ${jobs.found}, assessed ${jobs.assessed}, sent to you ${jobs.sent}${jobs.minutes === null ? '' : `, typically ${Math.round(jobs.minutes)} min after discovery`}`,
+    `Closed: ${jobs.closed.map((c) => `${escape(c.reason)} (${c.n})`).join(', ') || 'none'}`,
     `Proposals changed: ${changes.map((c) => `${escape(c.job_title)} (${c.status}${c.client_viewed ? ', viewed' : ''})`).join('; ') || 'none'}`,
     `Upwork calls: ${calls.total}, throttled ${calls.throttled}`,
     await statusText(store, claude, settings),
   ].join('\n');
+}
+
+export interface Period {
+  start: Date;
+  found: number;
+  assessed: number;
+  sent: number;
+}
+
+/** The last 24 hours in steps of two, oldest first, each with what became of the jobs found in it. */
+export async function periods(sql: Sql): Promise<Period[]> {
+  const HOUR = 3_600_000;
+  const start = (Math.floor(Date.now() / HOUR) - 23) * HOUR;
+  const rows = await sql`
+    select floor(extract(epoch from first_seen_at - ${new Date(start)}::timestamptz) / 7200)::int as step, count(*)::int as found,
+      count(*) filter (where exists (select 1 from assessment a where a.job_id = job.id))::int as assessed,
+      count(*) filter (where notified_at is not null)::int as sent
+    from job where first_seen_at >= ${new Date(start)} and sources <> '{proposal}' group by 1`;
+  return Array.from({ length: 12 }, (_, step) => {
+    const row = rows.find((r) => r.step === step);
+    return { start: new Date(start + 2 * step * HOUR), found: row?.found ?? 0, assessed: row?.assessed ?? 0, sent: row?.sent ?? 0 };
+  });
+}
+
+/** The newest submitted proposals, each with its last known state. */
+export async function newestProposals(sql: Sql, limit: number): Promise<(ApplicationRow & { state: ProposalState | null })[]> {
+  return sql<(ApplicationRow & { state: ProposalState | null })[]>`
+    select a.*, (select state from proposal_snapshot s where s.proposal_id = a.proposal_id order by id desc limit 1) as state
+    from application a order by submitted_at desc nulls last limit ${limit}`;
+}
+
+/** The lists of jobs on the Home tab. */
+export const JOB_LISTS = ['newest', 'in_progress', 'best', 'skipped'] as const;
+export type JobList = (typeof JOB_LISTS)[number];
+
+const WAITING = ['awaiting_user', 'preview_ready'];
+
+export async function jobsWaiting(sql: Sql): Promise<JobRow[]> {
+  return sql<JobRow[]>`select * from job where stage in ${sql(WAITING)} order by score desc nulls last limit 10`;
+}
+
+export async function listJobs(sql: Sql, list: JobList, limit: number): Promise<{ jobs: JobRow[]; total: number }> {
+  const which = {
+    newest: sql`sources <> '{proposal}'`,
+    in_progress: sql`stage not in ('awaiting_user', 'preview_ready', 'submitted', 'monitoring', 'closed')`,
+    best: sql`score is not null and first_seen_at > now() - interval '7 days'`,
+    skipped: sql`stage = 'closed' and disposition = 'skip'`,
+  }[list];
+  const order = list === 'best' ? sql`score desc, published_at desc nulls last` : sql`published_at desc nulls last, first_seen_at desc`;
+  const [jobs, [{ total }]] = await Promise.all([
+    sql<JobRow[]>`select * from job where ${which} order by ${order} limit ${limit}`,
+    sql`select count(*)::int as total from job where ${which}`,
+  ]);
+  return { jobs: [...jobs], total };
 }

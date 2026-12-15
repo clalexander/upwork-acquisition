@@ -2,7 +2,7 @@ import bolt from '@slack/bolt';
 import type { ClaudeGateway } from '../claude/gateway.ts';
 import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
-import { digestText, statusText } from '../report.ts';
+import { digestText, funnel, jobsWaiting, listJobs, newestProposals, periods, serviceState, statusText, type JobList } from '../report.ts';
 import type { Settings, SettingsStore } from '../settings.ts';
 import type { JobRow, Store } from '../store.ts';
 import type { ConfirmResult, PrepareResult, SubmissionService } from '../submission.ts';
@@ -10,9 +10,10 @@ import type { Commands } from '../workflows/commands.ts';
 import type { JobActions } from '../workflows/job-actions.ts';
 import type { Notifier, ProposalNotice } from '../workflows/notifier.ts';
 import type { Proposals } from '../workflows/proposals.ts';
-import { setPaused, WORKFLOWS, type Workflow } from '../workflows/runner.ts';
+import { readNow, setPaused, WORKFLOWS, type Workflow } from '../workflows/runner.ts';
 import { bidsLine, boostPreviewBlocks, draftModal, previewBlocks, proposalBlocks, skipModal } from './blocks.ts';
 import { readForm } from './card-form.ts';
+import { homeBlocks } from './home.ts';
 import { cardTitle, draftText, jobCard, type CardData } from './job-card.ts';
 import { escape, readOne, section, type Block, type FormState } from './kit.ts';
 import { isSample, sampleCard } from './sample.ts';
@@ -48,6 +49,7 @@ export class SlackInterface implements Notifier {
   private readonly userId: string;
   private readonly sql: Sql;
   private channel = '';
+  private homeList: JobList = 'newest';
   private services!: SlackServices;
 
   constructor(config: SlackConfig, sql: Sql) {
@@ -201,18 +203,28 @@ export class SlackInterface implements Notifier {
       }
     });
 
-    this.app.event('app_home_opened', async () => {
-      await this.app.client.views.publish({
-        user_id: this.userId,
-        view: {
-          type: 'home',
-          blocks: [
-            section(await this.status()),
-            section(HELP),
-          ] as never,
-        },
-      });
+    this.app.event('app_home_opened', async ({ event }) => {
+      if (event.tab === 'home') await this.publishHome();
     });
+  }
+
+  /** Writes the Home tab anew, with the list of jobs Chris last chose there. */
+  async publishHome(): Promise<void> {
+    const { store, claude, settings } = this.services;
+    const list = this.homeList;
+    const [state, last, steps, waiting, { jobs, total }, proposals] = await Promise.all([
+      serviceState(store, claude, settings), funnel(this.sql), periods(this.sql), jobsWaiting(this.sql), listJobs(this.sql, list, 100), newestProposals(this.sql, 15),
+    ]);
+    const cards = await Promise.all(waiting.map(async (job) => ({ job, url: await this.cardUrl(job) })));
+    const blocks = homeBlocks({ at: new Date(), timezone: settings.current.timezone, state, funnel: last, periods: steps, waiting: cards, list, jobs, total, proposals, titles: settings.current.search_titles.length, help: HELP });
+    await this.app.client.views.publish({ user_id: this.userId, view: { type: 'home', blocks: blocks as never } });
+  }
+
+  /** The link to a job's card in this conversation. */
+  private async cardUrl({ slack_channel, slack_ts, url }: JobRow): Promise<string> {
+    if (!slack_channel || !slack_ts) return url;
+    const { permalink } = await this.app.client.chat.getPermalink({ channel: slack_channel, message_ts: slack_ts });
+    return permalink ?? url;
   }
 
   private registerButtons(): void {
@@ -222,7 +234,8 @@ export class SlackInterface implements Notifier {
       this.app.action(id, async ({ ack, body, action }) => {
         await ack();
         const b = body as Record<string, any>;
-        const { value } = action as Record<string, any>;
+        const a = action as Record<string, any>;
+        const value: string = a.value ?? a.selected_option?.value;
         const state: FormState = b.state?.values ?? {};
         const thread = b.message?.thread_ts ?? b.message?.ts;
         try {
@@ -263,6 +276,21 @@ export class SlackInterface implements Notifier {
       await submission.cancel(this.userId, id);
       await this.note(id, 'Preview cancelled. Nothing was sent.');
     });
+
+    /** A button on the Home tab: do it, then show the result there. */
+    const onHome = (id: string, run: (value: string) => Promise<void> | void) =>
+      on(id, async (value) => {
+        await run(value);
+        await this.publishHome();
+      });
+    onHome('home_refresh', () => {});
+    onHome('home_check', async () => {
+      for (const source of ['market', 'feed', 'search'] as const) await readNow(this.sql, source);
+    });
+    onHome('home_pause', () => setPaused(this.sql, 'all', true));
+    onHome('home_resume', () => setPaused(this.sql, 'all', false));
+    onHome('home_list', (list) => void (this.homeList = list as JobList));
+    onHome('home_assess', async (id) => this.say(await jobs.analyze(id)));
   }
 
   private registerModals(): void {

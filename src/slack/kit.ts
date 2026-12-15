@@ -74,12 +74,60 @@ export const fold = (emoji: string, title: string, labels: Tag[], blocks: Block[
   child_blocks: blocks.slice(0, 10),
 });
 
-/** A cell is plain text, where emoji do not work, or a colored label. Slack counts the text of all tables in a message, so long cells are cut. */
-export const table = (rows: (string | Tag)[][]): Block => ({
+/** A cell is plain text, where emoji do not work, a colored label, or one of the special cells below. Long text is cut, because Slack limits the text of all tables together. */
+export type Cell = string | Tag | { block: Block; length: number };
+const rawText = (text: string) => ({ type: 'raw_text', text: cut(text || '-', 220) });
+export const linkCell = (text: string, url: string): Cell => ({ block: richText([{ type: 'link', url, text: cut(text, 120) }]), length: Math.min(text.length, 120) });
+/** A time of day in Chris's own time zone. */
+export const timeCell = (d: Date): Cell => ({
+  block: richText([{ type: 'date', timestamp: Math.floor(d.getTime() / 1000), format: '{time}', fallback: d.toISOString() }]), length: 24,
+});
+/** Shows `text` and sorts by `value`. */
+export const numberCell = (value: number, text: string): Cell => ({ block: { type: 'raw_number', value, text }, length: text.length });
+/** Only for sortable tables. */
+export const buttonCell = (action_id: string, text: string, value: string): Cell => ({
+  block: { type: 'action_cell', element: button(action_id, text, value), fallback: rawText('-') }, length: text.length,
+});
+const cell = (c: Cell): Block => (typeof c === 'string' ? rawText(c) : Array.isArray(c) ? richText([tag(c)]) : c.block);
+const cellLength = (c: Cell): number => (typeof c === 'string' ? Math.min(c.length || 1, 220) : Array.isArray(c) ? c[0].length : c.length);
+
+export const table = (rows: Cell[][]): Block => ({
   type: 'table',
   column_settings: rows[0].map(() => ({ is_wrapped: true })),
-  rows: rows.slice(0, 40).map((row) => row.map((cell) => (typeof cell === 'string' ? { type: 'raw_text', text: cut(cell || '-', 220) } : richText([tag(cell)])))),
+  rows: rows.slice(0, 40).map((row) => row.map(cell)),
 });
+
+/** Slack allows 20,000 characters in all tables of a page, and this leaves room for the others. */
+const SORTABLE_TABLE_CHARACTERS = 13_000;
+
+/** A table that Chris can sort, filter and page through in Slack. It takes as many rows as fit. Not allowed inside a fold. */
+export function sortableTable(block_id: string, caption: string, header: string[], rows: Cell[][], page_size = 10): Block {
+  let left = SORTABLE_TABLE_CHARACTERS;
+  const fitting = rows.slice(0, 200).filter((row) => (left -= row.reduce((sum, c) => sum + cellLength(c), 0)) > 0);
+  return { type: 'data_table', block_id, caption, page_size, rows: [header.map(rawText), ...fitting.map((row) => row.map(cell))] };
+}
+
+/** Labeled values in a grid, three in a row at most. */
+export const tiles = (label: string, rows: [name: string, ...Tag][][]): Block => ({
+  type: 'layout', label, grid_lines: 'rows',
+  rows: rows.map((row) => ({ items: row.map(([name, text, color]) => ({ block: richText([{ type: 'text', text: `${name}\n`, style: { bold: true } }, tag([text, color])]) })) })),
+  fallback: [fields(rows.flat().map(([name, text]) => [name, text]))],
+});
+
+/** Two blocks next to each other, the first one wider; below each other on a phone. Old Slack clients see only the second. */
+export const beside = (label: string, wide: Block, other: Block): Block => ({
+  type: 'layout', label, rows: [{ items: [{ block: wide, width: 'wide' }, { block: other }] }], fallback: [other],
+});
+
+/** Slack allows twelve series, twenty categories, and twenty characters in each name. */
+export const barChart = (title: string, categories: string[], series: { name: string; values: number[] }[]): Block => ({
+  type: 'data_visualization', title: cut(title, 50),
+  chart: { type: 'bar', series: series.map(({ name, values }) => ({ name, data: categories.map((label, i) => ({ label, value: values[i] })) })), axis_config: { categories } },
+});
+
+export const heading = (text: string): Block => ({ type: 'header', text: plain(text, 150) });
+/** Works on the Home tab, not in messages. */
+export const alert = (level: 'info' | 'warning' | 'error', text: string): Block => ({ type: 'alert', level, text: mrkdwn(text, 200) });
 
 export const button = (action_id: string, text: string, value: string, style?: 'primary' | 'danger'): Block => ({
   type: 'button', action_id, text: plain(text), value, ...(style ? { style } : {}),

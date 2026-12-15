@@ -98,6 +98,17 @@ async function housekeeping(): Promise<boolean> {
   return false;
 }
 
+const HOME_REFRESH_MS = 5 * 60_000;
+let homeWrittenAt = 0;
+
+/** Keeps the Home tab current, so an old time on it shows that the service has stopped. */
+async function home(): Promise<boolean> {
+  if (Date.now() - homeWrittenAt < HOME_REFRESH_MS) return false;
+  homeWrittenAt = Date.now();
+  await slack.publishHome();
+  return false;
+}
+
 let appliedFiles = fingerprint(config.privateDir);
 let filesCheckedAt = Date.now();
 
@@ -139,6 +150,7 @@ const server = createServer(async (_, res) => {
 
 const running = Promise.all([
   // Discovery: brings jobs in.
+  poll('market', () => discovery.market()),
   poll('feed', () => discovery.feed()),
   poll('search', () => discovery.search()),
   poll('account', () => discovery.account()),
@@ -151,6 +163,7 @@ const running = Promise.all([
   // Chris's messages, which no pause stops.
   runner.work(null, 'command', commands.step),
   runner.work(null, 'housekeeping', housekeeping),
+  runner.work(null, 'home', home),
   runner.work(null, 'private_files', privateFiles),
 ]);
 
