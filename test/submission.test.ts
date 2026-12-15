@@ -2,17 +2,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SubmissionService, type SubmissionStore } from '../src/submission.ts';
-import type { DraftRow, JobRow, PreviewRow, Stage } from '../src/store.ts';
+import type { ApplicationRow, DraftRow, JobRow, PreviewRow, Stage } from '../src/store.ts';
 import { isAllowed } from '../src/upwork/access.ts';
 import { settings } from './fixtures.ts';
 
 const CHRIS = 'U_CHRIS';
 const JOB = '1';
+const PROPOSAL = '7';
 type Json = Record<string, any>;
 
-function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; boost?: number | null; cooldown?: number } = {}) {
+function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; boost?: number | null; cooldown?: number; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing'] } = {}) {
   const clock = { now: Date.parse('2026-01-10T12:00:00Z') };
-  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: 90, interest_level: 3 } as JobRow;
+  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: 90, interest_level: 3, boost_timing: options.timing ?? null } as JobRow;
   const draft = {
     job_id: JOB, version: 1,
     strategy_snapshot: { bidding: { boost: 'when_eligible', share_of_ceiling: 1 } },
@@ -30,6 +31,9 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
   const store: SubmissionStore = {
     job: async () => job,
     draft: async () => draft,
+    application: async (id) =>
+      id === PROPOSAL ? ({ proposal_id: id, job_id: JOB, status: 'Submitted', boosted: false, strategy: null, submitted_at: new Date(clock.now - 7_200_000), ...options.application } as ApplicationRow) : undefined,
+    connectsBalance: async () => 500,
     advance: async (_, from, to) => {
       if (![from].flat().includes(job.stage)) return false;
       job.stage = to;
@@ -59,6 +63,8 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
       status: 'ok', preview_id: `p${count}`, connects_cost: 8, connects_balance: 500,
       boost: { available: true, recommended_connects: 30, max_boost_connects: 492 },
     }),
+    'manage_proposals edit': ({ boost_connects }, count) => ({ status: 'ok', preview_id: `b${count}`, boost: { available: true, recommended_connects: 30 }, boost_connects }),
+    'list_freelancer_proposals get': () => ({ data: { vendorProposal: { id: PROPOSAL, boosted: count('confirm_preview confirm') > 0, terms: { connectsBid: 30 } } } }),
     'confirm_preview confirm': () => {
       listed.push({ marketplaceJobPosting: { id: JOB } });
       return { status: 'ok' };
@@ -91,10 +97,12 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
 
 const WRITES: [string, string, Json?][] = [
   ['manage_proposals', 'create'],
+  ['manage_proposals', 'edit', { proposal_id: PROPOSAL, boost_connects: 10 }],
   ['confirm_preview', 'confirm', { type: 'proposal' }],
+  ['confirm_preview', 'confirm', { type: 'proposal_edit_terms' }],
 ];
 
-test('background lanes can only read, and the interactive lane has exactly two writes (SR-007)', () => {
+test('background lanes can only read, and the interactive lane can only propose, boost and confirm (SR-007)', () => {
   for (const lane of ['discovery', 'detail', 'account'] as const) {
     for (const [tool, action, params] of WRITES) assert.equal(isAllowed(lane, tool, action, params), false);
     assert.equal(isAllowed(lane, 'find_jobs', 'get'), true);
@@ -103,6 +111,8 @@ test('background lanes can only read, and the interactive lane has exactly two w
   for (const action of ['withdraw', 'edit', 'accept_invitation', 'decline_invitation', 'send_proposal', 'acknowledge_policy']) {
     assert.equal(isAllowed('interactive', 'manage_proposals', action), false, action);
   }
+  assert.equal(isAllowed('interactive', 'manage_proposals', 'edit', { proposal_id: PROPOSAL, charge_rate: '10.00' }), false);
+  assert.equal(isAllowed('interactive', 'manage_proposals', 'edit', { proposal_id: PROPOSAL, boost_connects: 10, cover_letter: 'x' }), false);
   for (const type of ['proposal_withdraw', 'proposal_accept_invitation', 'profile_set_rate', undefined]) {
     assert.equal(isAllowed('interactive', 'confirm_preview', 'confirm', { type }), false, type);
   }
@@ -249,4 +259,44 @@ test('a lost reply is reported as submitted when Upwork lists the proposal', asy
   const p = await t.ready();
   assert.equal((await t.service.confirm(CHRIS, p.preview_id, p.terms_hash)).type, 'submitted');
   assert.equal(t.job.stage, 'submitted');
+});
+
+test('a planned later boost leaves the proposal organic when it is submitted (SUB-014)', async () => {
+  const t = setup({ timing: 'when_client_active' });
+  assert.equal((await t.ready()).connects_boost, 0);
+  assert.equal(t.count('manage_proposals create'), 1);
+});
+
+test('a boost for a submitted proposal takes two taps and bids what a top slot needs (SUB-015)', async () => {
+  const t = setup();
+  t.job.stage = 'monitoring';
+  const result = await t.service.prepareBoost(CHRIS, PROPOSAL);
+  assert.equal(result.type, 'ready');
+  const { preview } = result as Extract<typeof result, { type: 'ready' }>;
+  assert.equal(preview.connects_boost, 30);
+  assert.equal(t.count('confirm_preview confirm'), 0);
+  assert.equal((await t.service.confirm(CHRIS, preview.preview_id, preview.terms_hash)).type, 'submitted');
+  assert.deepEqual(t.calls.filter((c) => c.name === 'confirm_preview confirm').map((c) => c.params.type), ['proposal_edit_terms']);
+  assert.equal((await t.service.confirm(CHRIS, preview.preview_id, preview.terms_hash)).type, 'blocked');
+  assert.equal(t.job.stage, 'monitoring');
+});
+
+test('a boost never goes over the limit unless Chris names the amount (SUB-016)', async () => {
+  const pricey = { 'manage_proposals edit': () => ({ preview_id: 'b', boost: { available: true, recommended_connects: 81 } }) };
+  const limited = setup({ responses: pricey });
+  assert.equal((await limited.service.prepareBoost(CHRIS, PROPOSAL)).type, 'blocked');
+  assert.equal(limited.previews.size, 0);
+  const named = await setup({ responses: pricey }).service.prepareBoost(CHRIS, PROPOSAL, 90);
+  assert.equal(named.type === 'ready' && named.preview.connects_boost, 90);
+});
+
+test('nothing is asked of Upwork for a proposal that cannot be boosted, or by anyone but Chris', async () => {
+  for (const application of [{ boosted: true }, { status: 'Declined' }]) {
+    const t = setup({ application });
+    assert.equal((await t.service.prepareBoost(CHRIS, PROPOSAL)).type, 'unavailable');
+    assert.equal(t.calls.length, 0);
+  }
+  const t = setup();
+  assert.equal((await t.service.prepareBoost('U_OTHER', PROPOSAL)).type, 'blocked');
+  assert.equal(t.calls.length, 0);
 });

@@ -21,6 +21,7 @@ interface Content {
   triage: string;
   assess: string;
   write: string;
+  advise: string;
   evidence: Evidence[];
 }
 
@@ -44,6 +45,7 @@ export class PolicyLibrary {
       triage: [read('profile.md'), read('triage.md')].join('\n\n'),
       assess: [...shared, read('qualification.md'), read('commercial.md')].join('\n\n'),
       write: [...shared, read('commercial.md'), read('writing.md')].join('\n\n'),
+      advise: [read('profile.md'), read('monitoring.md')].join('\n\n'),
       evidence,
     };
     try {
@@ -81,6 +83,9 @@ export class PolicyLibrary {
   }
   get write(): string {
     return this.content.write;
+  }
+  get advise(): string {
+    return this.content.advise;
   }
   get evidence(): Evidence[] {
     return this.content.evidence;

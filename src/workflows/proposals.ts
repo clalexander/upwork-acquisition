@@ -1,0 +1,227 @@
+import { AdviceSchema } from '../claude/schemas.ts';
+import { ClaudeUnavailableError, type ClaudeGateway } from '../claude/gateway.ts';
+import { LoggedError } from '../claude/issues.ts';
+import { trusted, untrusted } from '../claude/prompt.ts';
+import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
+import type { PolicyLibrary } from '../policy/library.ts';
+import { boostPlan } from '../policy/money.ts';
+import { boostClosed, clientIsActive, detectEvents, LIVE, nextLook } from '../policy/proposals.ts';
+import { isQuiet, type SettingsStore } from '../settings.ts';
+import type { ApplicationRow, JobRow, ProposalEventRow, Store } from '../store.ts';
+import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
+import { parseDetail, parseProposal, type ProposalState } from '../upwork/parse.ts';
+import type { Notifier, ProposalNotice } from './notifier.ts';
+
+const LISTED_STATUSES = ['Accepted', 'Activated', 'Offered', 'Hired', 'Declined'];
+const DETAIL_FRESH_MS = 6 * 3_600_000;
+const ADVICE_BATCH = 8;
+
+/** Follows submitted proposals, spots client activity, and suggests what to do about them. It never changes a proposal. */
+export class Proposals {
+  private readonly sql: Sql;
+  private readonly store: Store;
+  private readonly upwork: UpworkGateway;
+  private readonly claude: ClaudeGateway;
+  private readonly policy: PolicyLibrary;
+  private readonly settings: SettingsStore;
+  private readonly notifier: Notifier;
+  private adviseAfter = 0;
+
+  constructor(store: Store, upwork: UpworkGateway, claude: ClaudeGateway, policy: PolicyLibrary, settings: SettingsStore, notifier: Notifier) {
+    this.sql = store.sql;
+    this.store = store;
+    this.upwork = upwork;
+    this.claude = claude;
+    this.policy = policy;
+    this.settings = settings;
+    this.notifier = notifier;
+  }
+
+  /** Reads the proposal lists, links them to jobs and records status changes. */
+  sync = async (): Promise<void> => {
+    const synced = await getValue<boolean>(this.sql, 'proposals_synced');
+    for (const status of LISTED_STATUSES) {
+      let cursor: Json = {};
+      for (let page = 0; page < (synced ? 1 : 10); page++) {
+        const response = await this.upwork.call('account', 'list_freelancer_proposals', 'list', { status, limit: 25, ...cursor });
+        for (const { node } of (response.data?.vendorProposals?.edges ?? []) as Json[]) await this.save(node);
+        if (!response.hasMore || !response.next_cursor) break;
+        cursor = { cursor: response.next_cursor };
+      }
+    }
+    await setValue(this.sql, 'proposals_synced', true);
+  };
+
+  private async save(node: Json): Promise<void> {
+    const before = await this.store.saveApplication(node);
+    const application = (await this.store.application(String(node.id)))!;
+    if (before && before !== application.status) {
+      await this.store.addEvents(application.proposal_id, [{ type: 'status_changed', detail: `${before} to ${application.status}` }]);
+    }
+    const job = await this.store.job(application.job_id);
+    if (!job) return;
+    if (!job.applied) await this.store.patch(job.id, { applied: true });
+    // A confirm in progress belongs to the submission service, and a closed job only matters while its proposal is live.
+    const busy = job.stage === 'preview_pending' || job.stage === 'preview_ready';
+    if (job.stage !== 'monitoring' && !busy && (job.stage !== 'closed' || LIVE.includes(application.status))) {
+      await this.store.advance(job.id, job.stage, 'monitoring');
+      if (job.slack_ts) await this.notifier.card(job.id);
+    }
+  }
+
+  /** Looks at one proposal that is due and records what changed. */
+  watch = async (): Promise<boolean> => {
+    const { monitor } = this.settings.current;
+    const [application] = await this.sql<ApplicationRow[]>`
+      select * from application where status in ${this.sql(LIVE)} and submitted_at > now() - ${`${monitor.max_age_days} days`}::interval
+        and (watch_at is null or watch_at <= now())
+      order by submitted_at desc limit 1`;
+    if (!application) return false;
+    const { proposal_id } = application;
+    try {
+      const response = await this.upwork.call('account', 'list_freelancer_proposals', 'get', { id: proposal_id });
+      if (response.data?.vendorProposal) await this.store.saveApplication(response.data.vendorProposal);
+      const fresh = application.submitted_at !== null && Date.now() - application.submitted_at.getTime() < monitor.fresh_days * 86_400_000;
+      const job = await this.jobOf(application, fresh);
+      const [last] = await this.store.proposalStates(proposal_id);
+      const state = parseProposal(response, job.detail);
+      const events = detectEvents(last?.state ?? null, state);
+      await this.store.saveProposalState(proposal_id, state);
+      await this.setNextLook(proposal_id, nextLook(application.submitted_at, state.computed_at, monitor));
+      if (events.length === 0) return true;
+      log('proposal_events', { proposal_id, events });
+      const offered = clientIsActive(events) && (await this.offerPlannedBoost((await this.store.application(proposal_id))!, job, state, events.map((e) => e.detail)));
+      await this.store.addEvents(proposal_id, events, offered);
+    } catch (error) {
+      if (error instanceof UpworkError && error.type === 'auth') await this.notifier.alert('upwork_auth', error.message);
+      const minutes = error instanceof UpworkError && error.type !== 'rejected' ? Math.max(2, Math.ceil(error.retryAfterMs / 60_000)) : 60;
+      log('watch_failed', { proposal_id, error: errorText(error).slice(0, 300) });
+      await this.setNextLook(proposal_id, new Date(Date.now() + minutes * 60_000));
+    }
+    return true;
+  };
+
+  private async setNextLook(proposalId: string, at: Date): Promise<void> {
+    await this.sql`update application set watch_at = ${at} where proposal_id = ${proposalId}`;
+  }
+
+  /** The job behind a proposal. Job pages are limited, so only fresh proposals get theirs refreshed. */
+  private async jobOf(application: ApplicationRow, fresh: boolean): Promise<JobRow> {
+    const job = await this.store.ensureMonitored(application.job_id, application.job_title);
+    if (!fresh || (job.detail_at && Date.now() - job.detail_at.getTime() < DETAIL_FRESH_MS)) return job;
+    try {
+      const response = await this.upwork.call('detail', 'find_jobs', 'get', { id: job.id });
+      const detail = parseDetail(response);
+      await this.store.observe(job.id, 'detail', 'watch', response);
+      await this.store.patch(job.id, { detail, detail_at: new Date(), client_id: detail.client_id, contract_type: detail.contract_type ?? job.contract_type });
+      return { ...job, detail };
+    } catch (error) {
+      // The proposal itself is still worth recording without its job page.
+      log('job_refresh_failed', { job_id: job.id, error: errorText(error).slice(0, 300) });
+      return job;
+    }
+  }
+
+  /**
+   * "Submit organically, boost when the client is active": the plan was made when the proposal was sent,
+   * so the first sign of activity goes straight to Chris without waiting for advice.
+   */
+  private async offerPlannedBoost(application: ApplicationRow, job: JobRow, state: ProposalState, signs: string[]): Promise<boolean> {
+    const plan = boostPlan(job, application.strategy?.bidding ?? null, await this.store.connectsBalance(), 0, this.settings.current);
+    if (plan.timing !== 'when_client_active' || plan.limit <= 0) return false;
+    if (boostClosed({ boosted: application.boosted, posted_at: job.published_at ?? application.submitted_at }, state)) return false;
+    await this.notifier.proposals(':zap: The client is active: time for the planned boost', [
+      { application, text: `${signs.join(', ')}. ${standing(state)} Limit: ${plan.limit} Connects.`, boost: null },
+    ]);
+    return true;
+  }
+
+  /** Asks Claude what the collected changes mean, and tells Chris what is worth knowing. */
+  advise = async (): Promise<boolean> => {
+    if (Date.now() < this.adviseAfter || isQuiet(this.settings.current)) return false;
+    const events = await this.sql<ProposalEventRow[]>`select * from proposal_event where handled_at is null order by id`;
+    if (events.length === 0) return false;
+    const ids = [...new Set(events.map((e) => e.proposal_id))].slice(0, ADVICE_BATCH);
+    const batch = events.filter((e) => ids.includes(e.proposal_id));
+    const requested = batch.some((e) => e.type === 'review_requested');
+    const balance = await this.store.connectsBalance();
+    const cases = await Promise.all(ids.map((id) => this.caseFor(id, batch.filter((e) => e.proposal_id === id), balance)));
+    const content = cases.map((c) => [trusted('proposal', c.facts), untrusted('job', c.job)].join('\n')).join('\n\n');
+    try {
+      const { value, trace } = await this.claude.ask('advise', null, AdviceSchema, this.policy.advise, content);
+      const notices: ProposalNotice[] = [];
+      for (const c of cases) {
+        const advice = value.proposals.find((p) => p.proposal_id === c.application.proposal_id);
+        if (!advice) {
+          await this.claude.issues.record('incomplete_output', 'The advice left out a proposal', trace, { proposal_id: c.application.proposal_id });
+          continue;
+        }
+        if (advice.action === 'wait' && !advice.worth_telling && !requested) continue;
+        const boost = advice.action === 'boost' && c.facts.boost_not_possible_because === null && c.facts.boost_limit_connects > 0;
+        if (advice.action === 'boost' && !boost) {
+          await this.claude.issues.record('failed_checks', 'The advice suggests a boost that is not possible', trace, { proposal_id: c.application.proposal_id, facts: c.facts });
+        }
+        const action = advice.action === 'wait' || (advice.action === 'boost' && !boost) ? '' : `*${advice.action.replaceAll('_', ' ')}:* `;
+        notices.push({ application: c.application, text: `${action}${advice.reason}`, ...(boost ? { boost: null } : {}) });
+      }
+      if (notices.length > 0) await this.notifier.proposals(requested ? 'Your active proposals' : 'News on your proposals', notices);
+    } catch (error) {
+      if (error instanceof ClaudeUnavailableError) {
+        await this.notifier.alert(`claude:${error.type}`, error.message);
+        this.adviseAfter = Date.now() + error.retryMinutes * 60_000;
+        return false;
+      }
+      log('advise_failed', { error: errorText(error) });
+      if (!(error instanceof LoggedError)) {
+        await this.claude.issues.record('step_failed', errorText(error), { step: 'advise', job_id: null }, { proposal_ids: ids, stack: error instanceof Error ? error.stack : null });
+      }
+      if (requested) await this.notifier.say('The review of your proposals failed. The details are in the issue log (`/upwork issues`).');
+    }
+    await this.sql`update proposal_event set handled_at = now() where id in ${this.sql(batch.map((e) => e.id))}`;
+    return true;
+  };
+
+  private async caseFor(proposalId: string, events: ProposalEventRow[], balance: number | null) {
+    const application = (await this.store.application(proposalId))!;
+    const job = await this.store.ensureMonitored(application.job_id, application.job_title);
+    const states = await this.store.proposalStates(proposalId, 6);
+    const state = states[0]?.state ?? null;
+    const plan = boostPlan({ ...job, boost_timing: 'when_client_active' }, application.strategy?.bidding ?? null, balance, 0, this.settings.current);
+    const [{ payload }] = await this.sql`select payload from application where proposal_id = ${proposalId}`;
+    return {
+      application,
+      facts: {
+        proposal_id: proposalId,
+        status: application.status,
+        submitted_at: application.submitted_at,
+        terms: payload.terms ?? null,
+        cover_letter: payload.proposalCoverLetter ?? null,
+        strategy: application.strategy?.name ?? null,
+        our_score_for_the_job: job.score,
+        changes_since_last_advice: events.map((e) => ({ type: e.type, detail: e.detail, at: e.created_at })),
+        latest_looks_newest_first: states.map((s) => ({ at: s.observed_at, ...s.state })),
+        boosted: application.boosted,
+        boost_not_possible_because: state ? boostClosed({ boosted: application.boosted, posted_at: job.published_at ?? application.submitted_at }, state) : 'it was not looked at yet',
+        boost_limit_connects: plan.limit,
+        connects_balance: balance,
+      },
+      job: { title: job.title, description: (job.detail?.description || job.summary.description).slice(0, 2500) },
+    };
+  }
+
+  /** Puts every live proposal up for advice. Returns how many there are. */
+  async requestReview(): Promise<number> {
+    const { monitor } = this.settings.current;
+    const rows = await this.sql<{ proposal_id: string }[]>`
+      select proposal_id from application a where status in ${this.sql(LIVE)} and submitted_at > now() - ${`${monitor.max_age_days} days`}::interval
+        and exists (select 1 from proposal_snapshot s where s.proposal_id = a.proposal_id) order by submitted_at desc limit ${ADVICE_BATCH * 2}`;
+    for (const { proposal_id } of rows) await this.store.addEvents(proposal_id, [{ type: 'review_requested', detail: 'Chris asked for a review' }]);
+    this.adviseAfter = 0;
+    return rows.length;
+  }
+}
+
+export function standing(s: ProposalState): string {
+  if (s.proposals_total === null) return s.viewed ? 'Yours was opened.' : 'Yours was not opened yet.';
+  return `${s.proposals_opened ?? 0} of ${s.proposals_total} proposals opened, ${s.shortlisted ?? 0} shortlisted, ${s.messaged ?? 0} messaged. ${s.viewed ? 'Yours was opened.' : 'Yours was not opened yet.'}`;
+}

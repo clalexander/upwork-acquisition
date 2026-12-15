@@ -1,5 +1,6 @@
 import type { Settings } from '../settings.ts';
 import { meetsMinimum } from './score.ts';
+import type { BoostTiming, Strategy } from './strategy.ts';
 
 /** The most Connects a boost may cost for this job, never touching the reserve for base applications. */
 export function boostCeiling(score: number, interest: number, balance: number | null, baseCost: number, boost: Settings['boost']): number {
@@ -15,6 +16,29 @@ export function boostCeiling(score: number, interest: number, balance: number | 
     : band.cap * interestMultiplier;
   const spendable = balance - baseCost - boost.reserve_applications * boost.average_base_connects;
   return Math.max(0, Math.floor(Math.min(wanted, spendable)));
+}
+
+export interface BoostPlan {
+  timing: BoostTiming;
+  /** The most Connects the boost may cost, whenever it happens; 0 means no boost. */
+  limit: number;
+}
+
+/** Chris's choice for the job wins over the strategy. A job that was never scored gets the lowest band. */
+export function boostPlan(
+  job: { score: number | null; interest_level: number; boost_timing: BoostTiming | null },
+  bidding: Strategy['bidding'] | null,
+  balance: number | null,
+  baseCost: number,
+  settings: Pick<Settings, 'boost'>,
+): BoostPlan {
+  const timing = job.boost_timing ?? bidding?.boost ?? 'never';
+  if (timing === 'never') return { timing, limit: 0 };
+  const { boost } = settings;
+  const score = job.score ?? Math.min(...boost.bands.map((b) => b.min_score));
+  // A strategy that never boosts has no share; Chris's own choice then gets all of the limit.
+  const share = bidding?.share_of_ceiling || 1;
+  return { timing, limit: Math.floor(boostCeiling(score, job.interest_level, balance, baseCost, boost) * share) };
 }
 
 export interface LiveBoost {

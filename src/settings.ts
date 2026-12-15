@@ -49,6 +49,13 @@ export const SettingsSchema = z.object({
     account_minutes: dayNight,
     proposals_minutes: dayNight,
   }),
+  /** How often submitted proposals are looked at. Upwork refreshes its client-activity numbers hourly. */
+  monitor: z.object({
+    fresh_days: z.number().positive(),
+    fresh_minutes: z.number().positive(),
+    older_minutes: z.number().positive(),
+    max_age_days: z.number().positive(),
+  }),
   search_titles: z.array(z.string().min(1)).min(1),
   slack: z.object({
     quiet_start_hour: z.number().int().min(0).max(23),
@@ -58,7 +65,7 @@ export const SettingsSchema = z.object({
   claude: z.object({
     daily_cap_usd: z.number().positive(),
     alert_usd: z.number().positive(),
-    steps: z.object({ triage: step, assess: step, draft: step, review: step, revise: step }),
+    steps: z.object({ triage: step, assess: step, draft: step, review: step, revise: step, advise: step, command: step }),
   }),
 });
 

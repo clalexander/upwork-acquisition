@@ -1,9 +1,10 @@
 import type { PrepareResult } from '../submission.ts';
-import { boostCeiling, effectiveRate, grossRevenue } from '../policy/money.ts';
-import type { Strategy } from '../policy/strategy.ts';
+import { boostPlan, effectiveRate, grossRevenue, type LiveBoost } from '../policy/money.ts';
+import { BOOST_TIMINGS, type BoostTiming, type Strategy } from '../policy/strategy.ts';
 import type { Settings } from '../settings.ts';
-import type { AssessmentRow, DraftRow, JobRow } from '../store.ts';
+import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow } from '../store.ts';
 import { termsOf } from '../submission.ts';
+import type { ProposalNotice } from '../workflows/notifier.ts';
 import { DURATIONS } from '../claude/schemas.ts';
 
 export type Block = Record<string, any>;
@@ -12,10 +13,17 @@ export interface CardData {
   job: JobRow;
   assessment: AssessmentRow | undefined;
   draft: DraftRow | undefined;
+  application: ApplicationRow | undefined;
   balance: number | null;
   strategies: Strategy[];
   settings: Settings;
 }
+
+const TIMING_LABELS: Record<BoostTiming, string> = {
+  never: 'No boost',
+  when_eligible: 'Boost when submitting',
+  when_client_active: 'Boost when the client is active',
+};
 
 const LABELS: Record<string, string> = {
   apply: ':large_green_circle: Apply',
@@ -28,6 +36,8 @@ const LABELS: Record<string, string> = {
 };
 
 export const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+/** Our own formatting stays; anything that could be a mention or a link from a client does not. */
+const escapeText = (s: string) => s.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 const usd = (n: number) => `$${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 export const section = (text: string): Block => ({ type: 'section', text: { type: 'mrkdwn', text: cut(text, 2900) } });
@@ -53,7 +63,7 @@ function priceLine(draft: DraftRow): string {
     : `*${usd(terms.amount)} fixed*, about ${terms.hours.base} h (${usd(Math.round(effectiveRate(t)))}/h effective)${terms.milestones.length > 0 ? `, ${terms.milestones.length} milestones` : ''}`;
 }
 
-export function jobCard({ job, assessment, draft, balance, strategies, settings }: CardData): Block[] {
+export function jobCard({ job, assessment, draft, application, balance, strategies, settings }: CardData): Block[] {
   const s = job.summary;
   const budget = [job.detail?.budget_min ?? s.budget_min, job.detail?.budget_max ?? s.budget_max].filter((n) => n !== null);
   const facts = [
@@ -73,6 +83,13 @@ export function jobCard({ job, assessment, draft, balance, strategies, settings 
     blocks.push({ type: 'actions', block_id: `job:${job.id}`, elements: [button('reopen', 'Reopen', job.id), button('details', 'Details', job.id)] });
     return blocks;
   }
+  if (job.stage === 'submitted' || job.stage === 'monitoring') {
+    const status = application ? `${application.status}${application.client_viewed ? ', opened by the client' : ''}${application.boosted ? ', boosted' : ''}` : 'Submitted';
+    blocks.push(section(`:outbox_tray: *${escape(status)}*`));
+    const boost = application && !application.boosted ? [button('prepare_boost', 'Prepare a boost', `${application.proposal_id}|`)] : [];
+    blocks.push({ type: 'actions', block_id: `job:${job.id}`, elements: [...boost, button('details', 'Details', job.id)] });
+    return blocks;
+  }
   if (assessment) {
     const { summary, conditions, ai_gaps, soft_downsides } = assessment.output;
     blocks.push(section(`${escape(summary.outcome)}\n${escape(summary.client)}`));
@@ -81,12 +98,12 @@ export function jobCard({ job, assessment, draft, balance, strategies, settings 
   }
   if (draft) {
     const base = job.detail?.connects_cost ?? null;
-    const ceiling = boostCeiling(job.score ?? 0, job.interest_level, balance, base ?? settings.boost.average_base_connects, settings.boost);
-    const { bidding } = draft.strategy_snapshot;
-    const limit = bidding.boost === 'never' ? 0 : Math.floor(ceiling * bidding.share_of_ceiling);
+    const { timing, limit } = boostPlan(job, draft.strategy_snapshot.bidding, balance, base ?? settings.boost.average_base_connects, settings);
     const boost = draft.output.boost_connects !== null
       ? `boost ${draft.output.boost_connects} (yours)`
-      : limit > 0 ? `boost up to ${limit}, set from live bids when you tap Prepare` : 'no boost';
+      : limit === 0 ? 'no boost'
+      : timing === 'when_client_active' ? `no boost at first; up to ${limit} once the client is active`
+      : `boost up to ${limit}, set from live bids when you tap Prepare`;
     const most = (base ?? 0) + (draft.output.boost_connects ?? limit);
     blocks.push(
       section(`*Strategy:* ${escape(draft.strategy_snapshot.name)}${draft.applicable_strategy_ids.includes(draft.strategy_id) ? '' : ' (no specific strategy matched)'}\n${escape(draft.output.fit_rationale)}`),
@@ -117,11 +134,57 @@ export function jobCard({ job, assessment, draft, balance, strategies, settings 
       elements: [
         ...(options.length > 0 ? [{ type: 'static_select', action_id: 'switch_strategy', placeholder: plain('Switch strategy'), options }] : []),
         { type: 'static_select', action_id: 'interest', options: interest, initial_option: interest[job.interest_level - 1] },
+        timingSelect(job),
       ],
     });
   }
   return blocks;
 }
+
+function timingSelect(job: JobRow): Block {
+  const options = [
+    { text: plain('Boost: as the strategy says'), value: 'strategy' },
+    ...BOOST_TIMINGS.map((t) => ({ text: plain(TIMING_LABELS[t]), value: t })),
+  ];
+  return { type: 'static_select', action_id: 'boost_timing', options, initial_option: options.find((o) => o.value === job.boost_timing) ?? options[0] };
+}
+
+/** News or advice on submitted proposals, each with its own boost button when one makes sense. */
+export function proposalBlocks(title: string, notices: ProposalNotice[]): Block[] {
+  return [
+    section(`*${title}*`),
+    ...notices.flatMap(({ application: a, text, boost }) => [
+      section(`*<https://www.upwork.com/jobs/~02${a.job_id}|${escape(a.job_title)}>*\n${escapeText(text)}`),
+      ...(boost === undefined
+        ? []
+        : [{ type: 'actions', block_id: `boost:${a.proposal_id}`, elements: [button('prepare_boost', 'Prepare a boost', `${a.proposal_id}|${boost ?? ''}`, 'primary')] }]),
+    ]),
+  ];
+}
+
+export function boostPreviewBlocks(result: Extract<PrepareResult, { type: 'ready' }>, title: string, settings: Settings): Block[] {
+  const { preview, balance, boost } = result;
+  const cost = usd(preview.connects_boost * settings.boost.usd_per_connect);
+  return [
+    section(
+      [
+        `*Boost preview ready for ${escape(title)}. Nothing is spent yet.*`,
+        `Bid: *${preview.connects_boost} Connects* (${cost})${balance === null ? '' : `, balance ${balance}`}. ${bidsLine(boost)}`,
+        `Upwork does not let this bid change later. Valid until ${slackTime(preview.expires_at)}.`,
+      ].join('\n'),
+    ),
+    confirmButtons(preview, `Boost with ${preview.connects_boost} Connects`),
+  ];
+}
+
+const bidsLine = (boost: LiveBoost | null) =>
+  boost?.available ? `Current top bids: ${((boost as any).current_top_bids ?? []).map((b: any) => (typeof b === 'object' ? (b.connects ?? JSON.stringify(b)) : b)).join(', ') || 'none'}.` : '';
+
+const confirmButtons = (preview: PreviewRow, label: string): Block => ({
+  type: 'actions',
+  block_id: `preview:${preview.preview_id}`.slice(0, 255),
+  elements: [button('confirm', label, `${preview.preview_id}|${preview.terms_hash}`, 'primary'), button('cancel_preview', 'Cancel', preview.job_id)],
+});
 
 /** The draft as plain text, so it can be copied exactly. */
 export function draftText(draft: DraftRow): string {
@@ -145,25 +208,17 @@ export function previewBlocks(result: Extract<PrepareResult, { type: 'ready' }>,
   const { preview, params, balance, boost, notes } = result;
   const total = (preview.connects_base ?? 0) + preview.connects_boost;
   const highlights = ['portfolio_project_ids', 'work_history_ids', 'certificate_ids'].flatMap((k) => params[k] ?? []).length;
-  const bids = boost?.available ? `Current top bids: ${((boost as any).current_top_bids ?? []).map((b: any) => (typeof b === 'object' ? (b.connects ?? JSON.stringify(b)) : b)).join(', ') || 'none'}.` : '';
   const lines = [
     '*Upwork preview ready. Nothing has been sent.*',
     `Amount: *${usd(params.charged_amount)}*${params.payment_mode ? ` fixed, ${String(params.payment_mode).replace('_', ' ')}` : '/h'}`,
-    `Connects: *${preview.connects_base ?? 'unknown'}* to apply + *${preview.connects_boost}* boost = ${total} (${usd(total * settings.boost.usd_per_connect)})${balance === null ? '' : `, balance ${balance}`}. ${bids}`,
+    `Connects: *${preview.connects_base ?? 'unknown'}* to apply + *${preview.connects_boost}* boost = ${total} (${usd(total * settings.boost.usd_per_connect)})${balance === null ? '' : `, balance ${balance}`}. ${bidsLine(boost)}`,
     `Answers: ${params.answers?.length ?? 0}. Highlights: ${highlights}. No files are attached; to attach files, cancel and submit on upwork.com.`,
     `Valid until ${slackTime(preview.expires_at)}.`,
     ...notes,
   ];
   return [
     section(lines.join('\n')),
-    {
-      type: 'actions',
-      block_id: `preview:${preview.job_id}`,
-      elements: [
-        button('confirm', `Submit and spend ${total} Connects`, `${preview.preview_id}|${preview.terms_hash}`, 'primary'),
-        button('cancel_preview', 'Cancel', preview.job_id),
-      ],
-    },
+    confirmButtons(preview, `Submit and spend ${total} Connects`),
   ];
 }
 
@@ -249,7 +304,7 @@ export function strategyBlocks(strategy: Strategy): Block[] {
   const w = strategy.applies_when;
   const list = (v: 'any' | readonly string[]) => (v === 'any' ? 'any' : v.join(', ').replaceAll('_', ' '));
   return [
-    section(`*Proposed strategy: ${escape(strategy.name)}*${strategy.default ? ' (default)' : ''}\nApplies to: ${list(w.contract_types)} jobs; categories: ${list(w.categories)}; proposals: ${list(w.proposals_tiers)}\nPricing: ${strategy.pricing.model.replaceAll('_', ' ')}, ${usd(strategy.pricing.min_rate)} to ${usd(strategy.pricing.max_rate)}/h. Boost: ${strategy.bidding.boost.replaceAll('_', ' ')}, ${strategy.bidding.share_of_ceiling * 100}% of the limit`),
+    section(`*Proposed strategy: ${escape(strategy.name)}*${strategy.default ? ' (default)' : ''}\nApplies to: ${list(w.contract_types)} jobs; categories: ${list(w.categories)}; proposals: ${list(w.proposals_tiers)}\nPricing: ${strategy.pricing.model.replaceAll('_', ' ')}, ${usd(strategy.pricing.min_rate)} to ${usd(strategy.pricing.max_rate)}/h. ${TIMING_LABELS[strategy.bidding.boost]}${strategy.bidding.boost === 'never' ? '' : `, at most ${strategy.bidding.share_of_ceiling * 100}% of the limit`}`),
     section(escape(strategy.body).replace(/^#+ (.*)$/gm, '*$1*')),
     {
       type: 'actions',

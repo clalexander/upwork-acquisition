@@ -10,12 +10,13 @@ const READS: Record<string, readonly string[]> = {
 
 /**
  * The complete list of Upwork operations this service may perform.
- * The two writes exist only on the interactive lane: preparing a proposal preview and confirming one.
+ * Writes exist only on the interactive lane: preparing a proposal, adding a boost to a submitted one, and confirming either.
  */
 export function isAllowed(lane: Lane, tool: string, action: string, params: Record<string, unknown> = {}): boolean {
   if (READS[tool]?.includes(action)) return true;
   if (lane !== 'interactive') return false;
+  if (tool === 'manage_proposals' && action === 'edit') return Object.keys(params).sort().join() === 'boost_connects,proposal_id';
   if (tool === 'manage_proposals') return action === 'create';
-  if (tool === 'confirm_preview') return action === 'confirm' && params.type === 'proposal';
+  if (tool === 'confirm_preview') return action === 'confirm' && (params.type === 'proposal' || params.type === 'proposal_edit_terms');
   return false;
 }

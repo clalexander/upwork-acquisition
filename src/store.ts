@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { Assessment, Draft, Review } from './claude/schemas.ts';
 import type { Sql } from './db.ts';
-import type { Strategy } from './policy/strategy.ts';
+import type { ProposalEvent, ProposalEventType } from './policy/proposals.ts';
+import type { BoostTiming, Strategy } from './policy/strategy.ts';
 import type { Disposition, ScoredVerdict } from './policy/score.ts';
-import type { JobDetail, JobSummary } from './upwork/parse.ts';
+import { parseRow, proposalStatus, stripTags, type JobDetail, type JobSummary, type ProposalState } from './upwork/parse.ts';
 
 export type Stage =
   | 'new' | 'triage_queued' | 'detail_queued' | 'assess_queued' | 'draft_queued' | 'notify_queued' | 'awaiting_user'
@@ -33,6 +34,7 @@ export interface JobRow {
   invitation_uid: string | null;
   facts: string[];
   fixed_strategy_id: string | null;
+  boost_timing: BoostTiming | null;
   attempts: number;
   slack_channel: string | null;
   slack_ts: string | null;
@@ -68,14 +70,36 @@ export type PreviewStatus = 'ready' | 'confirming' | 'confirmed' | 'cancelled' |
 
 export interface PreviewRow {
   preview_id: string;
+  /** A new proposal, or a boost for one that is already submitted. */
+  type: 'proposal' | 'boost';
   job_id: string;
-  draft_version: number;
+  proposal_id: string | null;
+  draft_version: number | null;
   terms_hash: string;
   connects_base: number | null;
   connects_boost: number;
   status: PreviewStatus;
   expires_at: Date;
   response: Record<string, unknown>;
+}
+
+export interface ApplicationRow {
+  proposal_id: string;
+  job_id: string;
+  job_title: string;
+  status: string;
+  submitted_at: Date | null;
+  client_viewed: boolean | null;
+  boosted: boolean;
+  connects_bid: number | null;
+  strategy: StrategySnapshot | null;
+}
+
+export interface ProposalEventRow extends ProposalEvent {
+  id: number;
+  proposal_id: string;
+  type: ProposalEventType;
+  created_at: Date;
 }
 
 const json = (sql: Sql, value: unknown) => sql.json(value as never);
@@ -220,8 +244,8 @@ export class Store {
   async savePreview(p: PreviewRow): Promise<void> {
     await this.cancelPreviews(p.job_id);
     await this.sql`
-      insert into preview (preview_id, job_id, draft_version, terms_hash, connects_base, connects_boost, status, expires_at, response)
-      values (${p.preview_id}, ${p.job_id}, ${p.draft_version}, ${p.terms_hash}, ${p.connects_base}, ${p.connects_boost}, ${p.status}, ${p.expires_at}, ${json(this.sql, p.response)})`;
+      insert into preview (preview_id, type, job_id, proposal_id, draft_version, terms_hash, connects_base, connects_boost, status, expires_at, response)
+      values (${p.preview_id}, ${p.type}, ${p.job_id}, ${p.proposal_id}, ${p.draft_version}, ${p.terms_hash}, ${p.connects_base}, ${p.connects_boost}, ${p.status}, ${p.expires_at}, ${json(this.sql, p.response)})`;
   }
 
   async preview(id: string): Promise<PreviewRow | undefined> {
@@ -243,6 +267,64 @@ export class Store {
 
   async cancelPreviews(jobId: string): Promise<void> {
     await this.sql`update preview set status = 'cancelled' where job_id = ${jobId} and status = 'ready'`;
+  }
+
+  /** Makes sure a submitted proposal has a job row to hang previews, details and messages on. */
+  async ensureMonitored(jobId: string, title: string): Promise<JobRow> {
+    const stub = parseRow({ id: jobId, title });
+    await this.sql`
+      insert into job (id, url, title, applied, summary, sources, stage)
+      values (${jobId}, ${stub.url}, ${stub.title}, true, ${json(this.sql, stub)}, ${['proposal']}, 'monitoring') on conflict do nothing`;
+    return (await this.job(jobId))!;
+  }
+
+  /** Saves a proposal as Upwork lists it. Returns the status it had before, if it was known. */
+  async saveApplication(node: Record<string, any>): Promise<string | null> {
+    const id = String(node.id);
+    const jobId = String(node.marketplaceJobPosting?.id);
+    const submitted = Number(node.auditDetails?.createdDateTime?.rawValue);
+    const bid = node.terms?.connectsBid;
+    const known = await this.application(id);
+    const [draft] = await this.sql`
+      select d.strategy_snapshot from preview p join draft d on d.job_id = p.job_id and d.version = p.draft_version
+      where p.job_id = ${jobId} and p.type = 'proposal' and p.status = 'confirmed' order by p.confirmed_at desc limit 1`;
+    await this.sql`
+      insert into application (proposal_id, job_id, job_title, status, submitted_at, client_viewed, boosted, connects_bid, payload, strategy)
+      values (${id}, ${jobId}, ${stripTags(node.marketplaceJobPosting?.content?.title)}, ${proposalStatus(node)},
+        ${submitted ? new Date(submitted) : null}, ${node.viewedByClient ?? null}, ${node.boosted ?? false}, ${bid === undefined ? null : Number(bid?.rawValue ?? bid)},
+        ${json(this.sql, node)}, ${draft ? json(this.sql, draft.strategy_snapshot) : null})
+      on conflict (proposal_id) do update set
+        status = excluded.status, client_viewed = excluded.client_viewed, boosted = excluded.boosted, connects_bid = excluded.connects_bid,
+        payload = application.payload || excluded.payload, strategy = coalesce(application.strategy, excluded.strategy),
+        updated_at = case when application.status <> excluded.status or application.client_viewed is distinct from excluded.client_viewed
+          then now() else application.updated_at end`;
+    return known?.status ?? null;
+  }
+
+  async application(proposalId: string): Promise<ApplicationRow | undefined> {
+    const [row] = await this.sql<ApplicationRow[]>`select * from application where proposal_id = ${proposalId}`;
+    return row;
+  }
+
+  async applicationForJob(jobId: string): Promise<ApplicationRow | undefined> {
+    const [row] = await this.sql<ApplicationRow[]>`select * from application where job_id = ${jobId} order by submitted_at desc limit 1`;
+    return row;
+  }
+
+  async proposalStates(proposalId: string, limit = 1): Promise<{ state: ProposalState; observed_at: Date }[]> {
+    return this.sql<{ state: ProposalState; observed_at: Date }[]>`
+      select state, observed_at from proposal_snapshot where proposal_id = ${proposalId} order by id desc limit ${limit}`;
+  }
+
+  async saveProposalState(proposalId: string, state: ProposalState): Promise<void> {
+    await this.sql`insert into proposal_snapshot (proposal_id, state) values (${proposalId}, ${json(this.sql, state)})`;
+  }
+
+  async addEvents(proposalId: string, events: ProposalEvent[], handled = false): Promise<void> {
+    for (const e of events) {
+      await this.sql`
+        insert into proposal_event (proposal_id, type, detail, handled_at) values (${proposalId}, ${e.type}, ${e.detail}, ${handled ? new Date() : null})`;
+    }
   }
 
   async connectsBalance(): Promise<number | null> {

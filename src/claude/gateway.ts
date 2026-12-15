@@ -1,13 +1,32 @@
+import { createHash } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
+import type { BetaRunnableTool } from '@anthropic-ai/sdk/lib/tools/BetaRunnableTool';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import type { z } from 'zod';
-import { log, type Sql } from '../db.ts';
+import { errorText, log, type Sql } from '../db.ts';
 import type { SettingsStore } from '../settings.ts';
+import { LoggedError, type CallTrace, type IssueLog } from './issues.ts';
 
-export type StepName = 'triage' | 'assess' | 'draft' | 'review' | 'revise';
+export type StepName = 'triage' | 'assess' | 'draft' | 'review' | 'revise' | 'advise' | 'command';
+export type UnavailableType = 'not_configured' | 'daily_cap' | 'api_down';
 
-/** Raised when today's spend has reached the cap; work waits instead of failing. */
-export class BudgetError extends Error {}
+/** Claude cannot be used for now. Work waits instead of failing. */
+export class ClaudeUnavailableError extends Error {
+  readonly type: UnavailableType;
+  readonly retryMinutes: number;
+
+  constructor(type: UnavailableType, message: string, retryMinutes: number) {
+    super(message);
+    this.type = type;
+    this.retryMinutes = retryMinutes;
+  }
+}
+
+/** A result together with the request that produced it, for the issue log. */
+export interface Answer<T> {
+  value: T;
+  trace: CallTrace;
+}
 
 interface Price {
   input: number;
@@ -24,16 +43,26 @@ const PRICES: Record<string, Price> = {
 };
 /** Used for models a refusal fallback may pick; deliberately on the high side. */
 const OTHER_MODEL: Price = { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 };
+const MAX_ACTION_ROUNDS = 8;
 
-/** The only code that calls Claude: one structured answer per request, no tools, cost recorded, daily cap enforced. */
+type Message = Anthropic.Beta.Messages.BetaMessage;
+
+/** The only code that calls Claude: cost recorded, daily cap enforced, every problem logged with its context. */
 export class ClaudeGateway {
+  readonly issues: IssueLog;
   private readonly sql: Sql;
   private readonly settings: SettingsStore;
-  private readonly client = new Anthropic({ maxRetries: 3 });
+  private readonly client: Anthropic | null;
 
-  constructor(sql: Sql, settings: SettingsStore) {
+  constructor(sql: Sql, settings: SettingsStore, issues: IssueLog, apiKey: string | undefined) {
     this.sql = sql;
     this.settings = settings;
+    this.issues = issues;
+    this.client = apiKey ? new Anthropic({ apiKey, maxRetries: 3 }) : null;
+  }
+
+  get configured(): boolean {
+    return this.client !== null;
   }
 
   async spentToday(): Promise<number> {
@@ -43,33 +72,123 @@ export class ClaudeGateway {
     return row.total;
   }
 
-  async ask<T>(step: StepName, jobId: string | null, schema: z.ZodType<T>, policy: string, content: string): Promise<T> {
-    const { claude } = this.settings.current;
-    if ((await this.spentToday()) >= claude.daily_cap_usd) throw new BudgetError('Daily Claude spend cap reached');
-    const { model, effort } = claude.steps[step];
+  /** One structured answer to one request, without tools. */
+  async ask<T>(step: StepName, jobId: string | null, schema: z.ZodType<T>, policy: string, content: string): Promise<Answer<T>> {
+    const { client, trace, request } = await this.begin(step, jobId, policy, content);
     const started = Date.now();
+    let message: Message;
+    try {
+      message = await client.beta.messages
+        .stream({
+          ...request,
+          max_tokens: 32_000,
+          messages: [{ role: 'user', content }],
+          output_config: { effort: request.output_config.effort, format: { type: 'json_schema', schema: zodOutputFormat(schema).schema } },
+        })
+        .finalMessage();
+    } catch (error) {
+      throw await this.requestFailed(error, trace);
+    }
+    await this.received(message, trace, started);
+    let problem: string;
+    try {
+      const parsed = schema.safeParse(JSON.parse(trace.output!));
+      if (parsed.success) return { value: parsed.data, trace };
+      problem = parsed.error.message;
+    } catch (error) {
+      problem = errorText(error);
+    }
+    await this.issues.record('invalid_output', `The answer does not fit the ${step} schema: ${problem}`, trace);
+    throw new LoggedError(`Claude's answer on ${step} could not be read`);
+  }
+
+  /** Lets Claude choose from a fixed set of actions until it has a reply for Chris. */
+  async act(jobId: string | null, policy: string, messages: Anthropic.Beta.Messages.BetaMessageParam[], tools: BetaRunnableTool<any>[]): Promise<Answer<string>> {
+    const { client, trace, request } = await this.begin('command', jobId, policy, messages);
+    let started = Date.now();
+    try {
+      const runner = client.beta.messages.toolRunner({ ...request, max_tokens: 16_000, max_iterations: MAX_ACTION_ROUNDS, messages, tools });
+      for await (const message of runner) {
+        await this.received(message, trace, started, ['end_turn', 'tool_use']);
+        started = Date.now();
+      }
+    } catch (error) {
+      if (error instanceof LoggedError) throw error;
+      throw await this.requestFailed(error, trace);
+    }
+    if (trace.stop_reason === 'tool_use') {
+      await this.issues.record('incomplete_output', `No reply after ${MAX_ACTION_ROUNDS} rounds of actions`, trace);
+      throw new LoggedError('That took too many steps, so I stopped. Some of it may be done; check /upwork status.');
+    }
+    return { value: trace.output!, trace };
+  }
+
+  private async begin(step: StepName, jobId: string | null, policy: string, input: unknown) {
+    if (!this.client) {
+      throw new ClaudeUnavailableError('not_configured', 'ANTHROPIC_API_KEY is empty, so nothing can be judged or drafted yet. Add it to .env and run "docker compose up -d".', 5);
+    }
+    const { claude } = this.settings.current;
+    if ((await this.spentToday()) >= claude.daily_cap_usd) {
+      throw new ClaudeUnavailableError('daily_cap', `The daily Claude limit of $${claude.daily_cap_usd} is reached. Discovery continues; judging and drafting resume tomorrow.`, 30);
+    }
+    const { model, effort } = claude.steps[step];
+    const trace: CallTrace = {
+      step, job_id: jobId, model, effort, input,
+      prompt_hash: createHash('sha256').update(policy).digest('hex').slice(0, 16),
+      settings_version: this.settings.version,
+      output: null, request_id: null, stop_reason: null,
+    };
+    await this.issues.savePrompt(trace.prompt_hash, policy);
     // Haiku has no server-side fallback for refusals.
     const fallback = model.includes('haiku') ? {} : { betas: ['server-side-fallback-2026-07-01' as const], fallbacks: 'default' as const };
-    const stream = this.client.beta.messages.stream({
+    const request = {
       model,
-      max_tokens: 32_000,
       ...fallback,
-      system: [{ type: 'text', text: policy, cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content }],
-      output_config: { effort, format: { type: 'json_schema', schema: zodOutputFormat(schema).schema } },
-    });
-    const message = await stream.finalMessage();
+      system: [{ type: 'text' as const, text: policy, cache_control: { type: 'ephemeral' as const } }],
+      output_config: { effort },
+    };
+    return { client: this.client, trace, request };
+  }
+
+  /** Records cost and the raw answer, and stops on anything but a normal ending. */
+  private async received(message: Message, trace: CallTrace, started: number, normal: string[] = ['end_turn']): Promise<void> {
     const price = PRICES[message.model] ?? OTHER_MODEL;
     const u = message.usage;
     const read = u.cache_read_input_tokens ?? 0;
     const write = u.cache_creation_input_tokens ?? 0;
     const cost = (u.input_tokens * price.input + u.output_tokens * price.output + read * price.cache_read + write * price.cache_write) / 1e6;
+    const ms = Date.now() - started;
     await this.sql`
       insert into llm_call (step, job_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, stop_reason)
-      values (${step}, ${jobId}, ${message.model}, ${u.input_tokens}, ${u.output_tokens}, ${read}, ${write}, ${cost}, ${Date.now() - started}, ${message.stop_reason})`;
-    log('claude_call', { step, job_id: jobId, model: message.model, cost_usd: cost, ms: Date.now() - started, stop: message.stop_reason });
-    if (message.stop_reason !== 'end_turn') throw new Error(`Claude stopped early on ${step}: ${message.stop_reason}`);
-    const text = message.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
-    return schema.parse(JSON.parse(text));
+      values (${trace.step}, ${trace.job_id}, ${message.model}, ${u.input_tokens}, ${u.output_tokens}, ${read}, ${write}, ${cost}, ${ms}, ${message.stop_reason})`;
+    log('claude_call', { step: trace.step, job_id: trace.job_id, model: message.model, cost_usd: cost, ms, stop: message.stop_reason });
+
+    trace.output = message.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+    trace.request_id = message.id;
+    trace.stop_reason = message.stop_reason;
+    if (!message.model.startsWith(trace.model)) {
+      await this.issues.record('fallback_model', `${message.model} answered instead of ${trace.model}`, trace);
+    }
+    if (normal.includes(message.stop_reason ?? '')) return;
+    const type = message.stop_reason === 'refusal' ? 'refused' : 'truncated';
+    await this.issues.record(type, `Claude stopped on ${trace.step}: ${message.stop_reason}`, trace, { stop_details: message.stop_details ?? null });
+    throw new LoggedError(`Claude stopped early on ${trace.step}: ${message.stop_reason}`);
+  }
+
+  /** Logs a failed request and says whether waiting can help. */
+  private async requestFailed(error: unknown, trace: CallTrace): Promise<Error> {
+    const status = error instanceof Anthropic.APIError ? error.status : undefined;
+    const text = errorText(error);
+    await this.issues.record('api_error', text, trace, {
+      status: status ?? null,
+      request_id: error instanceof Anthropic.APIError ? (error.requestID ?? null) : null,
+      error_name: error instanceof Error ? error.constructor.name : typeof error,
+    });
+    if (status === 401 || status === 403) return new ClaudeUnavailableError('not_configured', `Anthropic rejected the API key: ${text.slice(0, 200)}`, 15);
+    if (status === 402 || /credit balance/i.test(text)) return new ClaudeUnavailableError('not_configured', `The Anthropic account cannot be billed: ${text.slice(0, 200)}`, 15);
+    if (error instanceof Anthropic.APIConnectionError || status === 408 || status === 429 || (status !== undefined && status >= 500)) {
+      return new ClaudeUnavailableError('api_down', `Claude is not answering right now: ${text.slice(0, 200)}`, 5);
+    }
+    return new LoggedError(`The request to Claude failed on ${trace.step}: ${text.slice(0, 300)}`);
   }
 }

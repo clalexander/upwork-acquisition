@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { boostCeiling, recommendedBoost, termProblems, type LiveBoost, type Terms } from './policy/money.ts';
+import { boostPlan, recommendedBoost, termProblems, type LiveBoost, type Terms } from './policy/money.ts';
+import { SUBMITTED } from './policy/proposals.ts';
 import type { Settings } from './settings.ts';
-import type { DraftRow, JobRow, PreviewRow, PreviewStatus, Stage } from './store.ts';
+import type { ApplicationRow, DraftRow, JobRow, PreviewRow, PreviewStatus, Stage } from './store.ts';
+import { stripTags } from './upwork/parse.ts';
 
 type Json = Record<string, any>;
 
@@ -11,6 +13,8 @@ const PREVIEW_LIFETIME_MS = 20 * 60_000;
 export interface SubmissionStore {
   job(id: string): Promise<JobRow | undefined>;
   draft(id: string): Promise<DraftRow | undefined>;
+  application(proposalId: string): Promise<ApplicationRow | undefined>;
+  connectsBalance(): Promise<number | null>;
   advance(id: string, from: Stage | Stage[], to: Stage, patch?: Partial<JobRow>): Promise<boolean>;
   savePreview(preview: PreviewRow): Promise<void>;
   preview(id: string): Promise<PreviewRow | undefined>;
@@ -40,11 +44,11 @@ export type PrepareResult =
   | { type: 'unavailable'; reason: string }
   | { type: 'blocked'; reason: string };
 
-export type ConfirmResult = { type: 'submitted'; proposal: Json | null } | { type: 'blocked'; reason: string };
+export type ConfirmResult = { type: 'submitted'; preview: PreviewRow; proposal: Json | null } | { type: 'blocked'; reason: string };
 
 /**
- * The only code that writes to Upwork. Chris's first tap creates the official preview,
- * the second confirms that exact preview, once (SUB cases).
+ * The only code that writes to Upwork: new proposals, and boosts for submitted ones. Chris's first tap
+ * creates the official preview, the second confirms that exact preview, once (SUB cases).
  */
 export class SubmissionService {
   private readonly deps: SubmissionDeps;
@@ -104,7 +108,7 @@ export class SubmissionService {
 
     const answered = new Set(draft.output.screening_answers.map((a) => normalize(a.question)));
     const asked = pick(preview, 'screening_questions');
-    const questions: string[] = (Array.isArray(asked) ? asked : []).map((q) => (typeof q === 'string' ? q : q.question));
+    const questions: string[] = (Array.isArray(asked) ? asked : []).map((q) => stripTags(typeof q === 'string' ? q : q.question));
     const open = questions.filter((q) => q && !answered.has(normalize(q)));
     if (open.length > 0) return { type: 'questions', questions };
 
@@ -112,11 +116,11 @@ export class SubmissionService {
     const base: number | null = pick(preview, 'connects_cost') ?? null;
     const boost: LiveBoost | null = pick(preview, 'boost') ?? null;
     if (chosen === null) {
-      const { bidding } = draft.strategy_snapshot;
-      const ceiling = boostCeiling(job.score ?? 0, job.interest_level, balance, base ?? 0, this.deps.settings().boost);
-      const limit = bidding.boost === 'never' ? 0 : Math.floor(ceiling * bidding.share_of_ceiling);
-      const bid = recommendedBoost(limit, boost);
-      if (bid > 0) {
+      const { timing, limit } = boostPlan(job, draft.strategy_snapshot.bidding, balance, base ?? 0, this.deps.settings());
+      const bid = timing === 'when_eligible' ? recommendedBoost(limit, boost) : 0;
+      if (timing === 'when_client_active') {
+        notes.push(`No boost now. You get a message to add one (at most ${limit} Connects) as soon as the client starts working through the proposals.`);
+      } else if (bid > 0) {
         applied = { ...params, boost_connects: bid };
         preview = await upwork.call('interactive', 'manage_proposals', 'create', applied);
       } else if (limit > 0 && boost?.recommended_connects) {
@@ -124,24 +128,72 @@ export class SubmissionService {
       }
     }
 
-    const previewId = pick(preview, 'preview_id');
+    return this.ready(preview, applied, { type: 'proposal', job_id: jobId, proposal_id: null, draft_version: draft.version, connects_base: base }, { balance, boost, notes });
+  }
+
+  /** Stores the official preview, so that only this one can be confirmed. */
+  private async ready(
+    response: Json,
+    params: Json,
+    about: Pick<PreviewRow, 'type' | 'job_id' | 'proposal_id' | 'draft_version' | 'connects_base'>,
+    facts: { balance: number | null; boost: LiveBoost | null; notes: string[] },
+  ): Promise<PrepareResult> {
+    const previewId = pick(response, 'preview_id');
     if (!previewId) {
-      return { type: 'blocked', reason: `Upwork needs something else first: ${pick(preview, 'message') ?? JSON.stringify(preview).slice(0, 600)}` };
+      return { type: 'blocked', reason: `Upwork needs something else first: ${pick(response, 'message') ?? JSON.stringify(response).slice(0, 600)}` };
     }
-    const stated = Date.parse(pick(preview, 'expires_at') ?? '');
-    const row: PreviewRow = {
+    const stated = Date.parse(pick(response, 'expires_at') ?? '');
+    const preview: PreviewRow = {
+      ...about,
       preview_id: String(previewId),
-      job_id: jobId,
-      draft_version: draft.version,
-      terms_hash: hashTerms(applied),
-      connects_base: base,
-      connects_boost: applied.boost_connects ?? 0,
+      terms_hash: hashTerms(params),
+      connects_boost: params.boost_connects ?? 0,
       status: 'ready',
       expires_at: new Date(Math.min(Number.isNaN(stated) ? Infinity : stated, this.now() + PREVIEW_LIFETIME_MS)),
-      response: preview,
+      response,
     };
-    await store.savePreview(row);
-    return { type: 'ready', preview: row, params: applied, balance, boost, notes };
+    await this.deps.store.savePreview(preview);
+    return { type: 'ready', preview, params, ...facts };
+  }
+
+  /**
+   * The first tap for adding a boost to a proposal that was submitted without one. Without an amount from Chris,
+   * the first request offers the whole limit and shows the live bids; the second lowers it to what a top slot needs.
+   */
+  async prepareBoost(actorId: string, proposalId: string, connects: number | null = null): Promise<PrepareResult> {
+    const { store, upwork } = this.deps;
+    if (actorId !== this.deps.userId) return { type: 'blocked', reason: 'Only Chris can do this.' };
+    const application = await store.application(proposalId);
+    const job = application && (await store.job(application.job_id));
+    if (!job) return { type: 'blocked', reason: 'This proposal has not been read from Upwork yet. Try again in a minute.' };
+    await store.recordAction(actorId, 'prepare_boost', job.id, { proposal_id: proposalId, connects });
+    if (application.boosted) return { type: 'unavailable', reason: 'This proposal already has a boost, and Upwork does not let a bid change.' };
+    if (application.status !== SUBMITTED) return { type: 'unavailable', reason: `This proposal can no longer be boosted (${application.status}).` };
+
+    const balance = await store.connectsBalance();
+    const { limit } = boostPlan({ ...job, boost_timing: 'when_client_active' }, application.strategy?.bidding ?? null, balance, 0, this.deps.settings());
+    const most = connects ?? limit;
+    if (!(most > 0)) return { type: 'blocked', reason: 'The boost limit for this job is 0 Connects, because of its score or the reserve for new proposals. Tell me an amount to use it anyway.' };
+    const edit = (boost_connects: number) => upwork.call('interactive', 'manage_proposals', 'edit', { proposal_id: proposalId, boost_connects });
+    try {
+      return await upwork.gate.interactive(async () => {
+        await store.cancelPreviews(job.id);
+        let bid = most;
+        let preview = await edit(bid);
+        const boost: LiveBoost | null = pick(preview, 'boost') ?? null;
+        const needed = boost?.recommended_connects;
+        if (connects === null && needed && needed > most) {
+          return { type: 'blocked', reason: `A top slot needs ${needed} Connects, and the limit for this job is ${most}. Nothing was changed. Tell me an amount to go higher.` };
+        }
+        if (connects === null && needed && needed < bid) preview = await edit((bid = needed));
+        const about = { type: 'boost', job_id: job.id, proposal_id: proposalId, draft_version: null, connects_base: 0 } as const;
+        return this.ready(preview, { proposal_id: proposalId, boost_connects: bid }, about, { balance, boost, notes: [] });
+      });
+    } catch (error) {
+      const hours = application.submitted_at ? Math.round((this.now() - application.submitted_at.getTime()) / 3_600_000) : null;
+      const age = hours === null ? '' : ` The proposal is ${hours} hours old, and Upwork allows edits only for a limited time.`;
+      return { type: 'blocked', reason: `Upwork refused the boost: ${message(error)}.${age}` };
+    }
   }
 
   private proposalParams(jobId: string, draft: DraftRow): Json {
@@ -163,12 +215,13 @@ export class SubmissionService {
     if (actorId !== this.deps.userId) return { type: 'blocked', reason: 'Only Chris can do this.' };
     const preview = await store.claimPreview(previewId, termsHash);
     if (!preview) return { type: 'blocked', reason: await this.whyNotConfirmable(previewId) };
-    await store.recordAction(actorId, 'confirm_submit', preview.job_id, { preview_id: previewId });
+    const boosting = preview.type === 'boost';
+    await store.recordAction(actorId, boosting ? 'confirm_boost' : 'confirm_submit', preview.job_id, { preview_id: previewId });
     return upwork.gate.interactive(async () => {
       let result: Json | null = null;
       let failure: string | null = null;
       try {
-        result = await upwork.call('interactive', 'confirm_preview', 'confirm', { type: 'proposal', preview_id: previewId });
+        result = await upwork.call('interactive', 'confirm_preview', 'confirm', { type: boosting ? 'proposal_edit_terms' : 'proposal', preview_id: previewId });
         // A new preview or new bids to beat means Upwork did not submit this one.
         if (result.submitted === false || pick(result, 'preview_id') || pick(result, 'boost')?.recommended_connects) {
           failure = pick(result, 'message') ?? 'the boost no longer takes a top slot. Tap Prepare again for current bids';
@@ -176,15 +229,15 @@ export class SubmissionService {
       } catch (error) {
         failure = message(error);
       }
-      const proposal = await this.findSubmitted(preview.job_id);
+      const proposal = boosting ? await this.findBoosted(preview.proposal_id!) : await this.findSubmitted(preview.job_id);
       if (failure && !proposal) {
         await store.finishPreview(previewId, 'failed', result ?? { error: failure });
         await store.advance(preview.job_id, 'preview_ready', 'awaiting_user');
-        return { type: 'blocked', reason: `Not submitted: ${failure}` };
+        return { type: 'blocked', reason: `${boosting ? 'The boost was not added' : 'Not submitted'}: ${failure}` };
       }
       await store.finishPreview(previewId, 'confirmed', result ?? { verified: true });
       await store.advance(preview.job_id, 'preview_ready', 'submitted');
-      return { type: 'submitted', proposal };
+      return { type: 'submitted', preview, proposal };
     });
   }
 
@@ -206,10 +259,19 @@ export class SubmissionService {
     }
   }
 
+  private async findBoosted(proposalId: string): Promise<Json | null> {
+    try {
+      const { data } = await this.deps.upwork.call('interactive', 'list_freelancer_proposals', 'get', { id: proposalId });
+      return data?.vendorProposal?.boosted ? data.vendorProposal : null;
+    } catch {
+      return null;
+    }
+  }
+
   private async whyNotConfirmable(previewId: string): Promise<string> {
     const preview = await this.deps.store.preview(previewId);
     if (!preview) return 'This preview is unknown.';
-    if (preview.status === 'confirmed' || preview.status === 'confirming') return 'This proposal was already confirmed.';
+    if (preview.status === 'confirmed' || preview.status === 'confirming') return 'This was already confirmed.';
     if (preview.status === 'ready' && preview.expires_at.getTime() <= this.now()) return 'This preview has expired. Tap Prepare again.';
     if (preview.status === 'ready') return 'The terms do not match the preview you were shown. Tap Prepare again.';
     return 'This preview is no longer valid because something changed. Tap Prepare again.';

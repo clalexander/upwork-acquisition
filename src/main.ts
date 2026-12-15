@@ -1,17 +1,20 @@
 import { createServer } from 'node:http';
 import { ClaudeGateway } from './claude/gateway.ts';
+import { IssueLog } from './claude/issues.ts';
 import { connect, errorText, getValue, log, migrate, setValue } from './db.ts';
-import { Pipeline } from './pipeline.ts';
 import { PolicyLibrary } from './policy/library.ts';
-import { Pollers } from './pollers.ts';
 import { isDay, localTime, SettingsStore } from './settings.ts';
 import { SlackInterface } from './slack/app.ts';
 import { Store } from './store.ts';
 import { SubmissionService } from './submission.ts';
 import { UpworkError, UpworkGateway } from './upwork/gateway.ts';
 import { LaneGate } from './upwork/lanes.ts';
-
-const RETRY_MINUTES = 5;
+import { Analysis } from './workflows/analysis.ts';
+import { Commands } from './workflows/commands.ts';
+import { Discovery } from './workflows/discovery.ts';
+import { JobActions } from './workflows/job-actions.ts';
+import { Proposals } from './workflows/proposals.ts';
+import { pausedWorkflows, Runner, type Source } from './workflows/runner.ts';
 
 function env(name: string): string {
   const value = process.env[name];
@@ -23,11 +26,12 @@ const config = {
   databaseUrl: env('DATABASE_URL'),
   orgUid: env('UPWORK_ORG_UID'),
   slack: { botToken: env('SLACK_BOT_TOKEN'), appToken: env('SLACK_APP_TOKEN'), userId: env('SLACK_USER_ID') },
+  // Without a key everything but the Claude steps runs, and those wait.
+  anthropicKey: process.env.ANTHROPIC_API_KEY || undefined,
   privateDir: process.env.PRIVATE_DIR ?? 'private',
   dataDir: process.env.DATA_DIR ?? 'data',
   port: Number(process.env.PORT ?? 8080),
 };
-env('ANTHROPIC_API_KEY');
 
 const sql = connect(config.databaseUrl);
 await migrate(sql);
@@ -38,10 +42,13 @@ policy.reload();
 
 const store = new Store(sql);
 const upwork = new UpworkGateway(sql, new LaneGate(() => settings.current.upwork), config.orgUid, config.dataDir);
-const claude = new ClaudeGateway(sql, settings);
+const claude = new ClaudeGateway(sql, settings, new IssueLog(sql), config.anthropicKey);
 const slack = new SlackInterface(config.slack, sql);
-const pipeline = new Pipeline(store, upwork, claude, policy, settings, slack);
-const pollers = new Pollers(store, upwork, settings);
+const jobs = new JobActions(store, slack, config.slack.userId);
+const discovery = new Discovery(store, upwork, settings);
+const analysis = new Analysis(store, upwork, claude, policy, settings, slack);
+const proposals = new Proposals(store, upwork, claude, policy, settings, slack);
+const commands = new Commands({ store, settings, policy, claude, discovery, proposals, jobs, notifier: slack });
 const submission = new SubmissionService({
   userId: config.slack.userId,
   store,
@@ -55,74 +62,43 @@ await sql`update preview set status = 'failed' where status = 'confirming'`;
 await sql`
   update job set stage = 'awaiting_user' where stage = 'preview_pending'
     or (stage = 'preview_ready' and not exists (select 1 from preview p where p.job_id = job.id and p.status = 'ready'))`;
+await sql`update command set status = 'failed', reply = 'interrupted by a restart', finished_at = now() where status = 'running'`;
 
-await slack.start({ store, policy, settings, claude, pipeline, submission });
+await slack.start({ store, policy, settings, claude, analysis, proposals, jobs, commands, submission });
 if (policy.strategies.length === 0 && !(await getValue<boolean>(sql, 'strategies_raised')) && (await slack.raiseStrategies()) > 0) {
   await setValue(sql, 'strategies_raised', true);
 }
+if (!claude.configured) {
+  await slack.alert('claude:not_configured', 'Started without an Anthropic API key. Jobs and proposals are collected, but nothing is judged or drafted until `ANTHROPIC_API_KEY` is set in `.env`.');
+}
 
-let stopping = false;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const active = async () => !stopping && !(await getValue<boolean>(sql, 'paused'));
+const runner = new Runner(sql);
 
-/** Runs one pipeline step for as long as it finds work, then checks again every few seconds. */
-async function work(name: string, step: () => Promise<boolean>): Promise<void> {
-  while (!stopping) {
-    try {
-      if ((await active()) && (await step())) continue;
-    } catch (error) {
-      log('worker_error', { name, error: errorText(error) });
-    }
-    await sleep(3000);
+async function readFailed(source: Source, error: unknown, lastSuccess: Date | null, minutes: number): Promise<void> {
+  const text = errorText(error).slice(0, 500);
+  if (error instanceof UpworkError && error.type === 'auth') await slack.alert('upwork_auth', text);
+  else if (lastSuccess && Date.now() - lastSuccess.getTime() > (minutes + 30) * 60_000) {
+    await slack.alert(`stalled:${source}`, `Reading ${source} from Upwork has failed since ${lastSuccess.toISOString()}: ${text}`);
   }
 }
 
-/** Runs a poller on its day or night cadence. Wall-clock based, so it catches up after sleep or a restart. */
-async function poll(source: string, cadence: () => { day: number; night: number }, tick: () => Promise<void>): Promise<void> {
-  await sql`insert into source_state (source) values (${source}) on conflict do nothing`;
-  while (!stopping) {
-    const [state] = await sql`select last_run_at, last_success_at, last_error from source_state where source = ${source}`;
-    const minutes = isDay(settings.current) ? cadence().day : cadence().night;
-    const wait = state.last_error ? Math.min(minutes, RETRY_MINUTES) : minutes;
-    const due = !state.last_run_at || Date.now() - state.last_run_at.getTime() >= wait * 60_000;
-    if (due && (await active())) {
-      await sql`update source_state set last_run_at = now() where source = ${source}`;
-      try {
-        await tick();
-        await sql`update source_state set last_success_at = now(), last_error = null where source = ${source}`;
-      } catch (error) {
-        const text = errorText(error).slice(0, 500);
-        log('poll_failed', { source, error: text });
-        await sql`update source_state set last_error = ${text} where source = ${source}`;
-        const lastSuccess: Date | null = state.last_success_at;
-        if (error instanceof UpworkError && error.type === 'auth') await slack.alert('upwork_auth', text).catch(() => {});
-        else if (lastSuccess && Date.now() - lastSuccess.getTime() > (minutes + 30) * 60_000) {
-          await slack.alert(`stalled:${source}`, `Reading ${source} from Upwork has failed since ${lastSuccess.toISOString()}: ${text}`).catch(() => {});
-        }
-      }
-    }
-    await sleep(5000);
-  }
+function poll(source: Source, tick: () => Promise<void>): Promise<void> {
+  const minutes = () => settings.current.schedule[`${source}_minutes`][isDay(settings.current) ? 'day' : 'night'];
+  return runner.poll(source, minutes, tick, (error, lastSuccess, wait) => readFailed(source, error, lastSuccess, wait));
 }
 
 /** The daily digest, and a spend warning when it is needed. */
-async function housekeeping(): Promise<void> {
-  while (!stopping) {
-    try {
-      const now = localTime(settings.current.timezone);
-      if (now.hour >= settings.current.slack.digest_hour && (await getValue<string>(sql, 'digest_date')) !== now.date) {
-        await setValue(sql, 'digest_date', now.date);
-        await slack.send(await slack.digest());
-      }
-      const spent = await claude.spentToday();
-      if (spent >= settings.current.claude.alert_usd) {
-        await slack.alert(`spend:${now.date}`, `Claude has cost $${spent.toFixed(2)} today; work stops at $${settings.current.claude.daily_cap_usd}.`);
-      }
-    } catch (error) {
-      log('housekeeping_error', { error: errorText(error) });
-    }
-    await sleep(60_000);
+async function housekeeping(): Promise<boolean> {
+  const now = localTime(settings.current.timezone);
+  if (now.hour >= settings.current.slack.digest_hour && (await getValue<string>(sql, 'digest_date')) !== now.date) {
+    await setValue(sql, 'digest_date', now.date);
+    await slack.say(await slack.digest());
   }
+  const spent = await claude.spentToday();
+  if (spent >= settings.current.claude.alert_usd) {
+    await slack.alert(`spend:${now.date}`, `Claude has cost $${spent.toFixed(2)} today; work stops at $${settings.current.claude.daily_cap_usd}.`);
+  }
+  return false;
 }
 
 const server = createServer(async (_, res) => {
@@ -130,44 +106,42 @@ const server = createServer(async (_, res) => {
     const sources = await sql`select source, last_success_at, last_error from source_state`;
     const feed = sources.find((s) => s.source === 'feed');
     const limit = 3 * settings.current.schedule.feed_minutes.night * 60_000;
-    const healthy = !(await active()) || Boolean(feed?.last_success_at && Date.now() - feed.last_success_at.getTime() < limit);
-    res.writeHead(healthy ? 200 : 503, { 'content-type': 'application/json' }).end(JSON.stringify({ healthy, sources }));
+    const paused = await pausedWorkflows(sql);
+    const healthy = paused.includes('discovery') || Boolean(feed?.last_success_at && Date.now() - feed.last_success_at.getTime() < limit);
+    res.writeHead(healthy ? 200 : 503, { 'content-type': 'application/json' }).end(JSON.stringify({ healthy, paused, sources }));
   } catch {
     res.writeHead(503).end();
   }
 }).listen(config.port);
 
+const running = Promise.all([
+  // Discovery: brings jobs in.
+  poll('feed', () => discovery.feed()),
+  poll('search', () => discovery.search()),
+  poll('account', () => discovery.account()),
+  // Analysis: works on whatever is stored, wherever it came from.
+  ...(['screen', 'triage', 'detail', 'assess', 'draft', 'revise', 'notify'] as const).map((name) => runner.work('analysis', name, analysis[name])),
+  // Proposals: follows what was submitted.
+  poll('proposals', proposals.sync),
+  runner.work('proposals', 'watch', proposals.watch),
+  runner.work('proposals', 'advise', proposals.advise),
+  // Chris's messages, which no pause stops.
+  runner.work(null, 'command', commands.step),
+  runner.work(null, 'housekeeping', housekeeping),
+]);
+
 async function shutdown(): Promise<void> {
-  if (stopping) return;
-  stopping = true;
+  if (runner.stopping) return;
+  runner.stopping = true;
   log('stopping');
   // Steps are safe to repeat, so a slow one may be cut off.
-  await Promise.race([running, sleep(8000)]);
+  await Promise.race([running, new Promise((r) => setTimeout(r, 8000))]);
   server.close();
   await slack.stop().catch(() => {});
   await upwork.close().catch(() => {});
   await sql.end({ timeout: 2 });
   process.exit(0);
 }
-
-const schedule = () => settings.current.schedule;
-
-/** Known applications come first, so the first feed never offers a job that already has a proposal. */
-async function discover(): Promise<void> {
-  while (!stopping && !(await getValue<boolean>(sql, 'proposals_synced'))) await sleep(2000);
-  await Promise.all([
-    poll('feed', () => schedule().feed_minutes, () => pollers.feed()),
-    poll('search', () => schedule().search_minutes, () => pollers.search()),
-  ]);
-}
-
-const running = Promise.all([
-  poll('proposals', () => schedule().proposals_minutes, () => pollers.proposals()),
-  poll('account', () => schedule().account_minutes, () => pollers.account()),
-  discover(),
-  ...(['screen', 'triage', 'detail', 'assess', 'draft', 'revise', 'notify'] as const).map((name) => work(name, pipeline[name])),
-  housekeeping(),
-]);
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
-log('started', { settings_version: settings.version, strategies: policy.strategies.length, strategy_problem: policy.strategyProblem });
+log('started', { settings_version: settings.version, strategies: policy.strategies.length, strategy_problem: policy.strategyProblem, claude: claude.configured });

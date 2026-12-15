@@ -1,0 +1,64 @@
+// TST-005: client activity is noticed once, and a boost is offered only while it can help.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { boostPlan } from '../src/policy/money.ts';
+import { boostClosed, clientIsActive, detectEvents, nextLook } from '../src/policy/proposals.ts';
+import type { ProposalState } from '../src/upwork/parse.ts';
+import { jobIdIn } from '../src/workflows/job-actions.ts';
+import { settings } from './fixtures.ts';
+
+const NOW = Date.parse('2026-01-10T12:00:00Z');
+const HOUR = 3_600_000;
+const state = (patch: Partial<ProposalState> = {}): ProposalState => ({
+  status: 'Submitted', viewed: false, proposals_total: 30, proposals_opened: 0, shortlisted: 0, messaged: 0,
+  invites_sent: 0, interviewing: 0, offered: 0, hired: 0, job_open: true, computed_at: null, ...patch,
+});
+const types = (a: ProposalState | null, b: ProposalState) => detectEvents(a, b).map((e) => e.type);
+
+test('only changes since the last look are events, and the first look is a baseline (MON-001)', () => {
+  assert.deepEqual(types(null, state({ proposals_opened: 5 })), []);
+  assert.deepEqual(types(state({ proposals_opened: 5 }), state({ proposals_opened: 5, proposals_total: 40 })), []);
+  assert.deepEqual(types(state(), state({ proposals_opened: 4, messaged: 1 })), ['client_reading', 'client_messaging']);
+  assert.deepEqual(types(state({ proposals_opened: null }), state({ proposals_opened: 4 })), []);
+  assert.deepEqual(types(state(), state({ viewed: true, status: 'Declined', job_open: false })), ['proposal_viewed', 'job_closed', 'status_changed']);
+});
+
+test('reading, shortlisting and messaging mean an active client; more proposals or a hire do not (MON-002)', () => {
+  assert.equal(clientIsActive(detectEvents(state(), state({ proposals_opened: 1 }))), true);
+  assert.equal(clientIsActive(detectEvents(state(), state({ hired: 1 }))), false);
+  assert.equal(clientIsActive([]), false);
+});
+
+test('a boost is closed once it cannot help any more (MON-003)', () => {
+  const p = { boosted: false, posted_at: new Date(NOW - 24 * HOUR) };
+  assert.equal(boostClosed(p, state(), NOW), null);
+  assert.ok(boostClosed({ ...p, boosted: true }, state(), NOW));
+  assert.ok(boostClosed({ ...p, posted_at: new Date(NOW - 169 * HOUR) }, state(), NOW));
+  for (const patch of [{ viewed: true }, { hired: 1 }, { job_open: false }, { status: 'Declined' }]) assert.ok(boostClosed(p, state(patch), NOW));
+});
+
+test('fresh proposals are read right after the hourly recalculation, older ones rarely (MON-004)', () => {
+  const monitor = { fresh_days: 7, fresh_minutes: 60, older_minutes: 720, max_age_days: 30 };
+  const minutes = (submitted: number, computed: number | null) =>
+    Math.round((nextLook(new Date(NOW - submitted), computed === null ? null : new Date(NOW - computed).toISOString(), monitor, NOW).getTime() - NOW) / 60_000);
+  assert.equal(minutes(HOUR, 20 * 60_000), 41);
+  assert.equal(minutes(HOUR, 3 * HOUR), 10);
+  assert.equal(minutes(HOUR, null), 60);
+  assert.equal(minutes(8 * 24 * HOUR, 20 * 60_000), 720);
+});
+
+test("Chris's boost timing wins over the strategy, and an unscored job gets the lowest limit", () => {
+  const never = { boost: 'never', share_of_ceiling: 0 } as const;
+  const job = { score: 90, interest_level: 3, boost_timing: null };
+  assert.deepEqual(boostPlan(job, never, 500, 0, settings), { timing: 'never', limit: 0 });
+  assert.deepEqual(boostPlan({ ...job, boost_timing: 'when_client_active' }, never, 500, 0, settings), { timing: 'when_client_active', limit: 80 });
+  assert.equal(boostPlan({ ...job, score: null, boost_timing: 'when_client_active' }, null, 500, 0, settings).limit, 20);
+  assert.equal(boostPlan({ ...job, boost_timing: 'when_client_active' }, null, 100, 0, settings).limit, 0);
+});
+
+test('the job number is found in any form Chris may paste', () => {
+  for (const text of ['https://www.upwork.com/jobs/~021234567890123456789?x=1', '<https://www.upwork.com/jobs/Some-Title_~021234567890123456789/>', '1234567890123456789']) {
+    assert.equal(jobIdIn(text), '1234567890123456789');
+  }
+  assert.equal(jobIdIn('the Shopify one'), null);
+});

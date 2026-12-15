@@ -11,6 +11,13 @@ export const CATEGORIES = [
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
 
+/**
+ * When Connects may be spent on a boost: not at all, with the proposal itself,
+ * or later, once the client is seen working through the proposals.
+ */
+export const BOOST_TIMINGS = ['never', 'when_eligible', 'when_client_active'] as const;
+export type BoostTiming = (typeof BOOST_TIMINGS)[number];
+
 export const StrategySchema = z.strictObject({
   type: z.literal('strategy'),
   id: z.string().regex(/^[a-z0-9_]+$/),
@@ -29,7 +36,7 @@ export const StrategySchema = z.strictObject({
     min_rate: z.number().positive(),
     max_rate: z.number().positive(),
   }),
-  bidding: z.strictObject({ boost: z.enum(['never', 'when_eligible']), share_of_ceiling: z.number().min(0).max(1) }),
+  bidding: z.strictObject({ boost: z.enum(BOOST_TIMINGS), share_of_ceiling: z.number().min(0).max(1) }),
 });
 
 export interface Strategy extends z.infer<typeof StrategySchema> {

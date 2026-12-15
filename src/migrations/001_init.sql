@@ -29,6 +29,8 @@ create table job (
   invitation_uid text,
   facts jsonb not null default '[]',
   fixed_strategy_id text,
+  -- Chris's choice for this job; null means the strategy decides.
+  boost_timing text,
   attempts int not null default 0,
   retry_at timestamptz,
   last_error text,
@@ -91,8 +93,10 @@ create table draft (
 
 create table preview (
   preview_id text primary key,
+  type text not null,
   job_id text not null references job(id),
-  draft_version int not null,
+  proposal_id text,
+  draft_version int,
   terms_hash text not null,
   connects_base int,
   connects_boost int not null default 0,
@@ -138,11 +142,48 @@ create table application (
   status text not null,
   submitted_at timestamptz,
   client_viewed boolean,
+  boosted boolean not null default false,
+  connects_bid int,
   payload jsonb not null,
   strategy jsonb,
+  watch_at timestamptz,
   updated_at timestamptz not null default now()
 );
 create index application_job on application (job_id);
+
+-- What Upwork showed about a live proposal and its job, one row per look.
+create table proposal_snapshot (
+  id int generated always as identity primary key,
+  proposal_id text not null references application(proposal_id),
+  state jsonb not null,
+  observed_at timestamptz not null default now()
+);
+create index proposal_snapshot_latest on proposal_snapshot (proposal_id, id desc);
+
+-- Changes between two looks. Unhandled ones wait for advice.
+create table proposal_event (
+  id int generated always as identity primary key,
+  proposal_id text not null references application(proposal_id),
+  type text not null,
+  detail text not null,
+  created_at timestamptz not null default now(),
+  handled_at timestamptz
+);
+create index proposal_event_open on proposal_event (proposal_id) where handled_at is null;
+
+-- What Chris typed in Slack, and what was done about it.
+create table command (
+  id int generated always as identity primary key,
+  text text not null,
+  thread_ts text,
+  job_id text references job(id),
+  status text not null default 'queued',
+  actions jsonb not null default '[]',
+  reply text,
+  created_at timestamptz not null default now(),
+  finished_at timestamptz
+);
+create index command_thread on command (thread_ts);
 
 create table source_state (
   source text primary key,
@@ -185,6 +226,31 @@ create table llm_call (
   stop_reason text,
   created_at timestamptz not null default now()
 );
+
+-- System prompts by hash, so an issue can be replayed with the exact policy text that produced it.
+create table ai_prompt (
+  hash text primary key,
+  text text not null,
+  created_at timestamptz not null default now()
+);
+
+-- Everything that went wrong in a step that uses Claude, with enough context to fix it later.
+create table ai_issue (
+  id int generated always as identity primary key,
+  type text not null,
+  step text not null,
+  job_id text,
+  message text not null,
+  context jsonb not null,
+  fingerprint text not null,
+  occurrences int not null default 1,
+  status text not null default 'open',
+  resolution text,
+  first_seen_at timestamptz not null default now(),
+  last_seen_at timestamptz not null default now(),
+  resolved_at timestamptz
+);
+create unique index ai_issue_open on ai_issue (fingerprint) where status = 'open';
 
 -- Small named values: pause switch, cached Upwork highlights, alert de-duplication.
 create table app_value (

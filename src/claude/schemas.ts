@@ -98,3 +98,14 @@ export const ReviseSchema = z.object({
   message: z.string().describe('The answer to Chris, or a one or two sentence summary of what changed'),
   draft: DraftSchema.nullable().describe('The complete revised draft when type is revision, otherwise null'),
 });
+
+export const AdviceSchema = z.object({
+  proposals: z.array(
+    z.object({
+      proposal_id: z.string(),
+      action: z.enum(['wait', 'boost', 'prepare_for_call', 'answer_client', 'consider_withdrawing', 'stop_following']),
+      reason: z.string().describe('One or two sentences for Chris: what happened, what it means, and what to do'),
+      worth_telling: z.boolean().describe('For "wait" only: true if Chris would want to know about the change anyway'),
+    }),
+  ),
+});

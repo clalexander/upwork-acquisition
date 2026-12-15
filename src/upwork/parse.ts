@@ -102,6 +102,23 @@ export function parseRow(row: Json): JobSummary {
   };
 }
 
+export interface JobActivity {
+  invites_sent: number | null;
+  interviewing: number | null;
+  offered: number | null;
+  hired: number | null;
+}
+
+function activityOf(posting: Json): JobActivity {
+  const a = posting.activityStat?.jobActivity ?? {};
+  return {
+    invites_sent: a.invitesSent ?? null,
+    interviewing: a.totalInvitedToInterview ?? null,
+    offered: a.totalOffered ?? null,
+    hired: a.totalHired ?? null,
+  };
+}
+
 export interface JobDetail {
   title: string;
   url: string;
@@ -110,11 +127,13 @@ export interface JobDetail {
   budget_min: number | null;
   budget_max: number | null;
   open: boolean;
+  activity: JobActivity;
   applied: boolean | null;
   can_apply: boolean | null;
   connects_cost: number | null;
   connects_balance: number | null;
   client_id: string | null;
+  screening_questions: string[];
   /** Everything Upwork returned that helps judgment, without notes, links and trace fields. */
   raw: Json;
 }
@@ -125,7 +144,7 @@ export function parseDetail(response: Json): JobDetail {
   const terms = posting.contractTerms ?? {};
   const hourly = terms.hourlyContractTerms;
   const fixed = num(terms.fixedPriceContractTerms?.amount?.rawValue);
-  const { trace_id, status, plan, ...raw } = response;
+  const { trace_id, status, plan, screening_questions, ...raw } = response;
   return {
     title: stripTags(posting.content?.title),
     url: cleanUrl(posting.url ?? ''),
@@ -134,11 +153,13 @@ export function parseDetail(response: Json): JobDetail {
     budget_min: hourly?.hourlyBudgetMin ?? fixed,
     budget_max: hourly?.hourlyBudgetMax ?? fixed,
     open: (posting.workFlowState?.status ?? 'ACTIVE') === 'ACTIVE',
+    activity: activityOf(posting),
     applied: response.applied ?? null,
     can_apply: response.can_apply ?? null,
     connects_cost: response.connects_cost ?? null,
     connects_balance: response.connects_balance ?? null,
     client_id: posting.clientCompanyPublic?.id ?? null,
+    screening_questions: (response.screening_questions ?? []).map((q: unknown) => stripTags(typeof q === 'string' ? q : (q as Json).question)),
     raw: withoutNoise(raw),
   };
 }
@@ -151,4 +172,43 @@ function withoutNoise(value: unknown): any {
       .filter(([key]) => key !== 'url')
       .map(([key, v]) => [key, withoutNoise(v)]),
   );
+}
+
+/** Everything the service tracks about a submitted proposal and its job. Unknown values stay null. */
+export interface ProposalState {
+  status: string;
+  viewed: boolean | null;
+  proposals_total: number | null;
+  proposals_opened: number | null;
+  shortlisted: number | null;
+  messaged: number | null;
+  invites_sent: number | null;
+  interviewing: number | null;
+  offered: number | null;
+  hired: number | null;
+  job_open: boolean | null;
+  /** When Upwork last recalculated its client-activity numbers. */
+  computed_at: string | null;
+}
+
+export const proposalStatus = (node: Json): string => String(node.status?.status_label ?? node.status?.status ?? 'unknown');
+
+/** The response of `list_freelancer_proposals` get, with what is known about the job. */
+export function parseProposal(response: Json, job: JobDetail | null): ProposalState {
+  const node = response.data?.vendorProposal ?? {};
+  const insights = response.insights ?? {};
+  return {
+    status: proposalStatus(node),
+    viewed: node.viewedByClient ?? null,
+    proposals_total: insights.proposals_total ?? null,
+    proposals_opened: insights.proposals_opened ?? null,
+    shortlisted: insights.shortlisted ?? null,
+    messaged: insights.messaged ?? null,
+    invites_sent: job?.activity?.invites_sent ?? null,
+    interviewing: job?.activity?.interviewing ?? null,
+    offered: job?.activity?.offered ?? null,
+    hired: job?.activity?.hired ?? null,
+    job_open: job?.open ?? null,
+    computed_at: insights.computed_at ?? null,
+  };
 }

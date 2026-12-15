@@ -1,18 +1,29 @@
 import bolt from '@slack/bolt';
 import type { ClaudeGateway } from '../claude/gateway.ts';
 import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
-import { EDITABLE, type Notifier, type Pipeline } from '../pipeline.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
+import { BOOST_TIMINGS } from '../policy/strategy.ts';
+import { digestText, statusText } from '../report.ts';
 import { SettingsStore } from '../settings.ts';
-import { REQUESTED_PRIORITY, type DraftRow, type JobRow, type Store } from '../store.ts';
+import type { DraftRow, JobRow, Store } from '../store.ts';
 import type { ConfirmResult, PrepareResult, SubmissionService } from '../submission.ts';
+import type { Analysis } from '../workflows/analysis.ts';
+import type { Commands } from '../workflows/commands.ts';
+import { EDITABLE, type JobActions } from '../workflows/job-actions.ts';
+import type { Notifier, ProposalNotice } from '../workflows/notifier.ts';
+import type { Proposals } from '../workflows/proposals.ts';
+import { setPaused, WORKFLOWS, type Workflow } from '../workflows/runner.ts';
 import {
-  detailsModal, draftModal, draftNotes, draftText, escape, factModal, jobCard, previewBlocks, section, settingsModal, skipModal, strategyBlocks,
+  boostPreviewBlocks, detailsModal, draftModal, draftNotes, draftText, escape, factModal, jobCard, previewBlocks, proposalBlocks, section, settingsModal, skipModal, strategyBlocks,
   termsModal, type Block, type CardData,
 } from './blocks.ts';
 
 const ALERT_REPEAT_MS = 6 * 3_600_000;
-const HELP = '`/upwork` status, pause, resume, settings, reload, strategies, digest, exclude <keyword>, reopen <job id>';
+const HELP = [
+  'Write to me in plain words, for example: "analyze <job link>", "how are my proposals doing?", "skip the Shopify job, too small", "boost the AWS one with 40".',
+  'Reply in a job\'s thread to ask about it or to change its draft.',
+  '`/upwork` status, analyze <job link>, proposals, issues, strategies, settings, reload, digest, exclude <keyword>, pause or resume [discovery, analysis, proposals]',
+].join('\n');
 
 export interface SlackConfig {
   botToken: string;
@@ -25,7 +36,10 @@ export interface SlackServices {
   policy: PolicyLibrary;
   settings: SettingsStore;
   claude: ClaudeGateway;
-  pipeline: Pipeline;
+  analysis: Analysis;
+  proposals: Proposals;
+  jobs: JobActions;
+  commands: Commands;
   submission: SubmissionService;
 }
 
@@ -79,10 +93,21 @@ export class SlackInterface implements Notifier {
     await this.send(text, undefined, job?.slack_ts ?? undefined);
   }
 
+  async say(text: string, thread?: string | null): Promise<void> {
+    await this.send(text.slice(0, 3900), undefined, thread ?? undefined);
+  }
+
+  async proposals(title: string, notices: ProposalNotice[]): Promise<void> {
+    // Slack allows 50 blocks in one message.
+    for (let i = 0; i < notices.length; i += 15) await this.send(title, proposalBlocks(title, notices.slice(i, i + 15)));
+  }
+
   private async cardData(job: JobRow): Promise<CardData> {
     const { store, policy, settings } = this.services;
-    const [assessment, draft, balance] = await Promise.all([store.assessment(job.id), store.draft(job.id), store.connectsBalance()]);
-    return { job, assessment, draft, balance, strategies: policy.strategies, settings: settings.current };
+    const [assessment, draft, balance, application] = await Promise.all([
+      store.assessment(job.id), store.draft(job.id), store.connectsBalance(), store.applicationForJob(job.id),
+    ]);
+    return { job, assessment, draft, balance, application, strategies: policy.strategies, settings: settings.current };
   }
 
   async card(jobId: string): Promise<void> {
@@ -119,22 +144,20 @@ export class SlackInterface implements Notifier {
     this.registerButtons();
     this.registerModals();
 
-    const { store } = this.services;
+    const { store, commands } = this.services;
     this.app.message(async ({ message }) => {
       const m = message as Record<string, any>;
-      if (m.subtype || !m.thread_ts || !m.text) return;
-      const job = await store.jobByThread(m.thread_ts);
-      if (!job) return;
-      await store.sql`insert into thread_message (job_id, author, text) values (${job.id}, 'chris', ${m.text})`;
-      await store.recordAction(this.userId, 'thread_reply', job.id);
-      await this.requeue(job.id, 'revise_queued', {}, null);
+      if (m.subtype || m.bot_id || !m.text) return;
+      const job = m.thread_ts ? await store.jobByThread(m.thread_ts) : undefined;
+      await commands.receive(m.text, m.thread_ts ?? m.ts, job?.id ?? null);
     });
 
     this.app.command('/upwork', async ({ ack, command, respond }) => {
       await ack();
       const [name = '', ...rest] = command.text.trim().split(/\s+/);
+      const argument = rest.join(' ');
       try {
-        await respond({ text: await this.command(name, rest.join(' '), command.trigger_id), response_type: 'ephemeral' });
+        await respond({ text: await this.command(name.toLowerCase(), argument, command.text, command.trigger_id), response_type: 'ephemeral' });
       } catch (error) {
         await respond({ text: `:warning: ${errorText(error)}`, response_type: 'ephemeral' });
       }
@@ -147,6 +170,7 @@ export class SlackInterface implements Notifier {
           type: 'home',
           blocks: [
             section(await this.status()),
+            section('*Settings*'),
             { type: 'actions', elements: [{ type: 'button', action_id: 'open_settings', text: { type: 'plain_text', text: 'Settings' }, value: 'settings' }] },
             section(HELP),
           ] as never,
@@ -156,7 +180,7 @@ export class SlackInterface implements Notifier {
   }
 
   private registerButtons(): void {
-    const { store, submission, settings, policy } = this.services;
+    const { store, submission, settings, policy, jobs } = this.services;
     /** `run` gets the button value, or "<job id>|<choice>" for a menu. */
     const on = (id: string, run: (value: string, triggerId: string) => Promise<unknown>) =>
       this.app.action(id, async ({ ack, body, action }) => {
@@ -178,10 +202,14 @@ export class SlackInterface implements Notifier {
     on('provide_fact', async (id, trigger) => open(trigger, factModal(id)));
     on('skip', async (id, trigger) => open(trigger, skipModal((await store.job(id))!)));
     on('open_settings', async (_, trigger) => open(trigger, settingsModal(settings.toYaml())));
-    on('reopen', (id) => this.reopen(id));
+    on('reopen', async (id) => this.note(id, await jobs.analyze(id)));
     on('prepare', async (id) => {
       await this.note(id, 'Preparing the official preview on Upwork…');
       await this.showPreview(id, await submission.prepare(this.userId, id));
+    });
+    on('prepare_boost', async (value) => {
+      const [proposalId, connects] = value.split('|');
+      await this.showBoost(proposalId, await submission.prepareBoost(this.userId, proposalId, connects ? Number(connects) : null));
     });
     on('confirm', async (value) => {
       const [previewId, hash] = value.split('|');
@@ -194,15 +222,15 @@ export class SlackInterface implements Notifier {
     });
     on('switch_strategy', async (value) => {
       const [id, strategyId] = value.split('|');
-      await store.recordAction(this.userId, 'switch_strategy', id, { strategy_id: strategyId });
-      await this.requeue(id, 'draft_queued', { fixed_strategy_id: strategyId }, 'Redrafting with that strategy…');
+      await this.note(id, await jobs.redraft(id, strategyId));
     });
     on('interest', async (value) => {
       const [id, level] = value.split('|');
-      await store.recordAction(this.userId, 'set_interest', id, { level });
-      await store.patch(id, { interest_level: Number(level) });
-      await submission.cancel(this.userId, id);
-      await this.card(id);
+      await jobs.setInterest(id, Number(level));
+    });
+    on('boost_timing', async (value) => {
+      const [id, timing] = value.split('|');
+      await jobs.setBoostTiming(id, BOOST_TIMINGS.find((t) => t === timing) ?? null);
     });
     const settle = (accepted: boolean) => async (id: string) => {
       policy.settle(id, accepted);
@@ -215,7 +243,7 @@ export class SlackInterface implements Notifier {
   }
 
   private registerModals(): void {
-    const { store, pipeline, settings, submission } = this.services;
+    const { store, analysis, settings, jobs } = this.services;
     type Values = Record<string, { value: { value?: string | null; selected_option?: { value: string } | null } }>;
     /** `run` returns field errors to show in the modal, or nothing when the change was saved. */
     const on = (id: string, run: (jobId: string, read: (block: string) => string) => Promise<Record<string, string> | void>) =>
@@ -237,9 +265,9 @@ export class SlackInterface implements Notifier {
       if (!job || !draft || !assessment || !EDITABLE.includes(job.stage)) throw new Error('This job is being worked on. Try again in a moment.');
       const { boost_connects, ...output } = change(draft.output);
       const strategy = draft.strategy_snapshot;
-      const problems = pipeline.problems(output, [strategy], assessment);
+      const problems = analysis.problems(output, [strategy], assessment);
       await store.recordAction(this.userId, type, jobId);
-      await pipeline.saveDraft(job, 'chris', strategy, draft.strategy_chosen_by, pipeline.strategiesFor(job, assessment), output, boost_connects, problems, null);
+      await analysis.saveDraft(job, 'chris', strategy, draft.strategy_chosen_by, analysis.strategiesFor(job, assessment), output, boost_connects, problems, null);
       await store.advance(jobId, EDITABLE, 'notify_queued');
     };
 
@@ -278,22 +306,15 @@ export class SlackInterface implements Notifier {
     });
 
     on('provide_fact', async (jobId, read) => {
-      const job = (await store.job(jobId))!;
-      await store.recordAction(this.userId, 'provide_fact', jobId, { fact: read('fact') });
-      await this.requeue(jobId, 'assess_queued', { facts: [...job.facts, read('fact')], priority: REQUESTED_PRIORITY }, 'Reassessing with that fact…');
+      const done = await jobs.addFact(jobId, read('fact'));
+      void this.note(jobId, done).catch((error) => log('note_failed', { error: errorText(error) }));
     });
 
     on('skip', async (jobId, read) => {
-      const job = (await store.job(jobId))!;
-      const reason = read('reason');
       if (read('exclude') === 'a_keyword' && !read('keyword')) return { keyword: 'Enter the keyword to exclude.' };
-      await submission.cancel(this.userId, jobId);
-      await store.recordAction(this.userId, 'skip', jobId, { reason });
-      await store.exclude('job', jobId, reason);
-      if (read('exclude') === 'this_client' && job.client_id) await store.exclude('client', job.client_id, reason);
-      if (read('exclude') === 'a_keyword') await store.exclude('keyword', read('keyword'), reason);
-      await store.advance(jobId, [...EDITABLE, 'draft_queued', 'assess_queued', 'revise_queued', 'notify_queued'], 'closed', {
-        closed_reason: `you skipped it${reason ? `: ${reason}` : ''}`,
+      await jobs.skip(jobId, read('reason'), {
+        client: read('exclude') === 'this_client',
+        ...(read('exclude') === 'a_keyword' ? { keyword: read('keyword') } : {}),
       });
       void this.card(jobId).catch((error) => log('card_failed', { error: errorText(error) }));
     });
@@ -301,40 +322,22 @@ export class SlackInterface implements Notifier {
     on('settings', async (_, read) => {
       await settings.save(SettingsStore.fromYaml(read('yaml')), 'chris', 'Edited in Slack');
       // Slack needs its answer within three seconds, so the re-evaluation reports afterwards.
-      void pipeline
+      void analysis
         .reevaluate()
         .then(({ opened, closed }) => this.send(`Settings saved (version ${settings.version}). ${opened} jobs opened and ${closed} closed by the change.`))
         .catch((error) => log('reevaluate_failed', { error: errorText(error) }));
     });
   }
 
-  /** Sends a job back to an earlier step, cancelling any open preview first (LOOP-010). */
-  private async requeue(jobId: string, to: 'draft_queued' | 'assess_queued' | 'revise_queued', patch: Partial<JobRow>, message: string | null): Promise<void> {
-    const { store } = this.services;
-    await store.cancelPreviews(jobId);
-    const moved = await store.advance(jobId, EDITABLE, to, patch);
-    if (!moved) await this.note(jobId, 'This job is not open for changes right now. If it is still being drafted, try again in a minute; if it is closed, reopen it first.');
-    else if (message) await this.note(jobId, message);
-  }
-
-  private async reopen(jobId: string): Promise<void> {
-    const { store } = this.services;
-    const job = await store.job(jobId);
-    if (!job) throw new Error('No job with that ID is stored.');
-    await store.recordAction(this.userId, 'reopen', jobId);
-    await this.sql`delete from exclusion where type = 'job' and value = ${jobId}`;
-    const moved = await store.advance(jobId, 'closed', 'detail_queued', { priority: REQUESTED_PRIORITY, closed_reason: null });
-    await this.note(jobId, moved ? 'Reopened. Checking the listing again…' : 'This job is already open.');
-  }
-
   private async showPreview(jobId: string, result: PrepareResult): Promise<void> {
-    const { store, settings } = this.services;
+    const { store, settings, jobs } = this.services;
     const job = (await store.job(jobId))!;
     if (result.type === 'ready') {
       await this.send('Upwork preview ready', previewBlocks(result, settings.current), job.slack_ts ?? undefined);
     } else if (result.type === 'questions') {
       const facts = [...job.facts, `The client's formal screening questions, which the draft must answer: ${JSON.stringify(result.questions)}`];
-      await this.requeue(jobId, 'draft_queued', { facts }, `Upwork asks ${result.questions.length} screening questions. Drafting the answers now; tap Prepare again when the new draft appears.`);
+      const done = `Upwork asks ${result.questions.length} screening questions. Drafting the answers now; tap Prepare again when the new draft appears.`;
+      await this.note(jobId, await jobs.requeue(jobId, 'draft_queued', { facts }, done));
     } else if (result.type === 'unavailable') {
       await store.advance(jobId, 'awaiting_user', 'closed', { closed_reason: result.reason });
       await this.note(jobId, result.reason);
@@ -342,6 +345,15 @@ export class SlackInterface implements Notifier {
     } else {
       await this.note(jobId, `:warning: ${escape(result.reason)}`);
     }
+  }
+
+  private async showBoost(proposalId: string, result: PrepareResult): Promise<void> {
+    const { store, settings } = this.services;
+    const application = await store.application(proposalId);
+    const job = application && (await store.job(application.job_id));
+    const thread = job?.slack_ts ?? undefined;
+    if (result.type === 'ready') await this.send('Boost preview ready', boostPreviewBlocks(result, application?.job_title ?? '', settings.current), thread);
+    else if (result.type !== 'questions') await this.say(`:warning: ${escape(result.reason)}`, thread);
   }
 
   private async showConfirmation(jobId: string, result: ConfirmResult): Promise<void> {
@@ -352,23 +364,36 @@ export class SlackInterface implements Notifier {
     const bid = result.proposal?.terms?.connectsBid;
     await this.note(
       jobId,
-      result.proposal
+      result.preview.type === 'boost'
+        ? result.proposal
+          ? `:white_check_mark: Boosted. Upwork lists a bid of ${JSON.stringify(bid?.rawValue ?? bid ?? 'unknown')} Connects.`
+          : ':white_check_mark: Upwork accepted the boost, but does not list it yet. The next look at the proposal will confirm it.'
+        : result.proposal
         ? `:white_check_mark: Submitted, and Upwork lists the proposal.${bid ? ` Connects bid stored by Upwork: ${JSON.stringify(bid.rawValue ?? bid)}.` : ''}`
         : ':white_check_mark: Upwork accepted the submission, but the proposal is not listed yet. The hourly sync will confirm it.',
     );
     await this.card(jobId);
   }
 
-  private async command(name: string, argument: string, triggerId: string): Promise<string> {
-    const { store, policy, settings } = this.services;
+  private async command(name: string, argument: string, text: string, triggerId: string): Promise<string> {
+    const { store, policy, settings, jobs, proposals, claude, commands } = this.services;
     switch (name) {
       case '':
       case 'status':
         return this.status();
       case 'pause':
       case 'resume':
-        await setValue(this.sql, 'paused', name === 'pause');
+        if (argument && !WORKFLOWS.includes(argument as Workflow)) return `Name one of: ${WORKFLOWS.join(', ')}, or nothing for all.`;
+        await setPaused(this.sql, (argument as Workflow) || 'all', name === 'pause');
         return name === 'pause' ? 'Paused. Your own actions still work.' : 'Resumed.';
+      case 'analyze':
+        return jobs.analyze(argument);
+      case 'proposals':
+        return `${await proposals.requestReview()} proposals are being reviewed.`;
+      case 'issues': {
+        const open = await claude.issues.open(15);
+        return open.map((i) => `*${i.id}* ${i.type.replaceAll('_', ' ')} on ${i.step}${i.occurrences > 1 ? ` (${i.occurrences} times)` : ''}: ${escape(i.message.slice(0, 200))}`).join('\n') || 'No open AI issues.';
+      }
       case 'settings':
         await this.app.client.views.open({ trigger_id: triggerId, view: settingsModal(settings.toYaml()) as never });
         return 'Opening settings.';
@@ -381,15 +406,16 @@ export class SlackInterface implements Notifier {
       }
       case 'digest':
         return this.digest();
+      case 'help':
+        return HELP;
       case 'exclude':
         if (!argument) return 'Add the keyword to exclude.';
         await store.exclude('keyword', argument, 'from /upwork exclude');
         return `New jobs containing "${argument}" will be skipped.`;
-      case 'reopen':
-        await this.reopen(argument);
-        return 'Done.';
       default:
-        return HELP;
+        // Anything else is a message in plain words.
+        await commands.receive(text, null, null);
+        return 'On it.';
     }
   }
 
@@ -400,41 +426,13 @@ export class SlackInterface implements Notifier {
     return proposed.length;
   }
 
-  async status(): Promise<string> {
+  status(): Promise<string> {
     const { store, claude, settings } = this.services;
-    const stages = await this.sql`select stage, count(*)::int as n from job where stage <> 'closed' group by stage order by stage`;
-    const sources = await this.sql`select source, last_success_at, last_error from source_state order by source`;
-    const paused = await getValue<boolean>(this.sql, 'paused');
-    const when = (at: Date | null) => (at ? `<!date^${Math.floor(at.getTime() / 1000)}^{time}|ok>` : 'never');
-    return [
-      paused ? ':double_vertical_bar: *Paused*' : ':satellite_antenna: *Running*',
-      `*Jobs:* ${stages.map((s) => `${s.stage.replaceAll('_', ' ')} ${s.n}`).join(', ') || 'none open'}`,
-      `*Connects:* ${(await store.connectsBalance()) ?? 'unknown'}   *Claude today:* $${(await claude.spentToday()).toFixed(2)} of $${settings.current.claude.daily_cap_usd}`,
-      `*Sources:* ${sources.map((s) => `${s.source} ${when(s.last_success_at)}${s.last_error ? ' :warning:' : ''}`).join(', ') || 'not started'}`,
-    ].join('\n');
+    return statusText(store, claude, settings);
   }
 
-  async digest(): Promise<string> {
-    const [funnel] = await this.sql`
-      select count(*)::int as found,
-        count(*) filter (where exists (select 1 from assessment a where a.job_id = job.id))::int as assessed,
-        count(*) filter (where notified_at is not null)::int as notified,
-        (percentile_cont(0.5) within group (order by extract(epoch from notified_at - first_seen_at) / 60) filter (where notified_at is not null))::float8 as minutes
-      from job where first_seen_at > now() - interval '24 hours'`;
-    const skips = await this.sql`
-      select closed_reason, count(*)::int as n from job where stage = 'closed' and updated_at > now() - interval '24 hours'
-      group by closed_reason order by n desc limit 6`;
-    const changes = await this.sql`
-      select job_title, status, client_viewed from application where updated_at > now() - interval '24 hours' order by updated_at desc limit 10`;
-    const [calls] = await this.sql`
-      select count(*)::int as total, count(*) filter (where status = 'throttled')::int as throttled from upwork_call where started_at > now() - interval '24 hours'`;
-    return [
-      '*Last 24 hours*',
-      `Found ${funnel.found}, assessed ${funnel.assessed}, sent to you ${funnel.notified}${funnel.minutes === null ? '' : `, typically ${Math.round(funnel.minutes)} min after discovery`}`,
-      `Closed: ${skips.map((s) => `${escape(s.closed_reason ?? 'other')} (${s.n})`).join(', ') || 'none'}`,
-      `Proposals changed: ${changes.map((c) => `${escape(c.job_title)} (${c.status}${c.client_viewed ? ', viewed' : ''})`).join('; ') || 'none'}`,
-      `Upwork calls: ${calls.total}, throttled ${calls.throttled}`,
-      await this.status(),
-    ].join('\n');
+  digest(): Promise<string> {
+    const { store, claude, settings } = this.services;
+    return digestText(store, claude, settings, escape);
   }
 }
