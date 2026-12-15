@@ -178,7 +178,7 @@ export class Proposals {
       if (!(error instanceof LoggedError)) {
         await this.claude.issues.record('step_failed', errorText(error), { step: 'advise', job_id: null }, { proposal_ids: ids, stack: error instanceof Error ? error.stack : null });
       }
-      if (requested) await this.notifier.say('The review of your proposals failed. The details are in the issue log (`/upwork issues`).');
+      if (requested) await this.notifier.say('The review of your proposals failed. The details are in the issue log.');
     }
     await this.sql`update proposal_event set handled_at = now() where id in ${this.sql(batch.map((e) => e.id))}`;
     return true;

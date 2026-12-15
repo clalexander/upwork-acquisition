@@ -3,16 +3,15 @@ import type { ClaudeGateway } from '../claude/gateway.ts';
 import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { digestText, statusText } from '../report.ts';
-import { SettingsStore } from '../settings.ts';
+import type { Settings, SettingsStore } from '../settings.ts';
 import type { JobRow, Store } from '../store.ts';
 import type { ConfirmResult, PrepareResult, SubmissionService } from '../submission.ts';
-import type { Analysis } from '../workflows/analysis.ts';
 import type { Commands } from '../workflows/commands.ts';
 import type { JobActions } from '../workflows/job-actions.ts';
 import type { Notifier, ProposalNotice } from '../workflows/notifier.ts';
 import type { Proposals } from '../workflows/proposals.ts';
 import { setPaused, WORKFLOWS, type Workflow } from '../workflows/runner.ts';
-import { bidsLine, boostPreviewBlocks, draftModal, previewBlocks, proposalBlocks, settingsModal, skipModal, strategyBlocks } from './blocks.ts';
+import { bidsLine, boostPreviewBlocks, draftModal, previewBlocks, proposalBlocks, skipModal } from './blocks.ts';
 import { readForm } from './card-form.ts';
 import { cardTitle, draftText, jobCard, type CardData } from './job-card.ts';
 import { escape, readOne, section, type Block, type FormState } from './kit.ts';
@@ -22,7 +21,8 @@ const ALERT_REPEAT_MS = 6 * 3_600_000;
 const HELP = [
   'Write to me in plain words, for example: "analyze <job link>", "how are my proposals doing?", "skip the Shopify job, too small", "boost the AWS one with 40".',
   'Reply in a job\'s thread to ask about it or to change its draft.',
-  '`/upwork` status, analyze <job link>, proposals, issues, strategies, settings, reload, digest, sample, exclude <keyword>, pause or resume [discovery, analysis, proposals]',
+  'Tell me when a result is wrong, and I keep it with everything needed to fix it.',
+  '`/upwork` status, digest, analyze <job link>, proposals, exclude <keyword>, pause or resume [discovery, analysis, proposals]',
 ].join('\n');
 
 export interface SlackConfig {
@@ -36,7 +36,6 @@ export interface SlackServices {
   policy: PolicyLibrary;
   settings: SettingsStore;
   claude: ClaudeGateway;
-  analysis: Analysis;
   proposals: Proposals;
   jobs: JobActions;
   commands: Commands;
@@ -61,8 +60,24 @@ export class SlackInterface implements Notifier {
     this.services = services;
     this.register();
     await this.app.start();
+    await this.open();
+    await this.leaveOldChannel();
+  }
+
+  /** Finds the conversation with Chris, which is all that sending needs. */
+  async open(): Promise<void> {
     const { channel } = await this.app.client.conversations.open({ users: this.userId });
     this.channel = channel!.id!;
+  }
+
+  /** After a move to another workspace the old messages are out of reach, so undecided jobs get a new card in this one. */
+  private async leaveOldChannel(): Promise<void> {
+    const moved = await this.sql<{ id: string }[]>`
+      update job set slack_channel = null, slack_ts = null,
+        stage = case when stage in ('awaiting_user', 'preview_ready') then 'notify_queued' else stage end
+      where slack_channel <> ${this.channel} returning id`;
+    for (const { id } of moved) await this.services.store.cancelPreviews(id);
+    if (moved.length > 0) log('slack_channel_changed', { jobs: moved.length });
   }
 
   async stop(): Promise<void> {
@@ -132,10 +147,10 @@ export class SlackInterface implements Notifier {
       await store.patch(jobId, { slack_channel: sent.channel, slack_ts: sent.ts });
     }
     await this.threadPages(jobId, thread, more);
-    const posted = await getValue<number>(this.sql, `draft_posted:${jobId}`);
-    if (data.draft && job.stage !== 'closed' && posted !== data.draft.version) {
+    const posted = await getValue<{ thread: string; version: number }>(this.sql, `draft_posted:${jobId}`);
+    if (data.draft && job.stage !== 'closed' && !(posted?.thread === thread && posted.version === data.draft.version)) {
       await this.app.client.chat.postMessage({ channel: this.channel, thread_ts: thread, text: draftText(data.draft), mrkdwn: false, unfurl_links: false });
-      await setValue(this.sql, `draft_posted:${jobId}`, data.draft.version);
+      await setValue(this.sql, `draft_posted:${jobId}`, { thread, version: data.draft.version });
     }
   }
 
@@ -180,7 +195,7 @@ export class SlackInterface implements Notifier {
       const [name = '', ...rest] = command.text.trim().split(/\s+/);
       const argument = rest.join(' ');
       try {
-        await respond({ text: await this.command(name.toLowerCase(), argument, command.text, command.trigger_id), response_type: 'ephemeral' });
+        await respond({ text: await this.command(name.toLowerCase(), argument, command.text), response_type: 'ephemeral' });
       } catch (error) {
         await respond({ text: `:warning: ${errorText(error)}`, response_type: 'ephemeral' });
       }
@@ -193,8 +208,6 @@ export class SlackInterface implements Notifier {
           type: 'home',
           blocks: [
             section(await this.status()),
-            section('*Settings*'),
-            { type: 'actions', elements: [{ type: 'button', action_id: 'open_settings', text: { type: 'plain_text', text: 'Settings' }, value: 'settings' }] },
             section(HELP),
           ] as never,
         },
@@ -203,7 +216,7 @@ export class SlackInterface implements Notifier {
   }
 
   private registerButtons(): void {
-    const { store, submission, settings, policy, jobs } = this.services;
+    const { store, submission, jobs } = this.services;
     /** `run` gets the button's value and everything filled in on the message. Errors go to the message's thread. */
     const on = (id: string, run: (value: string, triggerId: string, state: FormState) => Promise<unknown>) =>
       this.app.action(id, async ({ ack, body, action }) => {
@@ -232,7 +245,6 @@ export class SlackInterface implements Notifier {
     });
     on('edit_draft', async (id, trigger) => open(trigger, draftModal((await store.draft(id))!)));
     on('skip', async (id, trigger) => open(trigger, skipModal((await store.job(id))!)));
-    on('open_settings', async (_, trigger) => open(trigger, settingsModal(settings.toYaml())));
     on('reopen', async (id) => this.note(id, await jobs.analyze(id)));
     on('prepare', async (id) => {
       await this.note(id, 'Preparing the official preview on Upwork…');
@@ -251,18 +263,10 @@ export class SlackInterface implements Notifier {
       await submission.cancel(this.userId, id);
       await this.note(id, 'Preview cancelled. Nothing was sent.');
     });
-    const settle = (accepted: boolean) => async (id: string) => {
-      policy.settle(id, accepted);
-      await store.recordAction(this.userId, accepted ? 'accept_strategy_draft' : 'reject_strategy_draft', null, { strategy_id: id });
-      const state = policy.strategyProblem ? `The active set is not complete yet: ${policy.strategyProblem}` : `${policy.strategies.length} strategies are active.`;
-      await this.send(`${accepted ? ':white_check_mark: Accepted' : ':x: Rejected'}: ${id}. ${state}`);
-    };
-    on('accept_strategy', settle(true));
-    on('reject_strategy', settle(false));
   }
 
   private registerModals(): void {
-    const { store, analysis, settings, jobs } = this.services;
+    const { store, jobs } = this.services;
     /** `run` returns field errors to show in the modal, or nothing when the change was saved. */
     const on = (id: string, run: (jobId: string, read: (block: string) => string) => Promise<Record<string, string> | void>) =>
       this.app.view(id, async ({ ack, view }) => {
@@ -294,19 +298,11 @@ export class SlackInterface implements Notifier {
       void this.card(jobId).catch((error) => log('card_failed', { error: errorText(error) }));
     });
 
-    on('settings', async (_, read) => {
-      await settings.save(SettingsStore.fromYaml(read('yaml')), 'chris', 'Edited in Slack');
-      // Slack needs its answer within three seconds, so the re-evaluation reports afterwards.
-      void analysis
-        .reevaluate()
-        .then(({ opened, closed }) => this.send(`Settings saved (version ${settings.version}). ${opened} jobs opened and ${closed} closed by the change.`))
-        .catch((error) => log('reevaluate_failed', { error: errorText(error) }));
-    });
   }
 
   /** A made-up job with every part of the card, to look at and to try the inputs on. */
-  async postSample(): Promise<void> {
-    const data = sampleCard(this.services.settings.current);
+  async postSample(settings: Settings): Promise<void> {
+    const data = sampleCard(settings);
     const { main, more } = jobCard(data);
     const { ts } = await this.send(cardTitle(data), main);
     for (const page of more) await this.send('More about this job', page, ts);
@@ -363,8 +359,8 @@ export class SlackInterface implements Notifier {
     await this.card(jobId);
   }
 
-  private async command(name: string, argument: string, text: string, triggerId: string): Promise<string> {
-    const { store, policy, settings, jobs, proposals, claude, commands } = this.services;
+  private async command(name: string, argument: string, text: string): Promise<string> {
+    const { store, jobs, proposals, commands } = this.services;
     switch (name) {
       case '':
       case 'status':
@@ -378,23 +374,6 @@ export class SlackInterface implements Notifier {
         return jobs.analyze(argument);
       case 'proposals':
         return `${await proposals.requestReview()} proposals are being reviewed.`;
-      case 'issues': {
-        const open = await claude.issues.open(15);
-        return open.map((i) => `*${i.id}* ${i.type.replaceAll('_', ' ')} on ${i.step}${i.occurrences > 1 ? ` (${i.occurrences} times)` : ''}: ${escape(i.message.slice(0, 200))}`).join('\n') || 'No open AI issues.';
-      }
-      case 'settings':
-        await this.app.client.views.open({ trigger_id: triggerId, view: settingsModal(settings.toYaml()) as never });
-        return 'Opening settings.';
-      case 'reload':
-        policy.reload();
-        return policy.strategyProblem ?? `Policy reloaded. Active strategies: ${policy.strategies.map((s) => s.name).join(', ')}`;
-      case 'strategies': {
-        const proposed = await this.raiseStrategies();
-        return `Active: ${policy.strategies.map((s) => `${s.name}${s.default ? ' (default)' : ''}`).join(', ') || 'none'}. Proposed: ${proposed}.`;
-      }
-      case 'sample':
-        await this.postSample();
-        return 'Posted.';
       case 'digest':
         return this.digest();
       case 'help':
@@ -408,13 +387,6 @@ export class SlackInterface implements Notifier {
         await commands.receive(text, null, null);
         return 'On it.';
     }
-  }
-
-  /** Sends each proposed strategy as its own message for Chris to accept or reject. */
-  async raiseStrategies(): Promise<number> {
-    const proposed = this.services.policy.proposed();
-    for (const strategy of proposed) await this.send(`Proposed strategy: ${strategy.name}`, strategyBlocks(strategy));
-    return proposed.length;
   }
 
   status(): Promise<string> {

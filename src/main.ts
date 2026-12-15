@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { ClaudeGateway } from './claude/gateway.ts';
 import { IssueLog } from './claude/issues.ts';
 import { connect, errorText, getValue, log, migrate, setValue } from './db.ts';
-import { PolicyLibrary } from './policy/library.ts';
+import { fingerprint, PolicyLibrary } from './policy/library.ts';
 import { isDay, localTime, SettingsStore } from './settings.ts';
 import { SlackInterface } from './slack/app.ts';
 import { Store } from './store.ts';
@@ -64,10 +64,7 @@ await sql`
     or (stage = 'preview_ready' and not exists (select 1 from preview p where p.job_id = job.id and p.status = 'ready'))`;
 await sql`update command set status = 'failed', reply = 'interrupted by a restart', finished_at = now() where status = 'running'`;
 
-await slack.start({ store, policy, settings, claude, analysis, proposals, jobs, commands, submission });
-if (policy.strategies.length === 0 && !(await getValue<boolean>(sql, 'strategies_raised')) && (await slack.raiseStrategies()) > 0) {
-  await setValue(sql, 'strategies_raised', true);
-}
+await slack.start({ store, policy, settings, claude, proposals, jobs, commands, submission });
 if (!claude.configured) {
   await slack.alert('claude:not_configured', 'Started without an Anthropic API key. Jobs and proposals are collected, but nothing is judged or drafted until `ANTHROPIC_API_KEY` is set in `.env`.');
 }
@@ -101,6 +98,32 @@ async function housekeeping(): Promise<boolean> {
   return false;
 }
 
+let appliedFiles = fingerprint(config.privateDir);
+let filesCheckedAt = Date.now();
+
+/** Applies changed files of the private repository within half a minute, without a restart. */
+async function privateFiles(): Promise<boolean> {
+  if (Date.now() - filesCheckedAt < 30_000) return false;
+  filesCheckedAt = Date.now();
+  const files = fingerprint(config.privateDir);
+  if (files === appliedFiles) return false;
+  appliedFiles = files;
+  try {
+    policy.reload();
+    const changed = await settings.load(config.privateDir);
+    log('private_files_applied', { settings_version: settings.version, strategies: policy.strategies.length, strategy_problem: policy.strategyProblem });
+    if (policy.strategyProblem) await slack.alert(`strategies:${files}`, `The strategy files have a problem, so the last good ones stay in use: ${policy.strategyProblem}`);
+    if (changed) {
+      const { opened, closed } = await analysis.reevaluate();
+      if (opened + closed > 0) await slack.say(`New settings: ${opened} jobs opened and ${closed} closed by the change.`);
+    }
+  } catch (error) {
+    log('private_files_failed', { error: errorText(error) });
+    await slack.alert(`private_files:${files}`, `A policy or settings file has a problem, so the last good version stays in use: ${errorText(error).slice(0, 500)}`);
+  }
+  return false;
+}
+
 const server = createServer(async (_, res) => {
   try {
     const sources = await sql`select source, last_success_at, last_error from source_state`;
@@ -128,6 +151,7 @@ const running = Promise.all([
   // Chris's messages, which no pause stops.
   runner.work(null, 'command', commands.step),
   runner.work(null, 'housekeeping', housekeeping),
+  runner.work(null, 'private_files', privateFiles),
 ]);
 
 async function shutdown(): Promise<void> {

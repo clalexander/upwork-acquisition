@@ -372,7 +372,7 @@ export class Analysis implements DraftEditor {
         await this.notifier.alert(`claude:${error.type}`, error.message);
         for (const job of jobs) await this.store.defer(job.id, error.retryMinutes);
       } else if (error instanceof WaitError) {
-        await this.notifier.alert('no_strategies', 'Qualified jobs are waiting because no strategy is active. Use `/upwork strategies` to review the proposed ones.');
+        await this.notifier.alert('no_strategies', 'Qualified jobs are waiting because no strategy is active. Check the files in `private/strategies`.');
         for (const job of jobs) await this.store.defer(job.id, 2);
       } else if (error instanceof UpworkError && error.type !== 'rejected') {
         if (error.type === 'auth') await this.notifier.alert('upwork_auth', error.message);

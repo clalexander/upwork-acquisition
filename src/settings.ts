@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse, stringify } from 'yaml';
+import { isDeepStrictEqual } from 'node:util';
+import { parse } from 'yaml';
 import { z } from 'zod';
 import type { Sql } from './db.ts';
 
@@ -71,7 +72,7 @@ export const SettingsSchema = z.object({
 
 export type Settings = z.infer<typeof SettingsSchema>;
 
-/** Versioned settings: seeded from a file, then changed only through Slack. */
+/** Settings from the private repository. Each change becomes a version, so a result can be traced to the numbers behind it. */
 export class SettingsStore {
   current!: Settings;
   version = 0;
@@ -81,31 +82,19 @@ export class SettingsStore {
     this.sql = sql;
   }
 
-  async load(privateDir: string): Promise<void> {
-    const [row] = await this.sql`select id, values from settings_version order by id desc limit 1`;
-    if (row) {
-      this.current = SettingsSchema.parse(row.values);
+  /** Reads the file and returns whether it changed. A file with a mistake throws and leaves the current settings in use. */
+  async load(privateDir: string): Promise<boolean> {
+    const values = SettingsSchema.parse(parse(readFileSync(join(privateDir, 'config/settings.yaml'), 'utf8')));
+    const [last] = await this.sql`select id, values from settings_version order by id desc limit 1`;
+    const changed = !last || !isDeepStrictEqual(last.values, values);
+    if (changed) {
+      const [row] = await this.sql`
+        insert into settings_version (values, changed_by, note)
+        values (${this.sql.json(values as never)}, 'file', 'Read from config/settings.yaml') returning id`;
       this.version = row.id;
-      return;
-    }
-    const seed = SettingsSchema.parse(parse(readFileSync(join(privateDir, 'config/settings.yaml'), 'utf8')));
-    await this.save(seed, 'seed', 'Seeded from config/settings.yaml');
-  }
-
-  async save(values: Settings, changedBy: string, note: string): Promise<void> {
-    const [row] = await this.sql`
-      insert into settings_version (values, changed_by, note)
-      values (${this.sql.json(values as never)}, ${changedBy}, ${note}) returning id`;
+    } else this.version = last.id;
     this.current = values;
-    this.version = row.id;
-  }
-
-  toYaml(): string {
-    return stringify(this.current);
-  }
-
-  static fromYaml(text: string): Settings {
-    return SettingsSchema.parse(parse(text));
+    return changed;
   }
 }
 

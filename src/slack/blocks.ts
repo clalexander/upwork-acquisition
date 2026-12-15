@@ -1,10 +1,8 @@
 import type { LiveBoost } from '../policy/money.ts';
-import type { Strategy } from '../policy/strategy.ts';
 import type { Settings } from '../settings.ts';
 import type { DraftRow, JobRow, PreviewRow } from '../store.ts';
 import type { PrepareResult } from '../submission.ts';
 import type { ProposalNotice } from '../workflows/notifier.ts';
-import { TIMING_LABELS } from './card-form.ts';
 import { proposalTags, proposalUrl } from './job-card.ts';
 import { actions, button, escape, escapeText, fields, link, modal, section, select, slackTime, tags, textInput, usd, words, type Block } from './kit.ts';
 
@@ -84,16 +82,3 @@ export const skipModal = (job: JobRow): Block =>
     select('exclude', 'Also never show again', EXCLUDE.filter((x) => x !== 'this_client' || job.client_id).map((value) => ({ value, text: words(value) })), 'nothing_else'),
     textInput('keyword', 'Keyword'),
   ], 'Skip');
-
-export const settingsModal = (yaml: string): Block =>
-  modal('settings', 'Settings', '', [textInput('yaml', 'Settings (YAML)', yaml, { multiline: true, optional: false })]);
-
-export function strategyBlocks(strategy: Strategy): Block[] {
-  const w = strategy.applies_when;
-  const list = (v: 'any' | readonly string[]) => (v === 'any' ? 'any' : v.join(', ').replaceAll('_', ' '));
-  return [
-    section(`*Proposed strategy: ${escape(strategy.name)}*${strategy.default ? ' (default)' : ''}\nApplies to: ${list(w.contract_types)} jobs; categories: ${list(w.categories)}; proposals: ${list(w.proposals_tiers)}\nPricing: ${strategy.pricing.model.replaceAll('_', ' ')}, ${usd(strategy.pricing.min_rate)} to ${usd(strategy.pricing.max_rate)}/h. ${TIMING_LABELS[strategy.bidding.boost]}${strategy.bidding.boost === 'never' ? '' : `, at most ${strategy.bidding.share_of_ceiling * 100}% of the limit`}`),
-    section(escape(strategy.body).replace(/^#+ (.*)$/gm, '*$1*')),
-    actions(`strategy:${strategy.id}`, [button('accept_strategy', 'Accept', strategy.id, 'primary'), button('reject_strategy', 'Reject', strategy.id, 'danger')]),
-  ];
-}
