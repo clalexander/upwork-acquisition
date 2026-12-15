@@ -1,0 +1,268 @@
+import { createHash } from 'node:crypto';
+import type { Assessment, Draft, Review } from './claude/schemas.ts';
+import type { Sql } from './db.ts';
+import type { Strategy } from './policy/strategy.ts';
+import type { Disposition, ScoredVerdict } from './policy/score.ts';
+import type { JobDetail, JobSummary } from './upwork/parse.ts';
+
+export type Stage =
+  | 'new' | 'triage_queued' | 'detail_queued' | 'assess_queued' | 'draft_queued' | 'notify_queued' | 'awaiting_user'
+  | 'revise_queued' | 'preview_pending' | 'preview_ready' | 'submitted' | 'monitoring' | 'closed';
+
+/** Jobs Chris asked for, or was invited to, skip the age limit and go first. */
+export const REQUESTED_PRIORITY = 100;
+
+export interface JobRow {
+  id: string;
+  url: string;
+  title: string;
+  published_at: Date | null;
+  first_seen_at: Date;
+  contract_type: 'hourly' | 'fixed' | null;
+  client_id: string | null;
+  applied: boolean | null;
+  summary: JobSummary;
+  detail: JobDetail | null;
+  detail_at: Date | null;
+  stage: Stage;
+  disposition: Disposition | null;
+  score: number | null;
+  closed_reason: string | null;
+  priority: number;
+  interest_level: number;
+  invitation_uid: string | null;
+  facts: string[];
+  fixed_strategy_id: string | null;
+  attempts: number;
+  slack_channel: string | null;
+  slack_ts: string | null;
+  notified_at: Date | null;
+}
+
+export interface AssessmentRow {
+  version: number;
+  output: Assessment;
+  score: number;
+  disposition: Disposition;
+  reason: string | null;
+}
+
+/** A draft as stored; `boost_connects` is null until Chris fixes an amount, so live bids decide it. */
+export type StoredDraft = Draft & { boost_connects: number | null };
+export type StrategySnapshot = Omit<Strategy, 'body'>;
+
+export interface DraftRow {
+  job_id: string;
+  version: number;
+  author: 'claude' | 'chris';
+  strategy_id: string;
+  strategy_snapshot: StrategySnapshot;
+  strategy_chosen_by: 'claude' | 'chris';
+  applicable_strategy_ids: string[];
+  output: StoredDraft;
+  problems: string[];
+  review: Review | null;
+}
+
+export type PreviewStatus = 'ready' | 'confirming' | 'confirmed' | 'cancelled' | 'expired' | 'failed';
+
+export interface PreviewRow {
+  preview_id: string;
+  job_id: string;
+  draft_version: number;
+  terms_hash: string;
+  connects_base: number | null;
+  connects_boost: number;
+  status: PreviewStatus;
+  expires_at: Date;
+  response: Record<string, unknown>;
+}
+
+const json = (sql: Sql, value: unknown) => sql.json(value as never);
+
+export class Store {
+  readonly sql: Sql;
+
+  constructor(sql: Sql) {
+    this.sql = sql;
+  }
+
+  /** Saves one discovered job; returns true when it had not been seen before. */
+  async upsertJob(row: JobSummary, source: string, raw: unknown): Promise<boolean> {
+    const known = await this.job(row.id);
+    const summary = known ? mergeSummary(known.summary, row) : row;
+    const [saved] = await this.sql`
+      insert into job (id, url, title, published_at, contract_type, applied, summary, sources)
+      values (${row.id}, ${row.url}, ${row.title}, ${row.published_at}, ${row.contract_type}, ${row.applied}, ${json(this.sql, summary)}, ${[source]})
+      on conflict (id) do update set
+        last_seen_at = now(),
+        summary = excluded.summary,
+        applied = coalesce(excluded.applied, job.applied),
+        contract_type = coalesce(job.contract_type, excluded.contract_type),
+        sources = (select array_agg(distinct s) from unnest(job.sources || excluded.sources) s)
+      returning (xmax = 0) as inserted`;
+    await this.observe(row.id, source.startsWith('search') ? 'search_row' : 'feed_row', source, raw);
+    return saved.inserted;
+  }
+
+  async observe(jobId: string, type: string, source: string, payload: unknown): Promise<void> {
+    const hash = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+    await this.sql`
+      insert into observation (job_id, type, source, payload, payload_hash)
+      values (${jobId}, ${type}, ${source}, ${json(this.sql, payload)}, ${hash}) on conflict do nothing`;
+  }
+
+  async job(id: string): Promise<JobRow | undefined> {
+    const [row] = await this.sql<JobRow[]>`select * from job where id = ${id}`;
+    return row;
+  }
+
+  async jobByThread(ts: string): Promise<JobRow | undefined> {
+    const [row] = await this.sql<JobRow[]>`select * from job where slack_ts = ${ts}`;
+    return row;
+  }
+
+  /** The next jobs waiting in a stage, most important and newest first. */
+  async waiting(stage: Stage, limit = 1): Promise<JobRow[]> {
+    return this.sql<JobRow[]>`
+      select * from job where stage = ${stage} and (retry_at is null or retry_at <= now())
+      order by priority desc, published_at desc nulls last limit ${limit}`;
+  }
+
+  /** Moves a job only if it is still in the expected stage, so no step runs twice. */
+  async advance(id: string, from: Stage | Stage[], to: Stage, patch: Partial<JobRow> = {}): Promise<boolean> {
+    const values: Record<string, unknown> = { ...patch, stage: to, attempts: 0, retry_at: null, last_error: null, updated_at: new Date() };
+    for (const key of ['summary', 'detail', 'facts']) if (key in values) values[key] = json(this.sql, values[key]);
+    const rows = await this.sql`update job set ${this.sql(values)} where id = ${id} and stage in ${this.sql([from].flat())} returning id`;
+    return rows.length > 0;
+  }
+
+  async close(job: Pick<JobRow, 'id' | 'stage'>, disposition: Disposition, reason: string | null, score: number | null = null): Promise<boolean> {
+    return this.advance(job.id, job.stage, 'closed', { disposition, closed_reason: reason, ...(score === null ? {} : { score }) });
+  }
+
+  async patch(id: string, patch: Partial<JobRow>): Promise<void> {
+    const values: Record<string, unknown> = { ...patch, updated_at: new Date() };
+    for (const key of ['summary', 'detail', 'facts']) if (key in values) values[key] = json(this.sql, values[key]);
+    await this.sql`update job set ${this.sql(values)} where id = ${id}`;
+  }
+
+  /** Records a failed step; returns true when the job has run out of attempts and was closed. */
+  async failed(job: JobRow, error: string, maxAttempts = 3): Promise<boolean> {
+    const attempts = job.attempts + 1;
+    if (attempts >= maxAttempts) {
+      await this.sql`
+        update job set stage = 'closed', closed_reason = 'needs_manual_review', attempts = ${attempts}, last_error = ${error}, updated_at = now()
+        where id = ${job.id} and stage = ${job.stage}`;
+      return true;
+    }
+    await this.sql`
+      update job set attempts = ${attempts}, last_error = ${error}, retry_at = now() + ${`${2 ** attempts} minutes`}::interval
+      where id = ${job.id} and stage = ${job.stage}`;
+    return false;
+  }
+
+  async defer(id: string, minutes: number): Promise<void> {
+    await this.sql`update job set retry_at = now() + ${`${minutes} minutes`}::interval where id = ${id}`;
+  }
+
+  async exclusionFor(summary: JobSummary, clientId: string | null): Promise<string | null> {
+    const rows = await this.sql`select type, value from exclusion`;
+    const text = `${summary.title}\n${summary.description}`.toLowerCase();
+    const hit = rows.find(
+      (r) =>
+        (r.type === 'job' && r.value === summary.id) ||
+        (r.type === 'client' && r.value === clientId) ||
+        (r.type === 'keyword' && text.includes(r.value.toLowerCase())),
+    );
+    return hit ? `${hit.type} ${hit.type === 'keyword' ? `"${hit.value}"` : ''}`.trim() : null;
+  }
+
+  async exclude(type: 'job' | 'client' | 'keyword', value: string, reason: string): Promise<void> {
+    await this.sql`insert into exclusion (type, value, reason) values (${type}, ${value}, ${reason}) on conflict (type, value) do nothing`;
+  }
+
+  async hasApplication(jobId: string): Promise<boolean> {
+    return (await this.sql`select 1 from application where job_id = ${jobId}`).length > 0;
+  }
+
+  async saveAssessment(jobId: string, output: Assessment, verdict: ScoredVerdict, settingsVersion: number): Promise<void> {
+    await this.sql`
+      insert into assessment (job_id, version, output, score, disposition, reason, settings_version)
+      values (${jobId}, (select coalesce(max(version), 0) + 1 from assessment where job_id = ${jobId}),
+        ${json(this.sql, output)}, ${verdict.score}, ${verdict.disposition}, ${verdict.reason}, ${settingsVersion})`;
+  }
+
+  async assessment(jobId: string): Promise<AssessmentRow | undefined> {
+    const [row] = await this.sql<AssessmentRow[]>`select * from assessment where job_id = ${jobId} order by version desc limit 1`;
+    return row;
+  }
+
+  /** Saves a new current draft and cancels any preview made from an older one (SUB-007). */
+  async saveDraft(d: Omit<DraftRow, 'version'>, settingsVersion: number): Promise<void> {
+    await this.sql.begin(async (tx) => {
+      await tx`
+        insert into draft (job_id, version, author, assessment_version, settings_version, strategy_id, strategy_revision, strategy_hash,
+          strategy_snapshot, strategy_chosen_by, applicable_strategy_ids, output, problems, review)
+        values (${d.job_id}, (select coalesce(max(version), 0) + 1 from draft where job_id = ${d.job_id}), ${d.author},
+          (select coalesce(max(version), 0) from assessment where job_id = ${d.job_id}), ${settingsVersion}, ${d.strategy_id},
+          ${d.strategy_snapshot.revision}, ${d.strategy_snapshot.hash}, ${tx.json(d.strategy_snapshot as never)}, ${d.strategy_chosen_by},
+          ${d.applicable_strategy_ids}, ${tx.json(d.output as never)}, ${d.problems}, ${d.review ? tx.json(d.review as never) : null})`;
+      await tx`update preview set status = 'cancelled' where job_id = ${d.job_id} and status = 'ready'`;
+    });
+  }
+
+  async draft(jobId: string): Promise<DraftRow | undefined> {
+    const [row] = await this.sql<DraftRow[]>`select * from draft where job_id = ${jobId} order by version desc limit 1`;
+    return row;
+  }
+
+  async savePreview(p: PreviewRow): Promise<void> {
+    await this.cancelPreviews(p.job_id);
+    await this.sql`
+      insert into preview (preview_id, job_id, draft_version, terms_hash, connects_base, connects_boost, status, expires_at, response)
+      values (${p.preview_id}, ${p.job_id}, ${p.draft_version}, ${p.terms_hash}, ${p.connects_base}, ${p.connects_boost}, ${p.status}, ${p.expires_at}, ${json(this.sql, p.response)})`;
+  }
+
+  async preview(id: string): Promise<PreviewRow | undefined> {
+    const [row] = await this.sql<PreviewRow[]>`select * from preview where preview_id = ${id}`;
+    return row;
+  }
+
+  /** Takes a ready preview for confirmation exactly once (SUB-004 to SUB-006, SR-009). */
+  async claimPreview(id: string, termsHash: string): Promise<PreviewRow | undefined> {
+    const [row] = await this.sql<PreviewRow[]>`
+      update preview set status = 'confirming', confirmed_at = now()
+      where preview_id = ${id} and terms_hash = ${termsHash} and status = 'ready' and expires_at > now() returning *`;
+    return row;
+  }
+
+  async finishPreview(id: string, status: PreviewStatus, result: unknown): Promise<void> {
+    await this.sql`update preview set status = ${status}, result = ${json(this.sql, result ?? null)} where preview_id = ${id}`;
+  }
+
+  async cancelPreviews(jobId: string): Promise<void> {
+    await this.sql`update preview set status = 'cancelled' where job_id = ${jobId} and status = 'ready'`;
+  }
+
+  async connectsBalance(): Promise<number | null> {
+    const [row] = await this.sql`select connects_balance from account_snapshot where connects_balance is not null order by id desc limit 1`;
+    return row?.connects_balance ?? null;
+  }
+
+  async recordAction(userId: string, type: string, jobId: string | null, payload: unknown = {}): Promise<void> {
+    await this.sql`insert into user_action (job_id, type, payload, slack_user_id) values (${jobId}, ${type}, ${json(this.sql, payload)}, ${userId})`;
+  }
+}
+
+/** New values win, but a known value is never replaced by null and a full description never by a snippet. */
+function mergeSummary(old: JobSummary, next: JobSummary): JobSummary {
+  const known = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== null)) as Partial<JobSummary>;
+  return {
+    ...old,
+    ...known,
+    published_at: old.published_at ?? next.published_at,
+    description: next.description.length > old.description.length ? next.description : old.description,
+    client: { ...old.client, ...(Object.fromEntries(Object.entries(next.client).filter(([, v]) => v !== null)) as Partial<JobSummary['client']>) },
+  };
+}

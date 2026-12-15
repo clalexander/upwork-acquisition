@@ -1,0 +1,29 @@
+import type { Settings } from '../src/settings.ts';
+
+/** Made-up numbers: the real ones live in the private settings. */
+export const settings = {
+  policy: {
+    rate_floor: 50,
+    public_rate: 100,
+    minimum_hours: 10,
+    minimum_hours_at_public_rate: 4,
+    weights: { evidence: 25, commercial: 25, credibility: 15, timing_competition: 15, value_stability: 10, arrangement: 10 },
+    minimum_rating: 3,
+    apply_threshold: 70,
+    boost_threshold: 80,
+    review_threshold: 80,
+    max_age_hours: 36,
+  },
+  boost: {
+    bands: [
+      { min_score: 80, multiplier: 1, cap: 20 },
+      { min_score: 85, multiplier: 1.5, cap: 40 },
+      { min_score: 90, multiplier: 2, cap: 80 },
+    ],
+    interest_multipliers: [0.5, 0.75, 1, 1.5, 2],
+    budget: null,
+    reserve_applications: 10,
+    average_base_connects: 10,
+    usd_per_connect: 0.15,
+  },
+} as unknown as Settings;

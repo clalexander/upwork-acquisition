@@ -1,0 +1,138 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse, stringify } from 'yaml';
+import { z } from 'zod';
+import type { Sql } from './db.ts';
+
+const dayNight = z.object({ day: z.number().positive(), night: z.number().positive() });
+const step = z.object({ model: z.string(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']) });
+
+export const SettingsSchema = z.object({
+  timezone: z.string(),
+  policy: z.object({
+    rate_floor: z.number().positive(),
+    public_rate: z.number().positive(),
+    minimum_hours: z.number().positive(),
+    minimum_hours_at_public_rate: z.number().positive(),
+    weights: z.object({
+      evidence: z.number(),
+      commercial: z.number(),
+      credibility: z.number(),
+      timing_competition: z.number(),
+      value_stability: z.number(),
+      arrangement: z.number(),
+    }),
+    minimum_rating: z.number().min(0).max(5),
+    apply_threshold: z.number(),
+    boost_threshold: z.number(),
+    review_threshold: z.number(),
+    max_age_hours: z.number().positive(),
+  }),
+  boost: z.object({
+    bands: z.array(z.object({ min_score: z.number(), multiplier: z.number(), cap: z.number() })).min(1),
+    interest_multipliers: z.array(z.number()).length(5),
+    budget: z.object({ remaining_connects: z.number(), planned_applications: z.number().positive() }).nullable(),
+    reserve_applications: z.number().min(0),
+    average_base_connects: z.number().positive(),
+    usd_per_connect: z.number().positive(),
+  }),
+  upwork: z.object({
+    max_calls_per_minute: z.number().int().positive(),
+    background_calls_per_minute: z.number().int().positive(),
+    detail_calls_per_minute: z.number().int().positive(),
+  }),
+  schedule: z.object({
+    day_start_hour: z.number().int().min(0).max(23),
+    night_start_hour: z.number().int().min(0).max(23),
+    feed_minutes: dayNight,
+    search_minutes: dayNight,
+    account_minutes: dayNight,
+    proposals_minutes: dayNight,
+  }),
+  search_titles: z.array(z.string().min(1)).min(1),
+  slack: z.object({
+    quiet_start_hour: z.number().int().min(0).max(23),
+    quiet_end_hour: z.number().int().min(0).max(23),
+    digest_hour: z.number().int().min(0).max(23),
+  }),
+  claude: z.object({
+    daily_cap_usd: z.number().positive(),
+    alert_usd: z.number().positive(),
+    steps: z.object({ triage: step, assess: step, draft: step, review: step, revise: step }),
+  }),
+});
+
+export type Settings = z.infer<typeof SettingsSchema>;
+
+/** Versioned settings: seeded from a file, then changed only through Slack. */
+export class SettingsStore {
+  current!: Settings;
+  version = 0;
+  private readonly sql: Sql;
+
+  constructor(sql: Sql) {
+    this.sql = sql;
+  }
+
+  async load(privateDir: string): Promise<void> {
+    const [row] = await this.sql`select id, values from settings_version order by id desc limit 1`;
+    if (row) {
+      this.current = SettingsSchema.parse(row.values);
+      this.version = row.id;
+      return;
+    }
+    const seed = SettingsSchema.parse(parse(readFileSync(join(privateDir, 'config/settings.yaml'), 'utf8')));
+    await this.save(seed, 'seed', 'Seeded from config/settings.yaml');
+  }
+
+  async save(values: Settings, changedBy: string, note: string): Promise<void> {
+    const [row] = await this.sql`
+      insert into settings_version (values, changed_by, note)
+      values (${this.sql.json(values as never)}, ${changedBy}, ${note}) returning id`;
+    this.current = values;
+    this.version = row.id;
+  }
+
+  toYaml(): string {
+    return stringify(this.current);
+  }
+
+  static fromYaml(text: string): Settings {
+    return SettingsSchema.parse(parse(text));
+  }
+}
+
+export interface LocalTime {
+  hour: number;
+  date: string;
+}
+
+/** Wall-clock hour and date in the configured timezone. */
+export function localTime(timezone: string, at = new Date()): LocalTime {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(at)
+      .map((p) => [p.type, p.value]),
+  );
+  return { hour: Number(parts.hour), date: `${parts.year}-${parts.month}-${parts.day}` };
+}
+
+/** True when `hour` falls in the window [start, end), which may cross midnight. */
+export function inWindow(hour: number, start: number, end: number): boolean {
+  return start <= end ? hour >= start && hour < end : hour >= start || hour < end;
+}
+
+export function isDay(s: Settings, at = new Date()): boolean {
+  return inWindow(localTime(s.timezone, at).hour, s.schedule.day_start_hour, s.schedule.night_start_hour);
+}
+
+export function isQuiet(s: Settings, at = new Date()): boolean {
+  return inWindow(localTime(s.timezone, at).hour, s.slack.quiet_start_hour, s.slack.quiet_end_hour);
+}

@@ -1,0 +1,73 @@
+// TST-001: dispositions and score.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { decide, prefilter, totalScore, type AssessmentInput } from '../src/policy/score.ts';
+import { settings } from './fixtures.ts';
+
+const { policy } = settings;
+const now = Date.parse('2026-01-10T12:00:00Z');
+const hoursAgo = (h: number) => new Date(now - h * 3_600_000).toISOString();
+const fresh = { applied: null, has_application: false, excluded: null, published_at: hoursAgo(1), invited: false };
+
+const good: AssessmentInput = {
+  facts: {
+    contract_type: 'hourly', budget_is_firm: false, effective_hourly_at_budget: 90, expected_hours: 40, exclusivity_required: false,
+    azure_centered_build: false, ai_training_data_work: false, unpaid_or_speculative: false, survey_or_recruiting: false,
+    openings_filled: false, mandatory_non_ai_gap: '',
+  },
+  ratings: { evidence: 4, commercial: 4, credibility: 4, timing_competition: 4, value_stability: 4, arrangement: 4 },
+  conditions: [],
+  ai_gaps: [],
+  soft_downsides: [],
+};
+const withFacts = (facts: Partial<AssessmentInput['facts']>) => decide({ ...good, facts: { ...good.facts, ...facts } }, policy);
+const withRatings = (ratings: Partial<AssessmentInput['ratings']>) => decide({ ...good, ratings: { ...good.ratings, ...ratings } }, policy);
+
+test('prefilter settles jobs that need no judgment (DISP-001 to DISP-003)', () => {
+  assert.equal(prefilter(fresh, policy, now), null);
+  assert.equal(prefilter({ ...fresh, applied: true }, policy, now)?.disposition, 'already_applied');
+  assert.equal(prefilter({ ...fresh, has_application: true, excluded: 'job' }, policy, now)?.disposition, 'already_applied');
+  assert.equal(prefilter({ ...fresh, excluded: 'client' }, policy, now)?.disposition, 'skip');
+  assert.equal(prefilter({ ...fresh, published_at: hoursAgo(37) }, policy, now)?.disposition, 'expired');
+  assert.equal(prefilter({ ...fresh, published_at: hoursAgo(37), invited: true }, policy, now), null);
+  assert.equal(prefilter({ ...fresh, published_at: null }, policy, now), null);
+});
+
+test('score is the weighted total of the six ratings', () => {
+  assert.equal(totalScore(good.ratings, policy), 80);
+  assert.equal(totalScore({ ...good.ratings, evidence: 5, value_stability: 3 }, policy), 83);
+  assert.equal(totalScore({ ...good.ratings, evidence: 9 }, policy), 85);
+});
+
+test('each hard gate skips the job whatever its score (DISP-005)', () => {
+  for (const gate of ['exclusivity_required', 'azure_centered_build', 'ai_training_data_work', 'unpaid_or_speculative', 'survey_or_recruiting', 'openings_filled'] as const) {
+    assert.equal(withFacts({ [gate]: true }).disposition, 'skip', gate);
+  }
+  assert.equal(withFacts({ mandatory_non_ai_gap: 'security clearance' }).disposition, 'skip');
+});
+
+test('only a firm low budget is a gate, and unknown values never are', () => {
+  assert.equal(withFacts({ effective_hourly_at_budget: 49, budget_is_firm: true }).disposition, 'skip');
+  assert.equal(withFacts({ effective_hourly_at_budget: 50, budget_is_firm: true }).disposition, 'apply');
+  assert.equal(withFacts({ effective_hourly_at_budget: 49 }).disposition, 'apply');
+  assert.equal(withFacts({ effective_hourly_at_budget: 0, expected_hours: 0, budget_is_firm: true }).disposition, 'apply');
+});
+
+test('small jobs need the public rate to qualify', () => {
+  assert.equal(withFacts({ expected_hours: 9 }).disposition, 'skip');
+  assert.equal(withFacts({ expected_hours: 4, effective_hourly_at_budget: 100 }).disposition, 'apply');
+  assert.equal(withFacts({ expected_hours: 3, effective_hourly_at_budget: 100 }).disposition, 'skip');
+});
+
+test('factor minimums and the threshold skip weak jobs (DISP-006, DISP-007)', () => {
+  assert.match(withRatings({ credibility: 2, evidence: 5, commercial: 5 }).reason!, /credibility/);
+  assert.equal(withRatings({ timing_competition: 1 }).disposition, 'apply');
+  assert.match(withRatings({ evidence: 3, commercial: 3, credibility: 3 }).reason!, /threshold/);
+});
+
+test('conditions outrank downsides, and an AI gap is only ever a condition (DISP-008 to DISP-010)', () => {
+  assert.equal(decide(good, policy).disposition, 'apply');
+  assert.equal(decide({ ...good, soft_downsides: ['late'] }, policy).disposition, 'optional_apply');
+  assert.equal(decide({ ...good, soft_downsides: ['late'], conditions: ['send a video'] }, policy).disposition, 'conditional_apply');
+  assert.equal(decide({ ...good, ai_gaps: ['Have you run RAG in production?'] }, policy).disposition, 'conditional_apply');
+});

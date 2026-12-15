@@ -1,0 +1,21 @@
+import type { Lane } from './lanes.ts';
+
+const READS: Record<string, readonly string[]> = {
+  find_jobs: ['search', 'get', 'smart_search'],
+  get_freelancer_dashboard: ['check'],
+  list_freelancer_proposals: ['list', 'invitations', 'get', 'list_highlights'],
+  get_profile: ['get', 'list_highlights'],
+  get_rate_insights: ['get'],
+};
+
+/**
+ * The complete list of Upwork operations this service may perform.
+ * The two writes exist only on the interactive lane: preparing a proposal preview and confirming one.
+ */
+export function isAllowed(lane: Lane, tool: string, action: string, params: Record<string, unknown> = {}): boolean {
+  if (READS[tool]?.includes(action)) return true;
+  if (lane !== 'interactive') return false;
+  if (tool === 'manage_proposals') return action === 'create';
+  if (tool === 'confirm_preview') return action === 'confirm' && params.type === 'proposal';
+  return false;
+}

@@ -1,0 +1,252 @@
+// TST-003: nothing is written to Upwork without Chris's two taps on the same preview.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { SubmissionService, type SubmissionStore } from '../src/submission.ts';
+import type { DraftRow, JobRow, PreviewRow, Stage } from '../src/store.ts';
+import { isAllowed } from '../src/upwork/access.ts';
+import { settings } from './fixtures.ts';
+
+const CHRIS = 'U_CHRIS';
+const JOB = '1';
+type Json = Record<string, any>;
+
+function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; boost?: number | null; cooldown?: number } = {}) {
+  const clock = { now: Date.parse('2026-01-10T12:00:00Z') };
+  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: 90, interest_level: 3 } as JobRow;
+  const draft = {
+    job_id: JOB, version: 1,
+    strategy_snapshot: { bidding: { boost: 'when_eligible', share_of_ceiling: 1 } },
+    output: {
+      cover_letter: 'Hello', screening_answers: [{ question: 'Why you?', answer: 'Because.' }], highlight_evidence_ids: [],
+      boost_connects: options.boost ?? null,
+      terms: { contract_type: 'hourly', amount: options.amount ?? 80, hours: { low: 20, base: 40, high: 60 }, duration: '1_to_3_months', milestones: [] },
+    },
+  } as unknown as DraftRow;
+  const previews = new Map<string, PreviewRow>();
+  const calls: { name: string; params: Json }[] = [];
+  const listed: Json[] = [];
+  let cancelled = 0;
+
+  const store: SubmissionStore = {
+    job: async () => job,
+    draft: async () => draft,
+    advance: async (_, from, to) => {
+      if (![from].flat().includes(job.stage)) return false;
+      job.stage = to;
+      return true;
+    },
+    savePreview: async (p) => void previews.set(p.preview_id, p),
+    preview: async (id) => previews.get(id),
+    claimPreview: async (id, hash) => {
+      const p = previews.get(id);
+      if (!p || p.status !== 'ready' || p.terms_hash !== hash || p.expires_at.getTime() <= clock.now) return undefined;
+      p.status = 'confirming';
+      return p;
+    },
+    finishPreview: async (id, status) => void (previews.get(id)!.status = status),
+    cancelPreviews: async () => {
+      cancelled++;
+      for (const p of previews.values()) if (p.status === 'ready') p.status = 'cancelled';
+    },
+    recordAction: async () => {},
+  };
+
+  const defaults: Record<string, (params: Json, count: number) => Json> = {
+    'find_jobs get': () => ({ applied: false, can_apply: true, data: { marketplaceJobPosting: { workFlowState: { status: 'ACTIVE' } } } }),
+    'list_freelancer_proposals invitations': () => ({ data: { invitations: [] } }),
+    'list_freelancer_proposals list': () => ({ data: { vendorProposals: { edges: listed.map((node) => ({ node })) } } }),
+    'manage_proposals create': (_, count) => ({
+      status: 'ok', preview_id: `p${count}`, connects_cost: 8, connects_balance: 500,
+      boost: { available: true, recommended_connects: 30, max_boost_connects: 492 },
+    }),
+    'confirm_preview confirm': () => {
+      listed.push({ marketplaceJobPosting: { id: JOB } });
+      return { status: 'ok' };
+    },
+  };
+  const count = (name: string) => calls.filter((c) => c.name === name).length;
+  const service = new SubmissionService({
+    userId: CHRIS,
+    store,
+    upwork: {
+      call: async (lane, tool, action, params = {}) => {
+        assert.ok(isAllowed(lane, tool, action, params), `${tool} ${action}`);
+        const name = `${tool} ${action}`;
+        calls.push({ name, params });
+        return (options.responses?.[name] ?? defaults[name])(params, count(name));
+      },
+      gate: { interactive: (action) => action(), cooldownLeft: () => options.cooldown ?? 0 },
+    },
+    settings: () => settings,
+    highlights: () => ({}),
+    now: () => clock.now,
+  });
+  const ready = async () => {
+    const result = await service.prepare(CHRIS, JOB);
+    assert.equal(result.type, 'ready');
+    return (result as Extract<typeof result, { type: 'ready' }>).preview;
+  };
+  return { service, job, previews, calls, count, clock, ready, store, cancellations: () => cancelled };
+}
+
+const WRITES: [string, string, Json?][] = [
+  ['manage_proposals', 'create'],
+  ['confirm_preview', 'confirm', { type: 'proposal' }],
+];
+
+test('background lanes can only read, and the interactive lane has exactly two writes (SR-007)', () => {
+  for (const lane of ['discovery', 'detail', 'account'] as const) {
+    for (const [tool, action, params] of WRITES) assert.equal(isAllowed(lane, tool, action, params), false);
+    assert.equal(isAllowed(lane, 'find_jobs', 'get'), true);
+  }
+  for (const [tool, action, params] of WRITES) assert.equal(isAllowed('interactive', tool, action, params), true);
+  for (const action of ['withdraw', 'edit', 'accept_invitation', 'decline_invitation', 'send_proposal', 'acknowledge_policy']) {
+    assert.equal(isAllowed('interactive', 'manage_proposals', action), false, action);
+  }
+  for (const type of ['proposal_withdraw', 'proposal_accept_invitation', 'profile_set_rate', undefined]) {
+    assert.equal(isAllowed('interactive', 'confirm_preview', 'confirm', { type }), false, type);
+  }
+  assert.equal(isAllowed('interactive', 'send_message', 'send'), false);
+});
+
+test('the first tap makes a preview and submits nothing (SUB-001)', async () => {
+  const t = setup();
+  const preview = await t.ready();
+  assert.equal(t.job.stage, 'preview_ready');
+  assert.equal(preview.connects_base, 8);
+  assert.equal(t.count('confirm_preview confirm'), 0);
+});
+
+test('the live bid is applied in a second preview when it fits the limit, otherwise the proposal stays organic', async () => {
+  const fits = setup();
+  assert.equal((await fits.ready()).connects_boost, 30);
+  assert.equal(fits.count('manage_proposals create'), 2);
+
+  const expensive = setup({
+    responses: { 'manage_proposals create': () => ({ preview_id: 'p', connects_cost: 8, connects_balance: 500, boost: { available: true, recommended_connects: 81 } }) },
+  });
+  assert.equal((await expensive.ready()).connects_boost, 0);
+  assert.equal(expensive.count('manage_proposals create'), 1);
+});
+
+test("Chris's own boost amount is used as given, including none", async () => {
+  const own = setup({ boost: 55 });
+  assert.equal((await own.ready()).connects_boost, 55);
+  assert.equal(own.count('manage_proposals create'), 1);
+
+  const none = setup({ boost: 0 });
+  assert.equal((await none.ready()).connects_boost, 0);
+  assert.equal(none.count('manage_proposals create'), 1);
+});
+
+test('the second tap submits once, however often it is tapped (SUB-004, SUB-005)', async () => {
+  const t = setup();
+  const p = await t.ready();
+  const results = await Promise.all([1, 2, 3].map(() => t.service.confirm(CHRIS, p.preview_id, p.terms_hash)));
+  assert.deepEqual(results.map((r) => r.type).sort(), ['blocked', 'blocked', 'submitted']);
+  assert.equal(t.count('confirm_preview confirm'), 1);
+  assert.equal(t.job.stage, 'submitted');
+});
+
+test('nobody but Chris can prepare, confirm or cancel (SUB-010)', async () => {
+  const t = setup();
+  assert.equal((await t.service.prepare('U_OTHER', JOB)).type, 'blocked');
+  assert.equal(t.calls.length, 0);
+  const p = await t.ready();
+  const before = t.cancellations();
+  assert.equal((await t.service.confirm('U_OTHER', p.preview_id, p.terms_hash)).type, 'blocked');
+  await t.service.cancel('U_OTHER', JOB);
+  assert.equal(t.cancellations(), before);
+  assert.equal(t.count('confirm_preview confirm'), 0);
+});
+
+test('an expired, changed, cancelled or unknown preview is never confirmed (SUB-006, SUB-007)', async () => {
+  const expired = setup();
+  const p = await expired.ready();
+  expired.clock.now += 21 * 60_000;
+  assert.match(((await expired.service.confirm(CHRIS, p.preview_id, p.terms_hash)) as { reason: string }).reason, /expired/);
+  assert.equal(expired.count('confirm_preview confirm'), 0);
+
+  const other = setup();
+  const q = await other.ready();
+  assert.equal((await other.service.confirm(CHRIS, q.preview_id, 'another-hash')).type, 'blocked');
+  assert.equal((await other.service.confirm(CHRIS, 'unknown', q.terms_hash)).type, 'blocked');
+  await other.service.cancel(CHRIS, JOB);
+  assert.equal((await other.service.confirm(CHRIS, q.preview_id, q.terms_hash)).type, 'blocked');
+  assert.equal(other.count('confirm_preview confirm'), 0);
+});
+
+test('preparing again replaces the older preview', async () => {
+  const t = setup();
+  const first = await t.ready();
+  const second = await t.ready();
+  assert.notEqual(first.preview_id, second.preview_id);
+  assert.equal((await t.service.confirm(CHRIS, first.preview_id, first.terms_hash)).type, 'blocked');
+  assert.equal((await t.service.confirm(CHRIS, second.preview_id, second.terms_hash)).type, 'submitted');
+});
+
+test('no preview is made for a job that cannot be applied to (SUB-003)', async () => {
+  const cases: Record<string, (params: Json) => Json>[] = [
+    { 'find_jobs get': () => ({ applied: true }) },
+    { 'find_jobs get': () => ({ can_apply: false }) },
+    { 'find_jobs get': () => ({ data: { marketplaceJobPosting: { workFlowState: { status: 'CLOSED' } } } }) },
+    { 'list_freelancer_proposals invitations': () => ({ data: { invitations: [{ id: 'i' }] } }) },
+  ];
+  for (const responses of cases) {
+    const t = setup({ responses });
+    assert.equal((await t.service.prepare(CHRIS, JOB)).type, 'unavailable');
+    assert.equal(t.count('manage_proposals create'), 0);
+    assert.equal(t.job.stage, 'awaiting_user');
+  }
+});
+
+test('a job-view cooldown skips the refresh but not the preview (SUB-002)', async () => {
+  const t = setup({ cooldown: 60_000 });
+  await t.ready();
+  assert.equal(t.count('find_jobs get'), 0);
+});
+
+test('terms below the floor never reach Upwork', async () => {
+  const t = setup({ amount: 40 });
+  assert.equal((await t.service.prepare(CHRIS, JOB)).type, 'blocked');
+  assert.equal(t.calls.length, 0);
+});
+
+test('unanswered screening questions come back instead of a preview', async () => {
+  const t = setup({ responses: { 'manage_proposals create': () => ({ preview_id: 'p', screening_questions: [{ question: 'why  you?' }, { question: 'When?' }] }) } });
+  const result = await t.service.prepare(CHRIS, JOB);
+  assert.equal(result.type, 'questions');
+  assert.equal(t.previews.size, 0);
+});
+
+test('a failed confirmation is not retried and not reported as submitted (SUB-008)', async () => {
+  const failures: (() => Json)[] = [
+    () => {
+      throw new Error('connection lost');
+    },
+    () => ({ submitted: false, message: 'outbid' }),
+    () => ({ status: 'ok', boost: { recommended_connects: 60 } }),
+  ];
+  for (const fail of failures) {
+    const t = setup({ responses: { 'confirm_preview confirm': fail } });
+    const p = await t.ready();
+    assert.equal((await t.service.confirm(CHRIS, p.preview_id, p.terms_hash)).type, 'blocked');
+    assert.equal(t.job.stage, 'awaiting_user');
+    assert.equal((await t.service.confirm(CHRIS, p.preview_id, p.terms_hash)).type, 'blocked');
+    assert.equal(t.count('confirm_preview confirm'), 1);
+  }
+});
+
+test('a lost reply is reported as submitted when Upwork lists the proposal', async () => {
+  const t = setup({
+    responses: {
+      'confirm_preview confirm': () => {
+        throw new Error('timeout');
+      },
+      'list_freelancer_proposals list': () => ({ data: { vendorProposals: { edges: [{ node: { marketplaceJobPosting: { id: JOB } } }] } } }),
+    },
+  });
+  const p = await t.ready();
+  assert.equal((await t.service.confirm(CHRIS, p.preview_id, p.terms_hash)).type, 'submitted');
+  assert.equal(t.job.stage, 'submitted');
+});
