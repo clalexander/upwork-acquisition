@@ -1,0 +1,21 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Clone of the private companion repository (policy, strategies, settings seed)
+/private/
+
+# Local-only data: database backups, real Upwork fixtures, OAuth tokens (SR-004, SR-011)
+/data/
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db
