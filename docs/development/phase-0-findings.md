@@ -1,0 +1,31 @@
+# Phase 0 Findings: Upwork MCP From Code
+
+Date: 2026-12-15. Result: **go**. A Node MCP client can sign in, refresh and read everything the service needs. No write operation was called.
+
+| ID | Question | Answer |
+| --- | --- | --- |
+| U-001 | OAuth from code | Works: dynamic client registration, PKCE, a public client and a `http://localhost:8765/callback` redirect. Access tokens last 24 hours, and a refresh token is issued. A silent refresh was confirmed on 2026-12-15; the refresh token's own lifetime is unknown, so the service alerts when sign-in is needed again |
+| U-002 | Result format | One text block with JSON, no structured content. Tool names carry an `upwork__` prefix outside Claude. Client text is wrapped in `<untrusted_participant_content>` tags |
+| U-003 | Throttling at about 6 calls a minute | No refusals in a short sequence of seven reads (0.4 to 0.9 s each). Longer behavior is measured in Phase 1 |
+| U-004 | Screening questions and attachments in `get` | Neither appeared in the sampled details. Screening questions come back from the proposal preview |
+| U-005 | Proposal counts | `search` gives an exact `proposal_count`; the feed (`smart_search`) gives only a tier; `get` gives neither |
+| U-006 | Stable client identifier | Yes: `clientCompanyPublic.id` in `get` |
+| U-007 | Organization ID from the old setup | Still valid |
+| U-008 | Live boost bids | Yes, in the preview's `boost` block: `current_top_bids`, `recommended_connects` (the lowest bid that takes a top slot), `max_boost_connects` and a recommendation that can be `skip` |
+| U-009 | `get_rate_insights` | Returns `rate_low`, `rate_high` and `based_on_jobs` for an experience level and an occupation or project text |
+| U-010 | Previews | `manage_proposals create` only prepares; `confirm_preview` submits. Expiry is not documented. `acknowledge_policy` takes no parameters and is needed only when Upwork shows its policy message |
+
+## Rules Upwork adds to submission
+
+- Before `create`, check for an invitation to the same job. When one exists, `create` is refused and only `accept_invitation` works.
+- A boost below `recommended_connects` is refused. Confirmation reads the bids again; if the approved bid no longer takes a paid slot, the proposal is not submitted.
+- A submitted boost cannot be changed through the MCP server. `list_freelancer_proposals` shows the bid Upwork stored.
+- The user must be asked about file attachments before submitting.
+- `estimated_duration`, `payment_mode` and `milestones` apply only to fixed-price proposals. Milestones must add up to the price.
+
+## Effects on the design
+
+- BOOST-008 applies: the boost amount is set from live bids when Chris taps Prepare, within the ceiling. This takes a first preview without a boost and, when a bid fits, a second one with it. Only the last preview can be confirmed.
+- Screening questions arrive at the first Prepare. The service drafts the answers, and Chris taps Prepare again.
+- The service stops accepting a Confirm 20 minutes after the preview, because Upwork documents no expiry.
+- After a Confirm the service reads the proposal list back, so "submitted" never rests on the confirm response alone.
