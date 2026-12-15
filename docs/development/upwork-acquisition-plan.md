@@ -4,7 +4,7 @@
 >
 > Plan version: 0.5
 >
-> Revision: 14
+> Revision: 15
 >
 > Last updated: 2026-12-15
 >
@@ -158,6 +158,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-016 | Chris, 2026-12-15 (ninth message) | Initiative | The original experience, voice, proposal and pricing guides, with the warning that they may be badly outdated and must be adapted; the service may be rebuilt; changes to the workspace icons |
 | SRC-017 | Chris, 2026-12-15 (tenth message and a follow-up) | Initiative | Judge for each job and client whether a team fits, and lead with the team or with Chris accordingly; no hard limit on letter length, only not too long, and the style is worked out on live proposals; Claude must fit a fixed monthly budget and stay responsive; the Fortune 50 platform is the BlackGlove work and the fintech product is Swypeless; blockchain jobs only with a strong fit otherwise; a client's stated maximum is not set in stone, though paying more is unlikely, and prices must be competitive without going below the floor |
 | SRC-018 | Chris, 2026-12-15 (eleventh message) | Initiative | All strategies may go down to the rate floor; the Claude Code library becomes evidence; the service may be rebuilt; asked whether n8n would help, without converting |
+| SRC-019 | Chris, 2026-12-15 (twelfth message) | Initiative | Jobs that require several proofs the register cannot support are rejected before a letter; the permission error on opening jobs is reviewed and handled for the future |
 
 ## Active Requirements
 
@@ -239,7 +240,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | OR-001 | Data already held is not re-requested, except an eligibility refresh before submission, a reopen of stale jobs, or a material change | SRC-002 | `upwork_call` audit | ACTIVE |
 | OR-002 | Work is triggered per job as data arrives, not as whole-pipeline runs | SRC-002 | Architecture review | ACTIVE |
 | OR-003 | Target: strong jobs notified within ~10 minutes of appearing in the feed during the day, p50 (confirm after Phase 1) | SRC-002 | Latency metric in digest | ACTIVE |
-| OR-004 | Upwork calls stay within a configured global budget, honor `JOB_BROWSE_COOLDOWN`, never retry in bursts, and stop a lane on persistent throttling | SRC-004 | Call audit; 48 h run | ACTIVE |
+| OR-004 | Upwork calls stay within a configured global budget, honor `JOB_BROWSE_COOLDOWN`, never retry in bursts, and stop a lane on persistent throttling. A refused job page (`PERMISSION` on `find_jobs get`) counts as throttling and never as a failure of the job | SRC-004 | Call audit; 48 h run | ACTIVE |
 | OR-005 | Claude stays within a monthly budget (setting `claude.monthly_budget_usd`). A day may use up to twice an even share of what is left of the month; at 80% of that Chris is told, at 100% background steps wait until the next day while discovery continues. Steps that answer Chris may use the rest of the month. Replaces the daily cap of 2026-12-14 (revision 13) | Goal 2, SRC-008, SRC-017 | TST-007 | ACTIVE |
 | OR-006 | Health alerts for expired Upwork auth, stalled pollers, persistent throttling, Claude errors and budget cap | SRC-002 | Simulated failures | ACTIVE |
 | OR-007 | After downtime or a restart, discovery resumes from the last high-water mark (capped at 36 hours) | SRC-003 | Restart test | ACTIVE |
@@ -270,7 +271,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | --- | --- | --- | --- | --- |
 | TR-001 | Each phase's test scope is set by Chris before that phase starts | SRC-005 | Answered: minimal, necessary only (SRC-007) | ACTIVE |
 | TR-002 | Build, typecheck, lint and format run at phase gates even though V1 code is not reviewed closely | SRC-005 | Gate evidence | ACTIVE |
-| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation, TST-005 proposal monitoring rules (revision 8), TST-007 Claude budget (revision 13), TST-006 job card and form (revision 9). Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
+| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation, TST-005 proposal monitoring rules (revision 8), TST-007 Claude budget (revision 13), TST-008 job pages (revision 15), TST-006 job card and form (revision 9). Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
 
 ### Process Requirements
 
@@ -330,7 +331,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | ASM-003 | Search and feed calls tolerate ~6 calls/minute sustained | Prior observation of ~12/min in v9 discovery guide | Slower discovery | Phase 1 measurement; settings |
 | ASM-004 | Upwork's native alerts keep covering client messages and offers | v9 business policy | Missed replies | Mirror messages in a later phase |
 | ASM-005 | Volume is roughly 100–300 new distinct jobs/day across sources | Inference | Cost and cadence estimates off | Phase 1 measurement |
-| ASM-006 | Upwork's per-account browse throttle may be shared with Chris's own use of upwork.com | Tool help calls it a per-account throttle | Background use could block manual browsing | Treated as shared; background detail kept ≤ 1/min |
+| ASM-006 | Upwork's per-account browse throttle may be shared with Chris's own use of upwork.com | Tool help calls it a per-account throttle | Background use could block manual browsing | Treated as shared; background detail kept ≤ 1/min, and few pages opened at all (DEC-048) |
 | ASM-007 | Chris can create a custom Slack app with Socket Mode in the Synaptech workspace, and since revision 10 in a workspace of their own | Chris confirmed, 2026-12-14 | — | Resolved |
 | ASM-008 | Upwork previews expire; expiry is readable from `get_preview` | v9 policy mentions preview expiry | Confirm on stale preview | Phase 0 tool help; SUB-006 |
 | ASM-009 | A strategy analysis needs no exploratory data fetching: code-computed aggregates plus rate insights are enough for one Claude call | Design | Analysis too shallow | Drift guard; revisit in Phase 5 |
@@ -496,6 +497,8 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 | DEC-045 | Every job is first rated by a cheap model with the same rubric and output (`quick_assess`). Only a job that reaches the bounds in `policy.full_assessment_from` gets the full assessment (DISP-013). Invitations and jobs Chris asked for skip the first pass | The full assessment was 92% of the cost of the first day. On 80 stored jobs the cheap model agreed with it on every decision, at about 3% of the price | A cheaper model or less effort for every assessment; a shorter output, which would lose what the Home tab and the card show | A good job is lost when the cheap model rates it far too low; both ratings are stored, so this can be measured | The two ratings drift apart, or good jobs turn up among the dropped ones |
 | DEC-046 | The marketplace searches have no pay filter, one search per category | Upwork's filter also hides jobs without a stated budget, and the pay limits (DEC-044) drop badly paid jobs at no cost. Half as many calls per turn, so a turn can come more often | The filters of DEC-043 | More rows to store | A category brings more than two pages per turn |
 | DEC-047 | The service stays code; no workflow tool such as n8n or Zapier inside it | Most of the code is rules, state over days, cards with forms and the submission guard, which such a tool does not provide. Connectors and timers, which it does provide, are a small part | n8n for the whole flow; Zapier | Links to other apps have to be written | Follow-up work in several other apps is wanted, for example after a won job; then a tool beside the service, started by a webhook |
+| DEC-048 | A job page is opened only after the first pass, for jobs that reached its bounds. While Upwork refuses to open pages, a job whose whole text came from a search goes on without its page, and the card says so | On 2026-12-15, after about 130 opened pages in under five hours, Upwork refused every page with `PERMISSION`. The service took that for a problem of each job, tried each three times and dropped eight jobs. The tool description says that this answer is usually the limit per account. Search results already hold the full description, pay, proposals and part of the client record | Waiting until pages open again, which costs the early hours of a job; a fixed number of pages per day, because the limit is not documented | Client hires, bids, screening questions and the Connects cost are unknown until the page opens; the refresh before a preview tries again | Upwork documents the limit, or refusals continue with far fewer pages |
+| DEC-049 | Three or more required proofs that nothing in the register supports put the evidence rating below the minimum, also when they are about AI. One or two stay questions for Chris | Chris skipped such a job (SRC-018) and approved the rule (SRC-019) | A count in code, which would need another reliable field from the model | An exception to the AI override | Chris misses such jobs |
 | DEC-030 | The service commits accepted strategy changes to the private clone | — | — | — | SUPERSEDED by DEC-041 (revision 10): working sessions edit and commit the files |
 
 ## Domain Model
@@ -602,9 +605,9 @@ Seeded from the v9 commercial policy; evidence and sample sizes are added as out
 | Current Stage | Trigger | Next Stage | On Failure |
 | --- | --- | --- | --- |
 | `new` | Prefilter (code) | `triage_queued`, or `closed` with reason | — |
-| `triage_queued` | Triage (Claude, batched per discovery page) | `detail_queued`, or `closed` (skip) | `retry_at` with backoff, max 3 |
-| `detail_queued` | `find_jobs get` (detail lane) | `assess_queued` | Cooldown: `retry_at` = cooldown end |
-| `assess_queued` | Assessment (Claude) then policy engine | `draft_queued`, or `closed` (skip) | Retry max 2, then `closed` with `needs_manual_review` |
+| `triage_queued` | Triage (Claude, batched per discovery page) | `assess_queued`; `detail_queued` when only the feed's first lines are known; `closed` (skip) | `retry_at` with backoff, max 3 |
+| `detail_queued` | `find_jobs get` (detail lane) | `assess_queued` | Cooldown: goes on without the page when the whole text is known, otherwise `retry_at` = cooldown end |
+| `assess_queued` | First pass, then full assessment (Claude), then policy engine | `detail_queued` between the two when the page is not open yet, `draft_queued`, or `closed` (skip) | Retry max 2, then `closed` with `needs_manual_review` |
 | `draft_queued` | Applicability filter (code); draft with strategy selection and application (Claude); validation and checks (code); client-lens review if score ≥ 80; at most one revise | `notify_queued` | Retry max 2 |
 | `notify_queued` | Post or update the Slack card | `awaiting_user` | Retry with backoff; never blocks other jobs |
 | `awaiting_user` | Chris acts (LOOP cases) | `revise_queued`, `draft_queued`, `assess_queued`, `preview_pending`, `closed` | — |
@@ -641,7 +644,7 @@ Score = Σ (weight × rating ÷ 5) over six factors: evidence 25, commercial 25,
 | DISP-012 | The highest advertised pay is below `policy.skip_hourly_below`, or at most `policy.skip_fixed_up_to` in total; checked on discovery and again with the job details. Not for invitations and jobs Chris asked for; unknown pay passes | `skip` (pay) | No |
 | DISP-013 | The first pass scores below `policy.full_assessment_from.score`, or rates evidence, commercial, credibility or arrangement below `policy.full_assessment_from.rating`. Its hard gates do not count here. Not for invitations and jobs Chris asked for | Result of the first pass by DISP-005 to DISP-007 | First pass only |
 
-AI override (policy): a perceived AI gap never lowers a rating or causes a skip; it becomes a condition (DISP-008). The assessment schema records AI gaps separately so code can enforce this.
+AI override (policy): a perceived AI gap never lowers a rating or causes a skip; it becomes a condition (DISP-008), except where a posting requires a long list of proof (DEC-049). The assessment schema records AI gaps separately so code can enforce this.
 
 ### Strategy Selection and Application (job pipeline)
 
@@ -744,7 +747,7 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | `feed` | `find_jobs smart_search` `mode=most_recent`, `from_date = high-water mark − 30 min`, `limit=10` | Every 5 min | Every 30 min | Next page only while every row is unseen; max 3 pages per tick | discovery |
 | `market:<name>` | `find_jobs search` per category (DEC-043, DEC-046), `sort=recency`, `limit=10`, `include_full_details=true` | All categories every 3 min | Every 30 min | Next page only while at most two rows are known; max 2, or 30 after downtime | discovery |
 | `search:<category>` | `find_jobs search` `title=<1–3 words>`, `sort=recency`, `limit=10`, `include_full_details=true` | One title per 15-min tick, in rotation | One category per 30-min tick | Page 2 only if page 1 is all unseen; max 2 | discovery |
-| detail | `find_jobs get` | On demand, priority: invitation > strong > plausible, newest first; ≤ 1/min | Same | — | detail |
+| detail | `find_jobs get` | After the first pass (DEC-048), priority: invitation > strong > plausible, newest first; ≤ 1/min | Same | — | detail |
 | account | `get_freelancer_dashboard check` | Every 15 min | Every 30 min | — | account |
 | invitations | `list_freelancer_proposals invitations` | When the dashboard shows new invitations | Same | — | account |
 | proposals | `list_freelancer_proposals list` (plus other statuses as needed) | Every 60 min | Every 120 min | Follow cursor until known rows | account |
@@ -764,7 +767,7 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 
 | Condition | Behavior | Alert |
 | --- | --- | --- |
-| `get` returns 403 / `JOB_BROWSE_COOLDOWN` | Pause the detail lane for the stated cooldown (1 min doubling to 8); jobs wait in `detail_queued` | If refusals persist past 1 h, pause detail for 1 h and alert |
+| `get` returns 403 / `JOB_BROWSE_COOLDOWN` | Also `PERMISSION`. Pause the detail lane for the stated cooldown (1 min doubling to 8); jobs go on without the page where possible | If refusals persist past 1 h, pause detail for 1 h; the Home tab shows it |
 | Search or feed throttled | Exponential backoff on that lane; no retry within the same tick | After 30 min |
 | 401 / auth failure | Pause all lanes | Immediate, with the re-auth command |
 | Parameter error | One corrected retry where the fix is known; otherwise log | On repeat |
@@ -885,6 +888,7 @@ Test scope (answered by Chris: minimal, necessary only):
 | TST-005 | Proposal monitoring: MON-001 to MON-004 and boost timing (BOOST-011) | 3 | Wrong results offer boosts that cannot help, or miss the moment |
 | TST-006 | Job card: an untouched form changes nothing, every input type is read, outdated forms are refused, LOOP-013 routing, and Slack's size limits | 3 | A misread form changes a price or a claim without anyone noticing; a card that is too large is never posted |
 | TST-007 | Claude budget: share of a day, whole month never above the budget | 3 | A mistake costs money or stops the service for days |
+| TST-008 | Job pages: a refusal is a limit, jobs go on or wait, and none counts as failed | 2 | Good jobs were lost without anyone noticing |
 
 No other unit tests in V1. Phase 5 builds an evaluation set for the Claude steps.
 
@@ -983,6 +987,7 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T021 | Home tab with structured status, job table and chart (FR-026) | FR-026 | WRITTEN, ACCEPTED BY SLACK WITH REAL DATA; RUNS AFTER THE NEXT BUILD |
 | P3-T022 | Marketplace categories as a source (DEC-043) and the pay limits (DEC-044, DISP-012), TST-001 extended | FR-001, FR-003 | WRITTEN, SEARCHES TRIED BY HAND; RUNS AFTER THE NEXT BUILD |
 | P3-T023 | Monthly budget, first pass, team or Chris, price rubric, searches without pay filters (OR-005, DEC-045, DEC-046, FR-027, FR-028), TST-001 extended, TST-007 | SRC-017 | RUNNING |
+| P3-T024 | Fewer job pages, going on while Upwork refuses them (DEC-048), TST-008; rule on required proof (DEC-049) | SRC-019 | WRITTEN, TRIED ON STORED JOBS; RUNS AFTER THE NEXT BUILD, THE POLICY RULE RUNS |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
 
@@ -1072,3 +1077,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 12 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's original guides adapted into the background, voice and policy files (SRC-016, P3-T020). Newer decisions win over the guides: pay limits (DEC-044), the AI experience, no availability in drafts. The build of revision 11 runs | Claude, with Chris |
 | 13 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and the monthly budget (SRC-017): OR-005 changed, first pass (DEC-045, DISP-013), searches without pay filters (DEC-046), team or Chris per job (FR-027), competitive prices (FR-028), no fixed letter length, measured costs replace the estimate, TST-007. With the new price rubric the first job qualified and got a draft and a card. Revision 12 is running, revision 13 waits for a build | Claude, with Chris |
 | 14 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-018: strategies may go down to the rate floor, new evidence entry, no workflow tool inside the service (DEC-047). The build of revision 13 runs. Chris skipped the first qualified job in Slack: too old, and too many required proofs | Claude, with Chris |
+| 15 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-019: job pages are opened late and rarely, and a refusal no longer drops jobs (DEC-048, OR-004, job stages, TST-008); rule on required proof (DEC-049). The eight dropped jobs were judged again from their search results; none qualified. Waits for a build | Claude, with Chris |
