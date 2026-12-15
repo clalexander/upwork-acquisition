@@ -4,7 +4,7 @@
 >
 > Plan version: 0.5
 >
-> Revision: 10
+> Revision: 11
 >
 > Last updated: 2026-12-15
 >
@@ -61,7 +61,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 
 ### In Scope
 
-- Continuous discovery: personalized most-recent feed, rotating targeted title searches, invitations.
+- Continuous discovery: whole categories of the marketplace filtered by pay, personalized most-recent feed, rotating targeted title searches, invitations.
 - Deterministic prefiltering, rate limiting with a reserved lane for Chris's actions, and throttle handling.
 - Claude-based triage, qualification, strategy selection and application with drafting, draft review and revisions, with structured outputs.
 - A separate strategy analysis workflow with its own state, which drafts strategies and develops them with Chris in Slack.
@@ -154,6 +154,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-012 | Chris, 2026-12-15 (second message) | Initiative | Log the errors and issues of every step that uses AI, with enough context to act on them later; separate the workflows, so analysis does not depend on a search having run; trigger workflows from Slack, with AI interpreting the message and choosing an action; a workflow that reviews active proposals, follows their state and suggests actions; a boost strategy that submits organically and boosts at the first sign that the client is active |
 | SRC-013 | Chris, 2026-12-15 (third and fourth message) | Initiative | What a proposal suggestion shows (name, link, summary, match score, Connects cost, full draft, reasons and risks, boost assessment, amount, proposal activity, client activity); visually structured with colors and collapsible parts; answers through checkboxes, radio buttons, menus and text fields; emoji must render in the titles of collapsible parts |
 | SRC-014 | Chris, 2026-12-15 (fifth message) | Initiative | A separate Slack workspace only for Chris; boosting after submission has worked for Chris, probably once per proposal, and two taps for it are fine; documents that show Chris's background and voice belong in the private repository; all eight strategies approved; strategies are developed in working sessions, and Slack is reserved for notifications, feedback, approvals and starting workflows, nothing that is part of the development; the ChatGPT agent stays in use as needed until this service replaces it |
+| SRC-015 | Chris, 2026-12-15 (sixth to eighth message) | Initiative | Facts about Chris's experience for the evidence register; two profile claims may be used; jobs whose advertised pay is below two limits are skipped before the assessment; the Home tab shows whether the service runs, its current numbers and the jobs it pulled, with as much structure as possible (tables, colors, folded parts); icons for the Slack workspace and the app |
 
 ## Active Requirements
 
@@ -161,7 +162,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 
 | ID | Requirement | Source | Verification | Status |
 | --- | --- | --- | --- | --- |
-| FR-001 | Discover new jobs from the personalized most-recent feed and from rotating targeted title searches | SRC-002, SRC-003 | Phase 1 run log: observations per source | ACTIVE |
+| FR-001 | Discover new jobs from whole categories of the marketplace filtered by pay, from the personalized most-recent feed, and from rotating targeted title searches (categories added in revision 11) | SRC-002, SRC-003 | Phase 1 run log: observations per source | ACTIVE |
 | FR-002 | Detect new invitations and route them through a priority path | SRC-002 | Phase 3 acceptance | ACTIVE |
 | FR-003 | Screen, qualify and draft according to the migrated policy (gates, six-factor score, dispositions, claim levels, writing guide) | SRC-003 | Phase 2 acceptance; TST-001 | ACTIVE |
 | FR-004 | Notify Chris in Slack when they need to act: strong or conditional jobs, invitations, previews ready, strategy drafts, system problems | SRC-002, SRC-007 | Phase 2, 3 and 5 acceptance | ACTIVE |
@@ -186,6 +187,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | FR-023 | A suggestion shows, at a glance: linked title, summary, match score, opportunity amount, Connects cost, reasons to apply, risks, boost assessment, number of proposals, and age. Folded: the full draft (price, letter, answers, highlights), competition (bid range, interviews, invitations, boost bids once a preview showed them), client record and activity, the score by factor, claims, and the posting. What Upwork does not share is named as such, never guessed | SRC-013 | TST-006; card sample review | ACTIVE |
 | FR-024 | Chris answers on the card itself: open questions as choices where the likely answers are known, otherwise as text; terms, boost, strategy, highlights and interest as fields with their current values. Saving sends only what changed, to the earliest step that needs it | SRC-013 | TST-006; walkthrough | ACTIVE |
 | FR-025 | The assessment and the writing use documents about Chris from the private repository: `background/` for facts, each with its limits and its file name as evidence ID, and `voice/` for how Chris writes | SRC-014 | Prompt content on load; first real drafts | ACTIVE |
+| FR-026 | The Home tab shows, in structured form, whether the service runs (state, problems, each source with its last and next read), current numbers, what waits for Chris, the jobs it pulled with result, score, pay and reason in a table that can be sorted, a chart of the last 24 hours, and the newest proposals. From it Chris can refresh, look for jobs now, pause, resume, and have any job assessed | SRC-015 | Slack accepts the page with real data; walkthrough | ACTIVE |
 
 ### Domain and Data Requirements
 
@@ -484,6 +486,8 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 | DEC-040 | Files in the private repository are the only source for settings, policy, strategies and documents. The service checks them every 30 seconds and applies changes without a restart; each settings change still becomes a version in the database | Development happens in working sessions, which edit files; one home for each number, with Git history | Editing in Slack with the database as source; a reload command | A mistake in a file shows up in Slack, and the last good version stays in use | Someone without access to the files has to change settings |
 | DEC-041 | Strategies are developed with Chris in working sessions with Claude Code, not by a scheduled workflow and not through Slack | Chris can give more nuanced feedback in a session (SRC-014); no separate runner, draft tables or approval messages to build | Scheduled analysis with drafts in Slack (DEC-029) | Nothing happens between sessions, so a session has to be started; the service can point out when enough new outcomes exist | Sessions turn out to be too rare |
 | DEC-042 | A separate Slack workspace for the service. On a start in another workspace, undecided jobs are posted again there | Slack cannot hide an installed app from other members, and only a separate workspace keeps others out | Staying in the Synaptech workspace, where others can find the app but get no messages or actions from it | One more workspace to open on each device; the free plan shows the last 90 days of messages, while the database keeps everything | Chris wants other people to take part |
+| DEC-043 | Whole marketplace categories are read on every turn (setting `market_searches`), newest first, with the pay filters that Upwork offers; the title searches stay as a second net | A check on 2026-12-15 found only 5 of the 30 newest better-paid jobs of three such searches in the database. A title search matches title words only, takes its turn every 100 minutes, and mostly returns jobs that are days old | More titles; a full-text `query` search, which ranks by meaning and is not a complete list | About six more calls every five minutes, inside the background budget; more jobs outside Chris's field reach the triage step, which is cheap | Throttling, or triage cost out of proportion |
+| DEC-044 | Advertised pay below two settings closes a job before anything is spent on it (DISP-012). Unknown pay never does, and neither do jobs with an invitation or a request from Chris | Chris approved it (SRC-015). It would have saved more than half of the assessments of the first day | Leaving it to the commercial rating | A client who would pay more than advertised is missed | Chris wins or wants such a job |
 | DEC-030 | The service commits accepted strategy changes to the private clone | — | — | — | SUPERSEDED by DEC-041 (revision 10): working sessions edit and commit the files |
 
 ## Domain Model
@@ -626,6 +630,7 @@ Score = Σ (weight × rating ÷ 5) over six factors: evidence 25, commercial 25,
 | DISP-009 | Passes, with a soft downside | `optional_apply` | Yes |
 | DISP-010 | Passes otherwise | `apply` | Yes |
 | DISP-011 | Score ≥ 80 | Adds `boost_consideration` (see BOOST cases) | — |
+| DISP-012 | The highest advertised pay is below `policy.skip_hourly_below`, or at most `policy.skip_fixed_up_to` in total; checked on discovery and again with the job details. Not for invitations and jobs Chris asked for; unknown pay passes | `skip` (pay) | No |
 
 AI override (policy): a perceived AI gap never lowers a rating or causes a skip; it becomes a condition (DISP-008). The assessment schema records AI gaps separately so code can enforce this.
 
@@ -800,7 +805,7 @@ Assumptions: 150 new distinct jobs/day; 25 reach assessment; 10 qualify for draf
 - **Modals:** Edit draft (letter and answers), Skip (reason, exclude client or keyword).
 - **Sample:** `docker compose exec app node src/sample.ts` posts an invented job to look at the card and try the forms; nothing on it reaches Upwork or Claude.
 - **Submission:** Prepare posts the official preview into the thread with Confirm submit and Cancel (SUB cases). The card then shows Submitted.
-- **App Home:** queues (needs you, preview ready, submitted awaiting response), today's numbers, Connects balance, Claude spend, source health, number of open issues, active strategies, and help.
+- **App Home (FR-026):** state and problems; buttons to refresh, look for jobs, pause and resume; tiles with the numbers of the day (being worked on, proposals followed, Connects, Claude spend, open issues, jobs found); what waits for Chris; each source with its state, cadence, last and next read; the jobs in a sortable table with a list to choose; a chart and table of the last 24 hours; the newest proposals; help. The page is written anew every five minutes and when it is opened, so an old time on it means that the service has stopped. The green dot next to the app proves nothing, because the manifest sets it to always on.
 - **`/upwork` command:** `status`, `digest`, `analyze <job link>`, `proposals`, `exclude <keyword>`, `pause` and `resume` with an optional workflow; anything else is read as plain words.
 - A redraft edits the existing card and posts the new draft in the thread; it does not create a new card.
 
@@ -861,7 +866,7 @@ Test scope (answered by Chris: minimal, necessary only):
 
 | Test ID | Covers | Phase | Why it is necessary |
 | --- | --- | --- | --- |
-| TST-001 | Policy engine: DISP-001 to DISP-011, score math | 2 | Wrong results silently mis-rank or skip jobs |
+| TST-001 | Policy engine: DISP-001 to DISP-012, score math | 2 | Wrong results silently mis-rank or skip jobs |
 | TST-002 | Money math: economics, BOOST-001 to BOOST-010, Connects reserve, STRAT-001 and STRAT-004 (applicability and parameter validation), ANL-004 guardrails | 2 (ANL-004 in 5) | Wrong results spend Connects or underprice |
 | TST-003 | Submission guard: SUB-001 to SUB-011, write operations unreachable from background code, actor check | 3 | Prevents unapproved writes and double submission |
 | TST-004 | Lane reservation: background pauses and yields to interactive calls | 1 | Chris must never be blocked from submitting |
@@ -962,6 +967,8 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T018 | Job card with folded parts and forms (FR-023, FR-024), sample card, TST-006 | FR-023, FR-024 | SAMPLE POSTED; FORMS NOT TRIED BY CHRIS |
 | P3-T019 | Development out of Slack, private files applied while running, move to another workspace (DEC-040 to DEC-042) | FR-012, FR-013 | WRITTEN; RUNS AFTER THE NEXT BUILD |
 | P3-T020 | Background and voice documents: folders and prompts, first versions from the Upwork profile and past letters, then Chris's originals | FR-025 | FIRST VERSIONS WRITTEN; ORIGINALS WAIT FOR CHRIS |
+| P3-T021 | Home tab with structured status, job table and chart (FR-026) | FR-026 | WRITTEN, ACCEPTED BY SLACK WITH REAL DATA; RUNS AFTER THE NEXT BUILD |
+| P3-T022 | Marketplace categories as a source (DEC-043) and the pay limits (DEC-044, DISP-012), TST-001 extended | FR-001, FR-003 | WRITTEN, SEARCHES TRIED BY HAND; RUNS AFTER THE NEXT BUILD |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
 
@@ -1047,3 +1054,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 8 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's second message of the day (SRC-012): independent workflows (AR-014), AI issue log (FR-019), actions from plain Slack messages (FR-020, AR-015 supersedes AR-003 and AR-012), proposal monitoring (FR-021, MON cases, TST-005) and boosts planned for when the client is active (FR-022, BOOST-011, SUB-014 to SUB-016). SR-003 and SR-007 changed to match. First run of the stack: migrations, Slack, discovery and proposal reading work; the Claude steps wait for an API key | Claude, with Chris |
 | 9 | 0.5 | 2026-12-15 | IN PROGRESS | The job card redesigned around what Chris needs to decide, with forms on the card (SRC-013, FR-023, FR-024, DEC-038, DEC-039, LOOP-013, TST-006); LOOP-003 and LOOP-005 changed to match. With the API key set, triage and assessment run. Paging of the proposal list fixed: Upwork filters pages after cutting them and reports more pages forever | Claude, with Chris |
 | 10 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's fifth message of the day (SRC-014): development leaves Slack (FR-012, FR-013, FR-017 and FR-018 changed; DEC-040 and DEC-041 supersede DEC-017, DEC-029, DEC-030 and DEC-032; most ANL cases, P5-T009 and P5-T010 superseded), a separate workspace (DEC-042), background and voice documents (FR-025), boosts after submission confirmed (ASM-010, DEC-037), all eight strategies accepted | Claude, with Chris |
+| 11 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and requests (SRC-015): experience facts in the private register, pay limits (DEC-044, DISP-012), structured Home tab (FR-026), icons. Discovery measured and widened to whole categories (FR-001, DEC-043). On the first day none of the assessed jobs qualified, mostly because of their pay | Claude, with Chris |

@@ -8,7 +8,7 @@ Status: first version, under test. The plan is [docs/development/upwork-acquisit
 
 Three workflows run on their own and share only the database. Each can be paused without stopping the others.
 
-- **Discovery** reads the personalized feed, title searches and invitations through Upwork's official MCP server.
+- **Discovery** reads whole categories of the marketplace, the personalized feed, title searches and invitations through Upwork's official MCP server.
 - **Analysis** takes each stored job, wherever it came from, through code rules, a quick screen, the full details, an assessment, and a draft that applies one strategy from the catalog. Qualified jobs arrive in Slack as a card, with the draft in its thread.
 - **Proposals** follows what was submitted: status, whether the client opened it, and how active the client is. It suggests what to do, such as adding a boost.
 
@@ -19,7 +19,7 @@ Writing to Upwork always takes two taps. **Prepare on Upwork** creates the offic
 ## Setup
 
 1. Clone the private repository into `private/`, or start from `examples/private/`.
-2. Create a Slack app from `slack-manifest.yaml`, install it, and create an app-level token with `connections:write`.
+2. Create a Slack app from `slack-manifest.yaml`, install it, and create an app-level token with `connections:write`. `assets/slack-app-icon.png` is its icon (Basic Information, Display Information).
 3. Copy `.env.example` to `.env` and fill it in. Without `ANTHROPIC_API_KEY` the service still collects jobs and follows proposals, and the Claude steps wait.
 4. `pnpm install`, then `pnpm auth:upwork` to sign in to Upwork once in the browser.
 5. `docker compose up -d --build`
@@ -28,7 +28,7 @@ Writing to Upwork always takes two taps. **Prepare on Upwork** creates the offic
 
 | Task | How |
 | --- | --- |
-| See the state | `/upwork status`, the app's Home tab, `docker compose logs -f app`, or `http://localhost:8080/health` |
+| See whether it runs, and the jobs it found | The app's Home tab in Slack. It is written anew every five minutes and when opened, so an old time on it means that the service has stopped. Also `/upwork status`, `docker compose logs -f app`, or `http://localhost:8080/health`. The green dot next to the app is always on and proves nothing |
 | Pause and resume | `/upwork pause`, `/upwork resume`, or one workflow: `/upwork pause discovery`. Preparing and submitting still work while paused |
 | Analyze a job | `/upwork analyze <job link>`, or paste the link in a message |
 | Answer or change a suggestion | Open the parts of its card, fill in the fields and tap the save button below them, or reply in its thread |
@@ -49,6 +49,7 @@ Development: `pnpm test` and `pnpm typecheck`.
 
 - `src/`: the service. `workflows/` holds discovery, analysis, proposals and the Slack commands, `policy/` the rules and calculations, `upwork/` and `claude/` the gateways, `slack/` the interface.
 - `test/`: tests for the rules, the money math, the submission guard, the rate lanes and proposal monitoring.
+- `assets/`: the icon of the Slack app.
 - `examples/private/`: the expected layout of the private repository, with made-up values.
 - `private/`: a clone of a separate private repository that holds the policy, evidence register, settings, strategies, and documents about the freelancer's background and voice. It is not part of this repository.
 - `data/`: local-only database backups, Upwork fixtures and OAuth tokens. Never committed.
