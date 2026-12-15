@@ -13,6 +13,7 @@ import { parseDetail, parseProposal, type ProposalState } from '../upwork/parse.
 import type { Notifier, ProposalNotice } from './notifier.ts';
 
 const LISTED_STATUSES = ['Accepted', 'Activated', 'Offered', 'Hired', 'Declined'];
+const PAGE = 25;
 const DETAIL_FRESH_MS = 6 * 3_600_000;
 const ADVICE_BATCH = 8;
 
@@ -43,9 +44,11 @@ export class Proposals {
     for (const status of LISTED_STATUSES) {
       let cursor: Json = {};
       for (let page = 0; page < (synced ? 1 : 10); page++) {
-        const response = await this.upwork.call('account', 'list_freelancer_proposals', 'list', { status, limit: 25, ...cursor });
+        const response = await this.upwork.call('account', 'list_freelancer_proposals', 'list', { status, limit: PAGE, ...cursor });
         for (const { node } of (response.data?.vendorProposals?.edges ?? []) as Json[]) await this.save(node);
-        if (!response.hasMore || !response.next_cursor) break;
+        // Upwork filters each page after cutting it, so pages can be short or empty, and `hasMore` stays true at the end.
+        const total = Number(response.data?.vendorProposals?.totalCount ?? Infinity);
+        if (!response.hasMore || !response.next_cursor || (page + 1) * PAGE >= total) break;
         cursor = { cursor: response.next_cursor };
       }
     }
