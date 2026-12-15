@@ -77,7 +77,8 @@ export class ClaudeGateway {
       from (select cost_usd, (created_at at time zone ${timezone})::date as day from llm_call) c
       where day >= date_trunc('month', ${date}::date)`;
     const budget = claude.monthly_budget_usd;
-    return { today, today_limit: todaysLimit(budget, month - today, daysLeftInMonth(date)), month, month_budget: budget };
+    const daysLeft = claude.no_daily_limit_on === date ? 1 : daysLeftInMonth(date);
+    return { today, today_limit: todaysLimit(budget, month - today, daysLeft), month, month_budget: budget };
   }
 
   /** One structured answer to one request, without tools. */

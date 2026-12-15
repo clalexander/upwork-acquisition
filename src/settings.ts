@@ -75,6 +75,8 @@ export const SettingsSchema = z.object({
   claude: z.object({
     /** For a calendar month. How much of it one day may use is worked out from what is left. */
     monthly_budget_usd: z.number().positive(),
+    /** A date such as 2026-12-15 on which work may use all that is left of the month. */
+    no_daily_limit_on: z.iso.date().optional(),
     steps: z.object({ triage: step, quick_assess: step, assess: step, draft: step, review: step, revise: step, advise: step, command: step }),
   }),
 });
