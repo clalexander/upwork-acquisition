@@ -90,6 +90,15 @@ export interface AssessmentInput {
   soft_downsides: readonly unknown[];
 }
 
+/**
+ * Whether a first, cheap pass leaves enough hope to pay for the full assessment. Its bounds are lower than those of
+ * `decide`, and it ignores the hard gates, because the cheap model is less exact: the full assessment confirms those.
+ */
+export function worthFullAssessment(ratings: Record<Factor, number>, policy: Settings['policy']): boolean {
+  const { score, rating } = policy.full_assessment_from;
+  return totalScore(ratings, policy) >= score && MINIMUM_FACTORS.every((f) => ratings[f] >= rating);
+}
+
 export interface ScoredVerdict extends Verdict {
   score: number;
 }

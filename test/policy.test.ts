@@ -1,7 +1,7 @@
 // TST-001: dispositions and score.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decide, prefilter, totalScore, underpaid, type AssessmentInput } from '../src/policy/score.ts';
+import { decide, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
 import { settings } from './fixtures.ts';
 
 const { policy } = settings;
@@ -76,6 +76,15 @@ test('factor minimums and the threshold skip weak jobs (DISP-006, DISP-007)', ()
   assert.match(withRatings({ credibility: 2, evidence: 5, commercial: 5 }).reason!, /credibility/);
   assert.equal(withRatings({ timing_competition: 1 }).disposition, 'apply');
   assert.match(withRatings({ evidence: 3, commercial: 3, credibility: 3 }).reason!, /threshold/);
+});
+
+test('the cheap first pass drops only jobs that are clearly below the full bounds (DISP-013)', () => {
+  const worth = (ratings: Partial<AssessmentInput['ratings']>) => worthFullAssessment({ ...good.ratings, ...ratings }, policy);
+  assert.ok(worth({}));
+  assert.ok(worth({ evidence: 2, commercial: 2 }), 'below the minimum rating, but close');
+  assert.ok(!worth({ commercial: 1.5 }));
+  assert.ok(worth({ timing_competition: 0 }), 'timing has no minimum');
+  assert.ok(!worth({ evidence: 2, commercial: 2, credibility: 2, timing_competition: 2, value_stability: 2, arrangement: 2 }), 'score too low');
 });
 
 test('conditions outrank downsides, and an AI gap is only ever a condition (DISP-008 to DISP-010)', () => {

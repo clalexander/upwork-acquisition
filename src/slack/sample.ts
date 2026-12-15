@@ -50,6 +50,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
   const rating = (value: number, why: string) => ({ rating: value, why });
   const assessment: AssessmentRow = {
     version: 1,
+    step: 'assess',
     score: 87,
     disposition: 'conditional_apply',
     reason: null,
@@ -77,6 +78,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
         value_stability: rating(3.5, 'Two months, with a chance of more'),
         arrangement: rating(4, 'Remote, with one weekly call'),
       },
+      delivery: { lead_with: 'chris', why: 'The client wants one senior person to find the cause.' },
       conditions: [
         { question: 'Have you worked with their shop software before?', why: 'The client lists it as a plus', type: 'yes_no', options: [] },
         { question: 'How do you want to start?', why: 'The client asks about the first week', type: 'choose_one', options: ['Paid audit of one week', 'Fix the worst query first', 'Load test first'] },

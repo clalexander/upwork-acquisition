@@ -1,3 +1,4 @@
+import type { Spending } from './claude/budget.ts';
 import type { ClaudeGateway } from './claude/gateway.ts';
 import type { Sql } from './db.ts';
 import { isDay, type SettingsStore } from './settings.ts';
@@ -28,23 +29,21 @@ export interface ServiceState {
   /** Connects kept for plain applications; below this no boost is suggested. */
   connects_reserve: number;
   proposals: number;
-  /** Today's cost of Claude, null without an API key. */
-  spent: number | null;
-  daily_cap: number;
-  alert_at: number;
+  /** Null without an API key. */
+  spending: Spending | null;
   open_issues: number;
 }
 
 /** What the service is doing right now. */
 export async function serviceState(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<ServiceState> {
   const { sql } = store;
-  const { schedule, boost, claude: limits } = settings.current;
-  const [stages, rows, paused, connects, spent, open_issues, [live], found] = await Promise.all([
+  const { schedule, boost } = settings.current;
+  const [stages, rows, paused, connects, spending, open_issues, [live], found] = await Promise.all([
     sql<ServiceState['stages']>`select stage, count(*)::int as n from job where stage not in ('closed', 'monitoring') group by stage order by stage`,
     sql<Omit<SourceState, 'every_minutes' | 'jobs'>[]>`select source, last_run_at, last_success_at, last_error from source_state`,
     pausedWorkflows(sql),
     store.connectsBalance(),
-    claude.spentToday(),
+    claude.spending(),
     claude.issues.openCount(),
     sql`select count(distinct proposal_id)::int as n from proposal_snapshot where observed_at > now() - interval '1 day'`,
     sql`
@@ -56,7 +55,7 @@ export async function serviceState(store: Store, claude: ClaudeGateway, settings
     last_run_at: null, last_success_at: null, last_error: null, ...rows.find((r) => r.source === source),
     source, every_minutes: schedule[`${source}_minutes`][time], jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
   }));
-  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spent: claude.configured ? spent : null, daily_cap: limits.daily_cap_usd, alert_at: limits.alert_usd, open_issues };
+  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues };
 }
 
 export async function statusText(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<string> {
@@ -65,7 +64,7 @@ export async function statusText(store: Store, claude: ClaudeGateway, settings: 
     s.paused.length > 0 ? `:double_vertical_bar: *Paused:* ${s.paused.join(', ')}` : ':satellite_antenna: *Running*',
     `*Jobs:* ${s.stages.map(({ stage, n }) => `${stage.replaceAll('_', ' ')} ${n}`).join(', ') || 'none open'}`,
     `*Proposals followed:* ${s.proposals}   *Connects:* ${s.connects ?? 'unknown'}`,
-    `*Claude today:* ${s.spent === null ? 'no API key' : `$${s.spent.toFixed(2)} of $${s.daily_cap}`}   *Open AI issues:* ${s.open_issues}`,
+    `*Claude:* ${s.spending === null ? 'no API key' : `$${s.spending.today.toFixed(2)} of $${s.spending.today_limit.toFixed(2)} today, $${s.spending.month.toFixed(2)} of $${s.spending.month_budget} this month`}   *Open AI issues:* ${s.open_issues}`,
     `*Last read:* ${s.sources.map((x) => `${x.source} ${clock(x.last_success_at)}, every ${x.every_minutes} min${x.last_error ? ' :warning:' : ''}`).join('; ')}`,
   ].join('\n');
 }

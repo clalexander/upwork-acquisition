@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { StepName } from './claude/gateway.ts';
 import type { Assessment, Draft, Review } from './claude/schemas.ts';
 import type { Sql } from './db.ts';
 import type { ProposalEvent, ProposalEventType } from './policy/proposals.ts';
@@ -41,12 +42,16 @@ export interface JobRow {
   notified_at: Date | null;
 }
 
+/** The cheap first pass, or the full assessment that only promising jobs get. */
+export type AssessmentStep = Extract<StepName, 'quick_assess' | 'assess'>;
+
 export interface AssessmentRow {
   version: number;
   output: Assessment;
   score: number;
   disposition: Disposition;
   reason: string | null;
+  step: AssessmentStep;
 }
 
 /** A draft as stored; `boost_connects` is null until Chris fixes an amount, so live bids decide it. */
@@ -217,10 +222,10 @@ export class Store {
     return (await this.sql`select 1 from application where job_id = ${jobId}`).length > 0;
   }
 
-  async saveAssessment(jobId: string, output: Assessment, verdict: ScoredVerdict, settingsVersion: number): Promise<void> {
+  async saveAssessment(jobId: string, step: AssessmentStep, output: Assessment, verdict: ScoredVerdict, settingsVersion: number): Promise<void> {
     await this.sql`
-      insert into assessment (job_id, version, output, score, disposition, reason, settings_version)
-      values (${jobId}, (select coalesce(max(version), 0) + 1 from assessment where job_id = ${jobId}),
+      insert into assessment (job_id, version, step, output, score, disposition, reason, settings_version)
+      values (${jobId}, (select coalesce(max(version), 0) + 1 from assessment where job_id = ${jobId}), ${step},
         ${json(this.sql, output)}, ${verdict.score}, ${verdict.disposition}, ${verdict.reason}, ${settingsVersion})`;
   }
 

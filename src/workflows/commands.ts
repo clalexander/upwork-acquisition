@@ -205,7 +205,7 @@ export class Commands {
         }),
       action('get_status', 'What the service is doing: queues, sources, Connects, Claude cost and open AI issues.', z.object({}), () => statusText(store, claude, settings)),
       action('report_issue', 'Record a wrong result, or a request that no action can do, so that it can be fixed later.',
-        z.object({ type: z.enum(['reported', 'missing_action']), job_id: z.string().nullable(), about: z.enum(['triage', 'assess', 'draft', 'advise', 'command']).describe('The step that was wrong'), description: z.string() }),
+        z.object({ type: z.enum(['reported', 'missing_action']), job_id: z.string().nullable(), about: z.enum(['triage', 'quick_assess', 'assess', 'draft', 'advise', 'command']).describe('The step that was wrong'), description: z.string() }),
         async ({ type, job_id, about, description }) => {
           const job = job_id ?? command.job_id;
           await claude.issues.record(type, description, { step: about, job_id: job }, { text: command.text, assessment: job ? ((await store.assessment(job)) ?? null) : null, draft: job ? ((await store.draft(job)) ?? null) : null });

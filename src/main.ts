@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { nearLimit } from './claude/budget.ts';
 import { ClaudeGateway } from './claude/gateway.ts';
 import { IssueLog } from './claude/issues.ts';
 import { connect, errorText, getValue, log, migrate, setValue } from './db.ts';
@@ -91,9 +92,9 @@ async function housekeeping(): Promise<boolean> {
     await setValue(sql, 'digest_date', now.date);
     await slack.say(await slack.digest());
   }
-  const spent = await claude.spentToday();
-  if (spent >= settings.current.claude.alert_usd) {
-    await slack.alert(`spend:${now.date}`, `Claude has cost $${spent.toFixed(2)} today; work stops at $${settings.current.claude.daily_cap_usd}.`);
+  const spending = await claude.spending();
+  if (nearLimit(spending)) {
+    await slack.alert(`spend:${now.date}`, `Claude has cost $${spending.today.toFixed(2)} today; background work stops at $${spending.today_limit.toFixed(2)}, so that the month stays within $${spending.month_budget}.`);
   }
   return false;
 }

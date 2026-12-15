@@ -1,18 +1,18 @@
 import { ClaudeUnavailableError, type ClaudeGateway, type StepName } from '../claude/gateway.ts';
 import { LoggedError, type CallTrace } from '../claude/issues.ts';
 import { trusted, untrusted } from '../claude/prompt.ts';
-import { AssessmentSchema, DraftSchema, ReviewSchema, ReviseSchema, TriageSchema, type Draft, type Review } from '../claude/schemas.ts';
+import { AssessmentSchema, DraftSchema, ReviewSchema, ReviseSchema, TriageSchema, type Assessment, type Draft, type Review } from '../claude/schemas.ts';
 import { errorText, log } from '../db.ts';
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { boostPlan, termProblems } from '../policy/money.ts';
-import { decide, prefilter, underpaid } from '../policy/score.ts';
+import { decide, prefilter, underpaid, worthFullAssessment, type AssessmentInput, type Factor, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
-import { REQUESTED_PRIORITY, type AssessmentRow, type DraftRow, type JobRow, type Stage, type Store, type StoredDraft } from '../store.ts';
+import { REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Stage, type Store, type StoredDraft } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type UpworkGateway } from '../upwork/gateway.ts';
-import { parseDetail, tierOf } from '../upwork/parse.ts';
+import { parseDetail, tierOf, withoutText } from '../upwork/parse.ts';
 import type { DraftEditor } from './job-actions.ts';
 import type { Notifier } from './notifier.ts';
 
@@ -24,6 +24,12 @@ const AI_STEPS: Partial<Record<Stage, StepName>> = { triage_queued: 'triage', as
 
 /** Raised when no job can proceed for now; the worker waits instead of counting a failed attempt. */
 class WaitError extends Error {}
+
+const scoreInput = (job: JobRow, output: Assessment): AssessmentInput => ({
+  ...output,
+  facts: { ...output.facts, contract_type: job.contract_type ?? 'hourly' },
+  ratings: Object.fromEntries(Object.entries(output.ratings).map(([factor, { rating }]) => [factor, rating])) as Record<Factor, number>,
+});
 
 /**
  * Takes jobs from "new" to a card in Slack. It only reads its own queue in the database, so it does not
@@ -124,23 +130,14 @@ export class Analysis implements DraftEditor {
     });
   };
 
+  /** A cheap model rates every job first; only a job that could pass gets the full assessment, which costs thirty times as much. */
   assess = async (): Promise<boolean> => {
     const [job] = await this.store.waiting('assess_queued');
     if (!job) return false;
     return this.attempt([job], async () => {
-      const { value: output } = await this.claude.ask('assess', job.id, AssessmentSchema, this.policy.assess, this.describe(job));
-      const ratings = Object.fromEntries(Object.entries(output.ratings).map(([k, v]) => [k, v.rating]));
-      const verdict = decide(
-        {
-          facts: { ...output.facts, contract_type: job.contract_type ?? 'hourly' },
-          ratings: ratings as Parameters<typeof decide>[0]['ratings'],
-          conditions: output.conditions,
-          ai_gaps: output.ai_gaps,
-          soft_downsides: output.soft_downsides,
-        },
-        this.settings.current.policy,
-      );
-      await this.store.saveAssessment(job.id, output, verdict, this.settings.version);
+      const certain = job.priority >= REQUESTED_PRIORITY || job.invitation_uid !== null;
+      let { ratings, verdict } = await this.rate(job, certain ? 'assess' : 'quick_assess');
+      if (!certain && worthFullAssessment(ratings, this.settings.current.policy)) ({ verdict } = await this.rate(job, 'assess'));
       const patch = { disposition: verdict.disposition, score: verdict.score };
       if (verdict.disposition === 'skip') {
         await this.store.advance(job.id, 'assess_queued', 'closed', { ...patch, closed_reason: verdict.reason });
@@ -150,6 +147,14 @@ export class Analysis implements DraftEditor {
       }
     });
   };
+
+  private async rate(job: JobRow, step: AssessmentStep): Promise<{ ratings: AssessmentInput['ratings']; verdict: ScoredVerdict }> {
+    const { value: output } = await this.claude.ask(step, job.id, AssessmentSchema, this.policy.assess, this.describe(job));
+    const input = scoreInput(job, output);
+    const verdict = decide(input, this.settings.current.policy);
+    await this.store.saveAssessment(job.id, step, output, verdict, this.settings.version);
+    return { ratings: input.ratings, verdict };
+  }
 
   draft = async (): Promise<boolean> => {
     const [job] = await this.store.waiting('draft_queued');
@@ -248,16 +253,16 @@ export class Analysis implements DraftEditor {
           and not exists (select 1 from user_action a where a.job_id = job.id and a.type = 'skip'))`;
     const changed = { opened: 0, closed: 0 };
     for (const job of jobs) {
-      const { output } = (await this.store.assessment(job.id))!;
-      const ratings = Object.fromEntries(Object.entries(output.ratings).map(([k, v]) => [k, v.rating])) as Parameters<typeof decide>[0]['ratings'];
-      const verdict = decide({ ...output, facts: { ...output.facts, contract_type: job.contract_type ?? 'hourly' }, ratings }, policy);
+      const { output, step } = (await this.store.assessment(job.id))!;
+      const verdict = decide(scoreInput(job, output), policy);
       const patch = { disposition: verdict.disposition, score: verdict.score };
       if (verdict.disposition === 'skip' && job.stage === 'awaiting_user' && job.priority < REQUESTED_PRIORITY) {
         await this.store.advance(job.id, 'awaiting_user', 'closed', { ...patch, closed_reason: `settings change: ${verdict.reason}` });
         await this.notifier.card(job.id);
         changed.closed++;
       } else if (verdict.disposition !== 'skip' && job.stage === 'closed') {
-        await this.store.advance(job.id, 'closed', 'draft_queued', { ...patch, closed_reason: null });
+        // The cheap first pass is not enough to write a proposal on.
+        await this.store.advance(job.id, 'closed', step === 'assess' ? 'draft_queued' : 'assess_queued', { ...patch, closed_reason: null });
         changed.opened++;
       }
     }
@@ -320,14 +325,14 @@ export class Analysis implements DraftEditor {
   }
 
   private describe(job: JobRow): string {
-    const { url, description, ...summary } = job.summary;
+    const { url, title, description, ...summary } = job.summary;
     const parts = [
       trusted('timing', {
         published_at: job.published_at,
         hours_since_posting: job.published_at ? Math.round((Date.now() - job.published_at.getTime()) / 360_000) / 10 : null,
         invited_by_client: job.invitation_uid !== null,
       }),
-      untrusted('job', { title: job.title, description: job.detail?.description || description, listing: summary, upwork_detail: job.detail?.raw ?? null }),
+      untrusted('job', { title: job.title, description: job.detail?.description || description, listing: summary, upwork_detail: job.detail ? withoutText(job.detail.raw) : null }),
     ];
     if (job.detail?.screening_questions?.length) parts.push(untrusted('screening_questions', job.detail.screening_questions));
     if (job.facts.length > 0) parts.push(trusted('facts_confirmed_by_chris', job.facts));

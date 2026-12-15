@@ -8,7 +8,7 @@ const PAGE_SIZE = 10;
 const MAX_FEED_PAGES = 3;
 const MAX_SEARCH_PAGES = 2;
 /** After downtime the feed and the marketplace are read further back, up to the recency window. */
-const MAX_CATCH_UP_PAGES = 12;
+const MAX_CATCH_UP_PAGES = 30;
 /** Upwork puts promoted jobs first whatever their age, so a few known jobs do not mean that the rest is known. */
 const PROMOTED_ROWS = 2;
 

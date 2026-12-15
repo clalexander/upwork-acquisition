@@ -204,6 +204,13 @@ export function parseDetail(response: Json): JobDetail {
   };
 }
 
+/** A stored `get` response without the title and description, which are kept separately, and without download links. */
+export function withoutText(raw: Json): Json {
+  const { content, ...posting } = raw.data?.marketplaceJobPosting ?? {};
+  const attachments = Array.isArray(raw.attachments) ? raw.attachments.map((a: Json) => a.fileName) : raw.attachments;
+  return { ...raw, data: { ...raw.data, marketplaceJobPosting: posting }, attachments };
+}
+
 function withoutNoise(value: unknown): any {
   if (Array.isArray(value)) return value.map(withoutNoise);
   if (value === null || typeof value !== 'object') return typeof value === 'string' ? stripTags(value) : value;

@@ -1,3 +1,4 @@
+import { nearLimit, type Spending } from '../claude/budget.ts';
 import { JOB_LISTS, type Funnel, type JobList, type Period, type ServiceState, type SourceState } from '../report.ts';
 import type { ApplicationRow, JobRow, Stage } from '../store.ts';
 import type { ProposalState } from '../upwork/parse.ts';
@@ -5,7 +6,7 @@ import { SOURCES, type Source } from '../workflows/runner.ts';
 import { competition, proposalUrl, range, VERDICTS } from './job-card.ts';
 import {
   actions, ago, alert, barChart, beside, button, buttonCell, context, escape, fold, heading, linkCell, numberCell, plain, section, slackTime, sortableTable, table, tags, tiles,
-  timeCell, usd, words, type Block, type Cell, type Tag,
+  timeCell, usd, words, type Block, type Cell, type Color, type Tag,
 } from './kit.ts';
 
 export interface HomeData {
@@ -47,19 +48,27 @@ const STAGES: Partial<Record<Stage, Tag>> = {
 };
 
 const SOURCE_NAMES: Record<Source, string> = {
-  market: 'Well-paid jobs, all of the marketplace',
+  market: 'New jobs, all of the marketplace',
   feed: 'Your personal Upwork feed',
   search: 'Title searches',
   account: 'Invitations and Connects',
   proposals: 'Your submitted proposals',
 };
 
-function problems({ paused, sources, spent, daily_cap, alert_at }: ServiceState): Block[] {
+function problems({ paused, sources, spending }: ServiceState): Block[] {
   return [
     ...(paused.length > 0 ? [alert('warning', `Paused: ${paused.join(', ')}. Nothing new happens there until you tap Resume.`)] : []),
     ...sources.filter((s) => s.last_error).map((s) => alert('error', `${SOURCE_NAMES[s.source]}: the last read failed. ${escape(s.last_error!)}`)),
-    ...(spent === null ? [alert('error', 'There is no Anthropic API key, so jobs are collected but not judged.')] : []),
-    ...(spent !== null && spent >= alert_at ? [alert('warning', `Claude has cost ${usd(spent)} today. Work stops at ${usd(daily_cap)}.`)] : []),
+    ...(spending === null ? [alert('error', 'There is no Anthropic API key, so jobs are collected but not judged.')] : []),
+    ...(spending && nearLimit(spending) ? [alert('warning', `Claude has cost ${usd(spending.today)} today. Background work stops at ${usd(spending.today_limit)} and goes on tomorrow.`)] : []),
+  ];
+}
+
+function claudeTiles(spending: Spending | null): [string, string, Color][] {
+  if (!spending) return [['Claude', 'no API key', 'red']];
+  return [
+    ['Claude today', `${usd(spending.today)} of ${usd(spending.today_limit)}`, nearLimit(spending) ? 'orange' : 'green'],
+    ['Claude this month', `${usd(spending.month)} of ${usd(spending.month_budget)}`, spending.month >= spending.month_budget ? 'red' : 'green'],
   ];
 }
 
@@ -179,9 +188,8 @@ export function homeBlocks(data: HomeData): Block[] {
         ['Connects', String(state.connects ?? 'unknown'), state.connects === null ? 'gray' : state.connects < state.connects_reserve ? 'orange' : 'green'],
       ],
       [
-        ['Claude today', state.spent === null ? 'no API key' : `${usd(state.spent)} of ${usd(state.daily_cap)}`, state.spent === null ? 'red' : state.spent >= state.alert_at ? 'orange' : 'green'],
+        ...claudeTiles(state.spending),
         ['Open AI issues', String(state.open_issues), state.open_issues > 0 ? 'orange' : 'green'],
-        ['Found in 24 h', String(data.funnel.found), 'blue'],
       ],
     ]),
     ...waitingFold(waiting),

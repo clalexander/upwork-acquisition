@@ -62,6 +62,10 @@ export const AssessmentSchema = z.object({
     value_stability: rating,
     arrangement: rating,
   }),
+  delivery: z.object({
+    lead_with: z.enum(['chris', 'team']).describe('Who the proposal presents as doing the work'),
+    why: z.string().describe('One short sentence about this job and client'),
+  }),
   conditions: z.array(question).describe('Facts only Chris can supply, or instructions only Chris can follow'),
   ai_gaps: z.array(question).describe('AI experience the client wants that the evidence does not document'),
   reasons_to_apply: z.array(z.string()).describe('Up to four short, specific reasons why this job fits Chris, the strongest first'),

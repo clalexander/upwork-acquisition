@@ -12,6 +12,7 @@ export const settings = {
     weights: { evidence: 25, commercial: 25, credibility: 15, timing_competition: 15, value_stability: 10, arrangement: 10 },
     minimum_rating: 3,
     apply_threshold: 70,
+    full_assessment_from: { score: 45, rating: 2 },
     boost_threshold: 80,
     review_threshold: 80,
     max_age_hours: 36,

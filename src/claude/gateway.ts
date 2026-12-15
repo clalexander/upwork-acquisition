@@ -4,11 +4,15 @@ import type { BetaRunnableTool } from '@anthropic-ai/sdk/lib/tools/BetaRunnableT
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import type { z } from 'zod';
 import { errorText, log, type Sql } from '../db.ts';
-import type { SettingsStore } from '../settings.ts';
+import { localTime, type SettingsStore } from '../settings.ts';
+import { daysLeftInMonth, todaysLimit, type Spending } from './budget.ts';
 import { LoggedError, type CallTrace, type IssueLog } from './issues.ts';
 
-export type StepName = 'triage' | 'assess' | 'draft' | 'review' | 'revise' | 'advise' | 'command';
-export type UnavailableType = 'not_configured' | 'daily_cap' | 'api_down';
+export type StepName = 'triage' | 'quick_assess' | 'assess' | 'draft' | 'review' | 'revise' | 'advise' | 'command';
+export type UnavailableType = 'not_configured' | 'budget' | 'api_down';
+
+/** Steps that answer Chris. They may use what is left of the month, so background work never blocks them. */
+const ANSWERS_TO_CHRIS: readonly StepName[] = ['revise', 'command'];
 
 /** Claude cannot be used for now. Work waits instead of failing. */
 export class ClaudeUnavailableError extends Error {
@@ -47,7 +51,7 @@ const MAX_ACTION_ROUNDS = 8;
 
 type Message = Anthropic.Beta.Messages.BetaMessage;
 
-/** The only code that calls Claude: cost recorded, daily cap enforced, every problem logged with its context. */
+/** The only code that calls Claude: cost recorded, budget kept, every problem logged with its context. */
 export class ClaudeGateway {
   readonly issues: IssueLog;
   private readonly sql: Sql;
@@ -65,11 +69,15 @@ export class ClaudeGateway {
     return this.client !== null;
   }
 
-  async spentToday(): Promise<number> {
-    const [row] = await this.sql`
-      select coalesce(sum(cost_usd), 0)::float8 as total from llm_call
-      where (created_at at time zone ${this.settings.current.timezone})::date = (now() at time zone ${this.settings.current.timezone})::date`;
-    return row.total;
+  async spending(): Promise<Spending> {
+    const { timezone, claude } = this.settings.current;
+    const { date } = localTime(timezone);
+    const [{ today, month }] = await this.sql`
+      select coalesce(sum(cost_usd) filter (where day = ${date}::date), 0)::float8 as today, coalesce(sum(cost_usd), 0)::float8 as month
+      from (select cost_usd, (created_at at time zone ${timezone})::date as day from llm_call) c
+      where day >= date_trunc('month', ${date}::date)`;
+    const budget = claude.monthly_budget_usd;
+    return { today, today_limit: todaysLimit(budget, month - today, daysLeftInMonth(date)), month, month_budget: budget };
   }
 
   /** One structured answer to one request, without tools. */
@@ -127,11 +135,14 @@ export class ClaudeGateway {
     if (!this.client) {
       throw new ClaudeUnavailableError('not_configured', 'ANTHROPIC_API_KEY is empty, so nothing can be judged or drafted yet. Add it to .env and run "docker compose up -d".', 5);
     }
-    const { claude } = this.settings.current;
-    if ((await this.spentToday()) >= claude.daily_cap_usd) {
-      throw new ClaudeUnavailableError('daily_cap', `The daily Claude limit of $${claude.daily_cap_usd} is reached. Discovery continues; judging and drafting resume tomorrow.`, 30);
+    const spent = await this.spending();
+    if (spent.month >= spent.month_budget) {
+      throw new ClaudeUnavailableError('budget', `The Claude budget of $${spent.month_budget} for this month is used up. New jobs are still collected, but nothing is judged or drafted until next month or a higher budget.`, 30);
     }
-    const { model, effort } = claude.steps[step];
+    if (spent.today >= spent.today_limit && !ANSWERS_TO_CHRIS.includes(step)) {
+      throw new ClaudeUnavailableError('budget', `Claude has cost $${spent.today.toFixed(2)} today, which is today's share of the monthly budget. New jobs are still collected; judging and drafting go on tomorrow.`, 30);
+    }
+    const { model, effort } = this.settings.current.claude.steps[step];
     const trace: CallTrace = {
       step, job_id: jobId, model, effort, input,
       prompt_hash: createHash('sha256').update(policy).digest('hex').slice(0, 16),

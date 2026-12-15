@@ -28,6 +28,8 @@ export const SettingsSchema = z.object({
     }),
     minimum_rating: z.number().min(0).max(5),
     apply_threshold: z.number(),
+    /** What the cheap first pass must find before the full assessment is worth its cost. */
+    full_assessment_from: z.object({ score: z.number(), rating: z.number().min(0).max(5) }),
     boost_threshold: z.number(),
     review_threshold: z.number(),
     max_age_hours: z.number().positive(),
@@ -71,9 +73,9 @@ export const SettingsSchema = z.object({
     digest_hour: z.number().int().min(0).max(23),
   }),
   claude: z.object({
-    daily_cap_usd: z.number().positive(),
-    alert_usd: z.number().positive(),
-    steps: z.object({ triage: step, assess: step, draft: step, review: step, revise: step, advise: step, command: step }),
+    /** For a calendar month. How much of it one day may use is worked out from what is left. */
+    monthly_budget_usd: z.number().positive(),
+    steps: z.object({ triage: step, quick_assess: step, assess: step, draft: step, review: step, revise: step, advise: step, command: step }),
   }),
 });
 

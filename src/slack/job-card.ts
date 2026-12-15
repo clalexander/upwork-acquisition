@@ -67,6 +67,7 @@ function headline(data: CardData): Block[] {
   if (job.disposition) row.push(VERDICTS[job.disposition]);
   const match = matchTag(data);
   if (match) row.push(match);
+  if (data.assessment?.output.delivery.lead_with === 'team') row.push(['Lead with the team', 'purple']);
   if (job.invitation_uid) row.push(['Invited', 'purple']);
   if (job.contract_type) row.push([job.contract_type === 'hourly' ? 'Hourly' : 'Fixed price', 'blue']);
   if (job.published_at) {
@@ -142,7 +143,7 @@ function matchFold(data: Assessed): Block {
     ...(a.requirements.length > 0
       ? [table([['Requirement', 'Importance', 'Support'], ...a.requirements.slice(0, 15).map((r) => [r.requirement, r.type, SUPPORT[r.support]])])]
       : []),
-    section(`*The problem*\n${escape(a.summary.problem)}\n*Why now*\n${escape(a.summary.why_now)}`),
+    section(`*The problem*\n${escape(a.summary.problem)}\n*Why now*\n${escape(a.summary.why_now)}\n*Who does the work*\n${a.delivery.lead_with === 'team' ? 'Lead with the team' : 'You personally'}: ${escape(a.delivery.why)}`),
   ]);
 }
 

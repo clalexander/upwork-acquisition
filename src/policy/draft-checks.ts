@@ -4,7 +4,8 @@ export interface CheckableDraft {
   claim_audit: { claim: string; evidence_id: string; level: string }[];
 }
 
-const WORDS = { min: 50, max: 200 };
+/** There is no fixed length. These only catch a letter that says nothing and one that a client would not finish. */
+const WORDS = { min: 50, max: 350 };
 
 /** Style and honesty rules that code can check. An empty list means the draft passes. */
 export function draftProblems(draft: CheckableDraft, evidenceIds: ReadonlySet<string>, clientSetsLength = false): string[] {
@@ -12,9 +13,8 @@ export function draftProblems(draft: CheckableDraft, evidenceIds: ReadonlySet<st
   const letter = draft.cover_letter.trim();
   const all = [letter, ...draft.screening_answers.map((a) => a.answer)].join('\n');
   const words = letter.split(/\s+/).filter(Boolean).length;
-  if (!clientSetsLength && (words < WORDS.min || words > WORDS.max)) {
-    problems.push(`The cover letter has ${words} words; keep it between ${WORDS.min} and ${WORDS.max}.`);
-  }
+  if (!clientSetsLength && words < WORDS.min) problems.push(`The cover letter has only ${words} words, which is too short to show understanding.`);
+  if (!clientSetsLength && words > WORDS.max) problems.push(`The cover letter has ${words} words, which is too long. Keep what the client needs to decide.`);
   if (letter.length > 5000) problems.push('The cover letter is over Upwork\'s 5,000-character limit.');
   if (/—|\s–\s|\s--\s/.test(all)) problems.push('Remove em dashes.');
   if (/\bnot only\b[\s\S]{0,120}\bbut\b/i.test(all)) problems.push('Remove the "not only X, but also Y" construction.');
