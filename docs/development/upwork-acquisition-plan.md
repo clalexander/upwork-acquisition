@@ -20,7 +20,7 @@
 >
 > Current phase: Phases 1 to 3, first run
 >
-> Implementation authorization: all phases, in order, without stopping at acceptance gates; stop only when Chris's input is needed (Chris, 2026-12-15, SRC-011). Commits and pushes, packages for this project and starting the Compose stack are approved (SRC-011, SRC-012). Every Upwork write still needs Chris's tap in Slack
+> Implementation authorization: all phases, in order, without stopping at acceptance gates; stop only when Chris's input is needed (Chris, 2026-12-15, SRC-011). Commits and pushes, packages for this project, and rebuilding and restarting the Compose stack at any time are approved (SRC-011, SRC-012; Chris, 2026-12-15). Every Upwork write still needs Chris's tap in Slack
 >
 > Supersedes: the ChatGPT "Upwork Acquisition Agent v9.1" (instructions only, not a plan)
 
@@ -987,7 +987,7 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T021 | Home tab with structured status, job table and chart (FR-026) | FR-026 | WRITTEN, ACCEPTED BY SLACK WITH REAL DATA; RUNS AFTER THE NEXT BUILD |
 | P3-T022 | Marketplace categories as a source (DEC-043) and the pay limits (DEC-044, DISP-012), TST-001 extended | FR-001, FR-003 | WRITTEN, SEARCHES TRIED BY HAND; RUNS AFTER THE NEXT BUILD |
 | P3-T023 | Monthly budget, first pass, team or Chris, price rubric, searches without pay filters (OR-005, DEC-045, DEC-046, FR-027, FR-028), TST-001 extended, TST-007 | SRC-017 | RUNNING |
-| P3-T024 | Fewer job pages, going on while Upwork refuses them (DEC-048), TST-008; rule on required proof (DEC-049) | SRC-019 | WRITTEN, TRIED ON STORED JOBS; RUNS AFTER THE NEXT BUILD, THE POLICY RULE RUNS |
+| P3-T024 | Fewer job pages, going on while Upwork refuses them (DEC-048), TST-008; rule on required proof (DEC-049) | SRC-019 | RUNNING |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
 
@@ -1077,4 +1077,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 12 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's original guides adapted into the background, voice and policy files (SRC-016, P3-T020). Newer decisions win over the guides: pay limits (DEC-044), the AI experience, no availability in drafts. The build of revision 11 runs | Claude, with Chris |
 | 13 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and the monthly budget (SRC-017): OR-005 changed, first pass (DEC-045, DISP-013), searches without pay filters (DEC-046), team or Chris per job (FR-027), competitive prices (FR-028), no fixed letter length, measured costs replace the estimate, TST-007. With the new price rubric the first job qualified and got a draft and a card. Revision 12 is running, revision 13 waits for a build | Claude, with Chris |
 | 14 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-018: strategies may go down to the rate floor, new evidence entry, no workflow tool inside the service (DEC-047). The build of revision 13 runs. Chris skipped the first qualified job in Slack: too old, and too many required proofs | Claude, with Chris |
-| 15 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-019: job pages are opened late and rarely, and a refusal no longer drops jobs (DEC-048, OR-004, job stages, TST-008); rule on required proof (DEC-049). The eight refused jobs were judged again from their search results; none qualified. Waits for a build | Claude, with Chris |
+| 15 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-019: job pages are opened late and rarely, and a refusal no longer drops jobs (DEC-048, OR-004, job stages, TST-008); rule on required proof (DEC-049). The eight refused jobs were judged again from their search results; none qualified. Built and running since 14:34 ET | Claude, with Chris |
