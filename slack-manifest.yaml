@@ -1,0 +1,33 @@
+display_information:
+  name: Upwork Agent
+  description: Finds, qualifies and drafts Upwork proposals for approval
+features:
+  app_home:
+    home_tab_enabled: true
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+  bot_user:
+    display_name: Upwork Agent
+    always_online: true
+  slash_commands:
+    - command: /upwork
+      description: Control the Upwork agent
+      usage_hint: "status | pause | resume | settings | reload | strategies | exclude <keyword> | reopen <job id>"
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - commands
+      - im:history
+      - im:write
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_home_opened
+      - message.im
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

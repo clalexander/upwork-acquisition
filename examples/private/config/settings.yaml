@@ -1,0 +1,56 @@
+# Example values. This file seeds the settings on the first start.
+timezone: America/New_York
+policy:
+  rate_floor: 50
+  public_rate: 100
+  minimum_hours: 10
+  minimum_hours_at_public_rate: 4
+  weights:
+    evidence: 25
+    commercial: 25
+    credibility: 15
+    timing_competition: 15
+    value_stability: 10
+    arrangement: 10
+  minimum_rating: 3
+  apply_threshold: 70
+  boost_threshold: 80
+  review_threshold: 80
+  max_age_hours: 36
+boost:
+  bands:
+    - { min_score: 80, multiplier: 1, cap: 20 }
+    - { min_score: 85, multiplier: 1.5, cap: 40 }
+    - { min_score: 90, multiplier: 2, cap: 80 }
+  interest_multipliers: [0.5, 0.75, 1, 1.5, 2]
+  budget: null
+  reserve_applications: 10
+  average_base_connects: 14
+  usd_per_connect: 0.15
+upwork:
+  max_calls_per_minute: 6
+  background_calls_per_minute: 4
+  detail_calls_per_minute: 1
+schedule:
+  day_start_hour: 7
+  night_start_hour: 23
+  feed_minutes: { day: 5, night: 30 }
+  search_minutes: { day: 5, night: 30 }
+  account_minutes: { day: 15, night: 30 }
+  proposals_minutes: { day: 60, night: 120 }
+search_titles:
+  - web developer
+  - api integration
+slack:
+  quiet_start_hour: 22
+  quiet_end_hour: 7
+  digest_hour: 8
+claude:
+  daily_cap_usd: 15
+  alert_usd: 10
+  steps:
+    triage: { model: claude-haiku-5-5, effort: low }
+    assess: { model: claude-opus-5-5, effort: high }
+    draft: { model: claude-opus-5-5, effort: high }
+    review: { model: claude-sonnet-5-5, effort: medium }
+    revise: { model: claude-opus-5-5, effort: high }

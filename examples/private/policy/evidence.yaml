@@ -1,0 +1,8 @@
+- id: sample_project
+  title: Sample project
+  supports: What this project proves, in facts a proposal may state.
+  limits: What must not be claimed.
+  portfolio_project_id: "0000000000000000000"
+- id: proposed_approach
+  title: Proposed approach
+  supports: Statements about what the freelancer would do on this job.
