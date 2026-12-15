@@ -274,6 +274,7 @@ export function jobCard(data: CardData): Pages {
       overview({ ...data, draft }),
       ...(a.reasons_to_apply.length > 0 ? [section(`*✅ Why it fits*\n${bullets(a.reasons_to_apply)}`)] : []),
       ...(risks.length > 0 ? [section(`*⚠️ Risks*\n${bullets(risks)}`)] : []),
+      ...(job.detail ? [] : [section('*🔒 Not opened yet*\nUpwork limits how many job pages can be opened, so this comes from the search result. Look at the job before you send: it may have questions, and the Connects cost is unknown.')]),
       ...(draft.problems.length > 0 ? [section(`*🚧 Fix before sending*\n${bullets(draft.problems)}`)] : []),
       ...(draft.output.notes_for_chris ? [section(`*📌 Note*\n${escape(draft.output.notes_for_chris)}`)] : []),
     ],

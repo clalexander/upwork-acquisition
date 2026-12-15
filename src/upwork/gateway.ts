@@ -52,6 +52,9 @@ export class UpworkGateway {
 
   private async send(lane: Lane, tool: string, action: string, params: Json): Promise<Json> {
     const started = Date.now();
+    const opensJob = tool === 'find_jobs' && action === 'get';
+    // Upwork limits how many job pages an account opens, whoever asks, so a refusal never slows down Chris's other actions.
+    const limited = opensJob ? 'detail' : lane;
     try {
       const client = await this.connection();
       const result = await client.callTool(
@@ -59,14 +62,14 @@ export class UpworkGateway {
         undefined,
         { timeout: 60_000 },
       );
-      const body = parseResult(result as Json);
-      this.gate.succeeded(lane);
+      const body = parseResult(result as Json, opensJob);
+      this.gate.succeeded(limited);
       await this.audit(lane, tool, action, started, 'ok', null, body.trace_id ?? null);
       return body;
     } catch (thrown) {
       const error = asUpworkError(thrown);
       if (error.type === 'auth' || error.type === 'network') this.disconnect();
-      const wait = error.type === 'throttled' ? this.gate.throttled(lane, error.retryAfterMs) : 0;
+      const wait = error.type === 'throttled' ? this.gate.throttled(limited, error.retryAfterMs) : 0;
       log('upwork_error', { lane, tool, action, type: error.type, message: error.message.slice(0, 500), wait_ms: wait });
       await this.audit(lane, tool, action, started, error.type, error.message.slice(0, 500), error.body?.trace_id ?? null);
       throw new UpworkError(error.type, error.message, wait, error.body);
@@ -107,7 +110,11 @@ export class UpworkGateway {
 
 const THROTTLE = /JOB_BROWSE_COOLDOWN|rate.?limit|throttl|too many requests|\b429\b/i;
 
-function parseResult(result: Json): Json {
+/**
+ * Returns the body of a tool result or throws. For job pages, Upwork answers PERMISSION both to a private job and to an
+ * account that opened too many; its tool description says it is usually the second, so it counts as a limit.
+ */
+export function parseResult(result: Json, opensJob = false): Json {
   const text: string = (result.content ?? []).map((c: Json) => c.text ?? '').join('\n');
   let body: Json | undefined = result.structuredContent;
   if (!body) {
@@ -119,7 +126,7 @@ function parseResult(result: Json): Json {
   }
   const failed = result.isError || !body || body.error || (body.status && /^(error|failed|denied|forbidden)$/i.test(body.status));
   if (!failed) return body!;
-  if (THROTTLE.test(text)) throw new UpworkError('throttled', text, statedWait(text), body);
+  if (THROTTLE.test(text) || (opensJob && body?.error_code === 'PERMISSION')) throw new UpworkError('throttled', text, statedWait(text), body);
   throw new UpworkError('rejected', String(body?.error?.message ?? body?.message ?? text) || 'Upwork returned no details', 0, body);
 }
 

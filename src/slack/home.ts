@@ -55,10 +55,11 @@ const SOURCE_NAMES: Record<Source, string> = {
   proposals: 'Your submitted proposals',
 };
 
-function problems({ paused, sources, spending }: ServiceState): Block[] {
+function problems({ paused, sources, spending, job_pages_refused_since: refused }: ServiceState): Block[] {
   return [
     ...(paused.length > 0 ? [alert('warning', `Paused: ${paused.join(', ')}. Nothing new happens there until you tap Resume.`)] : []),
     ...sources.filter((s) => s.last_error).map((s) => alert('error', `${SOURCE_NAMES[s.source]}: the last read failed. ${escape(s.last_error!)}`)),
+    ...(refused ? [alert('warning', `Upwork stopped opening job pages ${ago(refused)}. New jobs are still judged from the search results, and opening jobs on upwork.com may fail for you too.`)] : []),
     ...(spending === null ? [alert('error', 'There is no Anthropic API key, so jobs are collected but not judged.')] : []),
     ...(spending && nearLimit(spending) ? [alert('warning', `Claude has cost ${usd(spending.today)} today. Background work stops at ${usd(spending.today_limit)} and goes on tomorrow.`)] : []),
   ];

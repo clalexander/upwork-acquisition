@@ -18,6 +18,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     contract_type: 'hourly',
     client_id: null,
     applied: false,
+    sources: ['market:software'],
     summary: {
       id: SAMPLE_ID, url: '', title: '', description: '', published_at: null, contract_type: 'hourly', budget_min: 90, budget_max: 150, duration: '1 to 3 months',
       engagement: null, experience_level: 'EXPERT', proposals_tier: '5_to_10', proposals_count: 8, applied: false, skills: [], activity: null,

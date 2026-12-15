@@ -111,7 +111,7 @@ export class Proposals {
   /** The job behind a proposal. Job pages are limited, so only fresh proposals get theirs refreshed. */
   private async jobOf(application: ApplicationRow, fresh: boolean): Promise<JobRow> {
     const job = await this.store.ensureMonitored(application.job_id, application.job_title);
-    if (!fresh || (job.detail_at && Date.now() - job.detail_at.getTime() < DETAIL_FRESH_MS)) return job;
+    if (!fresh || (job.detail_at && Date.now() - job.detail_at.getTime() < DETAIL_FRESH_MS) || this.upwork.gate.cooldownLeft('detail') > 0) return job;
     try {
       const response = await this.upwork.call('detail', 'find_jobs', 'get', { id: job.id });
       const detail = parseDetail(response);

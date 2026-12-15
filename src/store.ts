@@ -14,6 +14,12 @@ export type Stage =
 /** Jobs Chris asked for, or was invited to, skip the age limit and go first. */
 export const REQUESTED_PRIORITY = 100;
 
+/** Sources whose rows hold the whole description; the feed only gives the first lines. */
+const FULL_TEXT_SOURCE = /^(search|market):/;
+
+/** Whether the posting can be judged without opening it at Upwork. */
+export const hasFullText = (job: Pick<JobRow, 'detail' | 'sources'>): boolean => job.detail !== null || job.sources.some((s) => FULL_TEXT_SOURCE.test(s));
+
 export interface JobRow {
   id: string;
   url: string;
@@ -24,6 +30,8 @@ export interface JobRow {
   client_id: string | null;
   applied: boolean | null;
   summary: JobSummary;
+  /** Where it was seen, such as `feed` or `market:software`. */
+  sources: string[];
   detail: JobDetail | null;
   detail_at: Date | null;
   stage: Stage;
@@ -130,7 +138,7 @@ export class Store {
         contract_type = coalesce(job.contract_type, excluded.contract_type),
         sources = (select array_agg(distinct s) from unnest(job.sources || excluded.sources) s)
       returning (xmax = 0) as inserted`;
-    await this.observe(row.id, /^(search|market):/.test(source) ? 'search_row' : 'feed_row', source, raw);
+    await this.observe(row.id, FULL_TEXT_SOURCE.test(source) ? 'search_row' : 'feed_row', source, raw);
     return saved.inserted;
   }
 

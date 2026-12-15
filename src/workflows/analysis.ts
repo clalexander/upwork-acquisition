@@ -9,9 +9,9 @@ import { boostPlan, termProblems } from '../policy/money.ts';
 import { decide, prefilter, underpaid, worthFullAssessment, type AssessmentInput, type Factor, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
-import { REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Stage, type Store, type StoredDraft } from '../store.ts';
+import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Stage, type Store, type StoredDraft } from '../store.ts';
 import { termsOf } from '../submission.ts';
-import { UpworkError, type UpworkGateway } from '../upwork/gateway.ts';
+import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
 import { parseDetail, tierOf, withoutText } from '../upwork/parse.ts';
 import type { DraftEditor } from './job-actions.ts';
 import type { Notifier } from './notifier.ts';
@@ -97,17 +97,22 @@ export class Analysis implements DraftEditor {
           insert into triage (job_id, verdict, reason_code, reason) values (${job.id}, ${v.verdict}, ${v.reason_code}, ${v.reason})
           on conflict (job_id) do update set verdict = excluded.verdict, reason_code = excluded.reason_code, reason = excluded.reason, created_at = now()`;
         if (v.verdict === 'reject') await this.store.close(job, 'skip', v.reason_code);
-        else await this.store.advance(job.id, 'triage_queued', 'detail_queued', { priority: Math.max(job.priority, PRIORITY[v.verdict]) });
+        else await this.store.advance(job.id, 'triage_queued', hasFullText(job) ? 'assess_queued' : 'detail_queued', { priority: Math.max(job.priority, PRIORITY[v.verdict]) });
       }
     });
   };
 
+  /**
+   * Opens the job page. Upwork only lets an account open a limited number, so this happens late and for few jobs,
+   * and while Upwork refuses, a job whose whole text is known goes on without it.
+   */
   detail = async (): Promise<boolean> => {
     const [job] = await this.store.waiting('detail_queued');
     if (!job) return false;
     return this.attempt([job], async () => {
       if (!job.detail_at || Date.now() - job.detail_at.getTime() > DETAIL_FRESH_MS) {
-        const response = await this.upwork.call('detail', 'find_jobs', 'get', { id: job.id });
+        const response = await this.open(job);
+        if (!response) return void (await this.store.advance(job.id, 'detail_queued', 'assess_queued'));
         const detail = parseDetail(response);
         await this.store.observe(job.id, 'detail', 'get', response);
         await this.store.patch(job.id, {
@@ -130,14 +135,37 @@ export class Analysis implements DraftEditor {
     });
   };
 
-  /** A cheap model rates every job first; only a job that could pass gets the full assessment, which costs thirty times as much. */
+  /** The response for the job page, or null when Upwork refuses and the search result is enough to go on. */
+  private async open(job: JobRow): Promise<Json | null> {
+    const wait = this.upwork.gate.cooldownLeft('detail');
+    try {
+      if (wait > 0) throw new UpworkError('throttled', 'Upwork is limiting how many job pages it opens.', wait);
+      return await this.upwork.call('detail', 'find_jobs', 'get', { id: job.id });
+    } catch (error) {
+      if (!(error instanceof UpworkError && error.type === 'throttled')) throw error;
+      if (hasFullText(job)) return null;
+      if (job.priority >= REQUESTED_PRIORITY) {
+        await this.notifier.alert('job_pages', `Upwork is not opening job pages right now, so <${job.url}|${job.title}> has to wait. It is tried again by itself.`);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * A cheap model rates every job first, from the search result where that has the whole text. Only a job that could pass
+   * is opened at Upwork and gets the full assessment, which costs thirty times as much.
+   */
   assess = async (): Promise<boolean> => {
     const [job] = await this.store.waiting('assess_queued');
     if (!job) return false;
     return this.attempt([job], async () => {
-      const certain = job.priority >= REQUESTED_PRIORITY || job.invitation_uid !== null;
+      const rated = (await this.store.assessment(job.id)) !== undefined;
+      const certain = rated || job.priority >= REQUESTED_PRIORITY || job.invitation_uid !== null;
       let { ratings, verdict } = await this.rate(job, certain ? 'assess' : 'quick_assess');
-      if (!certain && worthFullAssessment(ratings, this.settings.current.policy)) ({ verdict } = await this.rate(job, 'assess'));
+      if (!certain && worthFullAssessment(ratings, this.settings.current.policy)) {
+        if (!job.detail) return void (await this.store.advance(job.id, 'assess_queued', 'detail_queued'));
+        ({ verdict } = await this.rate(job, 'assess'));
+      }
       const patch = { disposition: verdict.disposition, score: verdict.score };
       if (verdict.disposition === 'skip') {
         await this.store.advance(job.id, 'assess_queued', 'closed', { ...patch, closed_reason: verdict.reason });
@@ -262,7 +290,7 @@ export class Analysis implements DraftEditor {
         changed.closed++;
       } else if (verdict.disposition !== 'skip' && job.stage === 'closed') {
         // The cheap first pass is not enough to write a proposal on.
-        await this.store.advance(job.id, 'closed', step === 'assess' ? 'draft_queued' : 'assess_queued', { ...patch, closed_reason: null });
+        await this.store.advance(job.id, 'closed', step === 'assess' ? 'draft_queued' : 'detail_queued', { ...patch, closed_reason: null });
         changed.opened++;
       }
     }
@@ -334,6 +362,7 @@ export class Analysis implements DraftEditor {
       }),
       untrusted('job', { title: job.title, description: job.detail?.description || description, listing: summary, upwork_detail: job.detail ? withoutText(job.detail.raw) : null }),
     ];
+    if (!job.detail) parts.push(trusted('posting_not_opened', NOT_OPENED));
     if (job.detail?.screening_questions?.length) parts.push(untrusted('screening_questions', job.detail.screening_questions));
     if (job.facts.length > 0) parts.push(trusted('facts_confirmed_by_chris', job.facts));
     return parts.join('\n\n');
@@ -399,6 +428,9 @@ export class Analysis implements DraftEditor {
     return true;
   }
 }
+
+const NOT_OPENED = `The job page was not opened, so this comes from the search result. The client's hires and reviews, the bids, the
+screening questions, the Connects cost and how many people are wanted are unknown. That says nothing against the job or the client.`;
 
 const REVIEW_PROMPT = `You are the client who posted this Upwork job. You have many proposals open and read only the first lines of most of them.
 Judge this one as that client: what makes it stand out, which parts could have been sent to anyone, and what is missing that would make you reply.

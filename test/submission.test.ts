@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { SubmissionService, type SubmissionStore } from '../src/submission.ts';
 import type { ApplicationRow, DraftRow, JobRow, PreviewRow, Stage } from '../src/store.ts';
 import { isAllowed } from '../src/upwork/access.ts';
+import { UpworkError } from '../src/upwork/gateway.ts';
 import { settings } from './fixtures.ts';
 
 const CHRIS = 'U_CHRIS';
@@ -214,6 +215,17 @@ test('a job-view cooldown skips the refresh but not the preview (SUB-002)', asyn
   const t = setup({ cooldown: 60_000 });
   await t.ready();
   assert.equal(t.count('find_jobs get'), 0);
+});
+
+test('a job page that Upwork refuses to open does not stop the preview (SUB-002)', async () => {
+  const t = setup({
+    responses: {
+      'find_jobs get': () => {
+        throw new UpworkError('throttled', 'refused');
+      },
+    },
+  });
+  await t.ready();
 });
 
 test('terms below the floor never reach Upwork', async () => {

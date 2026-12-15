@@ -3,6 +3,7 @@ import { boostPlan, recommendedBoost, termProblems, type LiveBoost, type Terms }
 import { SUBMITTED } from './policy/proposals.ts';
 import type { Settings } from './settings.ts';
 import type { ApplicationRow, DraftRow, JobRow, PreviewRow, PreviewStatus, Stage } from './store.ts';
+import { UpworkError } from './upwork/gateway.ts';
 import { stripTags } from './upwork/parse.ts';
 
 type Json = Record<string, any>;
@@ -83,14 +84,26 @@ export class SubmissionService {
     }
   }
 
+  /** The job page, or null while Upwork refuses to open more of them. */
+  private async openJob(jobId: string): Promise<Json | null> {
+    const { upwork } = this.deps;
+    if (upwork.gate.cooldownLeft('detail') > 0) return null;
+    try {
+      return await upwork.call('interactive', 'find_jobs', 'get', { id: jobId });
+    } catch (error) {
+      if (error instanceof UpworkError && error.type === 'throttled') return null;
+      throw error;
+    }
+  }
+
   private async createPreview(jobId: string, draft: DraftRow): Promise<PrepareResult> {
     const { store, upwork } = this.deps;
     const job = (await store.job(jobId))!;
     const notes: string[] = [];
-    if (upwork.gate.cooldownLeft('detail') > 0) {
+    const fresh = await this.openJob(jobId);
+    if (!fresh) {
       notes.push('The eligibility refresh was skipped because Upwork is limiting job views right now.');
     } else {
-      const fresh = await upwork.call('interactive', 'find_jobs', 'get', { id: jobId });
       const status = fresh.data?.marketplaceJobPosting?.workFlowState?.status;
       if (fresh.applied) return { type: 'unavailable', reason: 'You have already applied to this job.' };
       if (status && status !== 'ACTIVE') return { type: 'unavailable', reason: `The listing is no longer open (${status}).` };

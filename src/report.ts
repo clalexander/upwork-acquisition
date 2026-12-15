@@ -32,13 +32,15 @@ export interface ServiceState {
   /** Null without an API key. */
   spending: Spending | null;
   open_issues: number;
+  /** Since when Upwork refuses to open job pages; null when the last one opened. */
+  job_pages_refused_since: Date | null;
 }
 
 /** What the service is doing right now. */
 export async function serviceState(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<ServiceState> {
   const { sql } = store;
   const { schedule, boost } = settings.current;
-  const [stages, rows, paused, connects, spending, open_issues, [live], found] = await Promise.all([
+  const [stages, rows, paused, connects, spending, open_issues, [live], found, [refused]] = await Promise.all([
     sql<ServiceState['stages']>`select stage, count(*)::int as n from job where stage not in ('closed', 'monitoring') group by stage order by stage`,
     sql<Omit<SourceState, 'every_minutes' | 'jobs'>[]>`select source, last_run_at, last_success_at, last_error from source_state`,
     pausedWorkflows(sql),
@@ -49,13 +51,16 @@ export async function serviceState(store: Store, claude: ClaudeGateway, settings
     sql`
       select split_part(s, ':', 1) as type, count(distinct id)::int as n from job, unnest(sources) s
       where first_seen_at > now() - interval '24 hours' group by 1`,
+    sql<{ since: Date | null }[]>`
+      select min(started_at) as since from upwork_call where tool = 'find_jobs' and action = 'get' and status = 'throttled'
+        and id > coalesce((select max(id) from upwork_call where tool = 'find_jobs' and action = 'get' and status = 'ok'), 0)`,
   ]);
   const time = isDay(settings.current) ? 'day' : 'night';
   const sources = (Object.keys(SOURCES) as Source[]).map((source) => ({
     last_run_at: null, last_success_at: null, last_error: null, ...rows.find((r) => r.source === source),
     source, every_minutes: schedule[`${source}_minutes`][time], jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
   }));
-  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues };
+  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages_refused_since: refused.since };
 }
 
 export async function statusText(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<string> {
