@@ -4,7 +4,7 @@
 >
 > Plan version: 0.5
 >
-> Revision: 12
+> Revision: 13
 >
 > Last updated: 2026-12-15
 >
@@ -156,6 +156,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-014 | Chris, 2026-12-15 (fifth message) | Initiative | A separate Slack workspace only for Chris; boosting after submission has worked for Chris, probably once per proposal, and two taps for it are fine; documents that show Chris's background and voice belong in the private repository; all eight strategies approved; strategies are developed in working sessions, and Slack is reserved for notifications, feedback, approvals and starting workflows, nothing that is part of the development; the ChatGPT agent stays in use as needed until this service replaces it |
 | SRC-015 | Chris, 2026-12-15 (sixth to eighth message) | Initiative | Facts about Chris's experience for the evidence register; two profile claims may be used; jobs whose advertised pay is below two limits are skipped before the assessment; the Home tab shows whether the service runs, its current numbers and the jobs it pulled, with as much structure as possible (tables, colors, folded parts); icons for the Slack workspace and the app |
 | SRC-016 | Chris, 2026-12-15 (ninth message) | Initiative | The original experience, voice, proposal and pricing guides, with the warning that they may be badly outdated and must be adapted; the service may be rebuilt; changes to the workspace icons |
+| SRC-017 | Chris, 2026-12-15 (tenth message and a follow-up) | Initiative | Judge for each job and client whether a team fits, and lead with the team or with Chris accordingly; no hard limit on letter length, only not too long, and the style is worked out on live proposals; Claude must fit a fixed monthly budget and stay responsive; the Fortune 50 platform is the BlackGlove work and the fintech product is Swypeless; blockchain jobs only with a strong fit otherwise; a client's stated maximum is not set in stone, though paying more is unlikely, and prices must be competitive without going below the floor |
 
 ## Active Requirements
 
@@ -189,6 +190,8 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | FR-024 | Chris answers on the card itself: open questions as choices where the likely answers are known, otherwise as text; terms, boost, strategy, highlights and interest as fields with their current values. Saving sends only what changed, to the earliest step that needs it | SRC-013 | TST-006; walkthrough | ACTIVE |
 | FR-025 | The assessment and the writing use documents about Chris from the private repository: `background/` for facts, each with its limits and its file name as evidence ID, and `voice/` for how Chris writes | SRC-014 | Prompt content on load; first real drafts | ACTIVE |
 | FR-026 | The Home tab shows, in structured form, whether the service runs (state, problems, each source with its last and next read), current numbers, what waits for Chris, the jobs it pulled with result, score, pay and reason in a table that can be sorted, a chart of the last 24 hours, and the newest proposals. From it Chris can refresh, look for jobs now, pause, resume, and have any job assessed | SRC-015 | Slack accepts the page with real data; walkthrough | ACTIVE |
+| FR-027 | Each assessment says whether the proposal leads with Chris or with a team, and why; the draft follows it and the card shows it. Others do part of the work only with the client's agreement, and hourly time is only ever Chris's own (Upwork Help Center) | SRC-017 | First real drafts | ACTIVE |
+| FR-028 | Prices aim at what this client would probably accept, judged from the whole posting and the client's record. The stated maximum is a strong hint, not a limit; the rate floor never moves | SRC-017 | First real drafts; TST-002 for the floor | ACTIVE |
 
 ### Domain and Data Requirements
 
@@ -236,7 +239,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | OR-002 | Work is triggered per job as data arrives, not as whole-pipeline runs | SRC-002 | Architecture review | ACTIVE |
 | OR-003 | Target: strong jobs notified within ~10 minutes of appearing in the feed during the day, p50 (confirm after Phase 1) | SRC-002 | Latency metric in digest | ACTIVE |
 | OR-004 | Upwork calls stay within a configured global budget, honor `JOB_BROWSE_COOLDOWN`, never retry in bursts, and stop a lane on persistent throttling | SRC-004 | Call audit; 48 h run | ACTIVE |
-| OR-005 | Claude spend has a daily cap ($15/day hard stop, alert at $10, Chris 2026-12-14); reaching it pauses Claude steps (discovery continues) and alerts | Goal 2, SRC-008 | Simulated cap test | ACTIVE |
+| OR-005 | Claude stays within a monthly budget (setting `claude.monthly_budget_usd`). A day may use up to twice an even share of what is left of the month; at 80% of that Chris is told, at 100% background steps wait until the next day while discovery continues. Steps that answer Chris may use the rest of the month. Replaces the daily cap of 2026-12-14 (revision 13) | Goal 2, SRC-008, SRC-017 | TST-007 | ACTIVE |
 | OR-006 | Health alerts for expired Upwork auth, stalled pollers, persistent throttling, Claude errors and budget cap | SRC-002 | Simulated failures | ACTIVE |
 | OR-007 | After downtime or a restart, discovery resumes from the last high-water mark (capped at 36 hours) | SRC-003 | Restart test | ACTIVE |
 | OR-008 | Background Upwork use never blocks Chris's actions: an interactive lane has priority and reserved headroom, background lanes pause while an interactive action runs, and background detail fetches stay far below the browse throttle | SRC-007 | TST-004; audit shows no throttled interactive call | ACTIVE |
@@ -266,7 +269,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | --- | --- | --- | --- | --- |
 | TR-001 | Each phase's test scope is set by Chris before that phase starts | SRC-005 | Answered: minimal, necessary only (SRC-007) | ACTIVE |
 | TR-002 | Build, typecheck, lint and format run at phase gates even though V1 code is not reviewed closely | SRC-005 | Gate evidence | ACTIVE |
-| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation, TST-005 proposal monitoring rules (revision 8), TST-006 job card and form (revision 9). Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
+| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation, TST-005 proposal monitoring rules (revision 8), TST-007 Claude budget (revision 13), TST-006 job card and form (revision 9). Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
 
 ### Process Requirements
 
@@ -343,7 +346,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | Q-005 | Test scope per phase | Required per phase | Chris | Each phase | ANSWERED: minimal, necessary only (TR-003) |
 | Q-006 | Current availability for drafts | Drafts must not invent availability | Chris | Later | DEFERRED by Chris. Drafts omit availability claims; screening questions about availability are marked for Chris |
 | Q-007 | Repository name, visibility and creator | Phase 0 needs a home | Chris | Phase 0 | ANSWERED: `upwork-acquisition`, public, created by the agent acting as Chris |
-| Q-008 | Daily Claude spend cap | Budget guard | Chris | Phase 2 | ANSWERED: $15/day hard stop, alert at $10 |
+| Q-008 | Daily Claude spend cap | Budget guard | Chris | Phase 2 | ANSWERED: a monthly budget since revision 13 (OR-005); before that a daily cap |
 | Q-009 | Boost budget and base reserve | Boost ceiling | Chris | Phase 2 | ANSWERED: no specific boost budget; per-score caps apply (BOOST-006). Base reserve defaults to 10 applications' worth (setting) |
 | Q-010 | Slack workspace and app | Phase 1 needs tokens | Chris | Phase 1 | ANSWERED: Synaptech workspace; Chris creates the app; messages go to Chris directly (default) or a private channel. Since 2026-12-15 a separate workspace only for Chris |
 | Q-011 | The repository is public. Where do the private files live: policy prose, evidence register, settings seed, strategy context and real Upwork fixtures? Options: (a) a private companion repository cloned into a gitignored folder and mounted into the container (recommended: versioned and private); (b) a local folder outside git, backed up with the database; (c) in the public repository | The v9 policy includes the rate floor, pricing bands, boost rules, the Upwork org ID, a past contract ID, portfolio IDs and claim restrictions; fixtures contain client data and client feedback comments. This plan also states the rate floor, minimum engagement and boost caps, so it would move to the private location too, or have those numbers replaced by references to the settings seed | Chris | Phase 0 | ANSWERED: (a), a private companion repository, together with the local database. Real Upwork data stays local only (SR-011); this plan stays in the public repository with policy numbers replaced by setting names (DEC-028) |
@@ -408,7 +411,7 @@ flowchart LR
     PRO["Proposals: sync, watch, advise"] <--> DB
     CMD["Commands: Chris's messages to actions"] <--> DB
     DIS & ANA & PRO --> GW[Upwork gateway: lanes, reservation, allowlists]
-    ANA & PRO & CMD --> LLM[Claude gateway: structured outputs, caching, daily cap]
+    ANA & PRO & CMD --> LLM[Claude gateway: structured outputs, caching, monthly budget]
     LLM --> ISS[(AI issue log)]
     ANA --> PE[Policy engine and money math]
     PRO --> PE
@@ -434,7 +437,7 @@ Components:
 - **AI issue log**: every problem of a Claude step, with its context (FR-019).
 - **Strategy aggregates** (Phase 5): a script that computes market and outcome numbers from the database for working sessions on strategies.
 - **Strategy store**: loads and validates `strategies/*.md` (front matter against the JSON Schema), and keeps the last good set if a file is invalid.
-- **Claude gateway**: the only code that calls Anthropic. Structured outputs validated against schemas, prompt caching of the static policy prefix, refusal fallback, usage and cost per call, daily cap.
+- **Claude gateway**: the only code that calls Anthropic. Structured outputs validated against schemas, prompt caching of the static policy prefix, refusal fallback, usage and cost per call, monthly budget (OR-005).
 - **Policy engine and money math**: pure functions for gates, score, disposition, economics, Connects, boost ceiling, strategy applicability, parameter validation, analysis guardrails and draft checks. No I/O.
 - **Slack adapter and action handlers**: render cards, threads, modals and App Home; receive button presses, modal submissions, thread replies and `/upwork` commands; check that the actor is Chris.
 - **Submission service**: the only code that calls Upwork write operations, reachable only from action handlers.
@@ -489,6 +492,8 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 | DEC-042 | A separate Slack workspace for the service. On a start in another workspace, undecided jobs are posted again there | Slack cannot hide an installed app from other members, and only a separate workspace keeps others out | Staying in the Synaptech workspace, where others can find the app but get no messages or actions from it | One more workspace to open on each device; the free plan shows the last 90 days of messages, while the database keeps everything | Chris wants other people to take part |
 | DEC-043 | Whole marketplace categories are read on every turn (setting `market_searches`), newest first, with the pay filters that Upwork offers; the title searches stay as a second net | A check on 2026-12-15 found only 5 of the 30 newest better-paid jobs of three such searches in the database. A title search matches title words only, takes its turn every 100 minutes, and mostly returns jobs that are days old | More titles; a full-text `query` search, which ranks by meaning and is not a complete list | About six more calls every five minutes, inside the background budget; more jobs outside Chris's field reach the triage step, which is cheap | Throttling, or triage cost out of proportion |
 | DEC-044 | Advertised pay below two settings closes a job before anything is spent on it (DISP-012). Unknown pay never does, and neither do jobs with an invitation or a request from Chris | Chris approved it (SRC-015). It would have saved more than half of the assessments of the first day | Leaving it to the commercial rating | A client who would pay more than advertised is missed | Chris wins or wants such a job |
+| DEC-045 | Every job is first rated by a cheap model with the same rubric and output (`quick_assess`). Only a job that reaches the bounds in `policy.full_assessment_from` gets the full assessment (DISP-013). Invitations and jobs Chris asked for skip the first pass | The full assessment was 92% of the cost of the first day. On 80 stored jobs the cheap model agreed with it on every decision, at about 3% of the price | A cheaper model or less effort for every assessment; a shorter output, which would lose what the Home tab and the card show | A good job is lost when the cheap model rates it far too low; both ratings are stored, so this can be measured | The two ratings drift apart, or good jobs turn up among the dropped ones |
+| DEC-046 | The marketplace searches have no pay filter, one search per category | Upwork's filter also hides jobs without a stated budget, and the pay limits (DEC-044) drop badly paid jobs at no cost. Half as many calls per turn, so a turn can come more often | The filters of DEC-043 | More rows to store | A category brings more than two pages per turn |
 | DEC-030 | The service commits accepted strategy changes to the private clone | — | — | — | SUPERSEDED by DEC-041 (revision 10): working sessions edit and commit the files |
 
 ## Domain Model
@@ -632,6 +637,7 @@ Score = Σ (weight × rating ÷ 5) over six factors: evidence 25, commercial 25,
 | DISP-010 | Passes otherwise | `apply` | Yes |
 | DISP-011 | Score ≥ 80 | Adds `boost_consideration` (see BOOST cases) | — |
 | DISP-012 | The highest advertised pay is below `policy.skip_hourly_below`, or at most `policy.skip_fixed_up_to` in total; checked on discovery and again with the job details. Not for invitations and jobs Chris asked for; unknown pay passes | `skip` (pay) | No |
+| DISP-013 | The first pass scores below `policy.full_assessment_from.score`, or rates evidence, commercial, credibility or arrangement below `policy.full_assessment_from.rating`. Its hard gates do not count here. Not for invitations and jobs Chris asked for | Result of the first pass by DISP-005 to DISP-007 | First pass only |
 
 AI override (policy): a perceived AI gap never lowers a rating or causes a skip; it becomes a condition (DISP-008). The assessment schema records AI gaps separately so code can enforce this.
 
@@ -734,13 +740,14 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | Source | Operation | Day (07:00–23:00 ET) | Night (23:00–07:00 ET) | Paging Rule | Lane |
 | --- | --- | --- | --- | --- | --- |
 | `feed` | `find_jobs smart_search` `mode=most_recent`, `from_date = high-water mark − 30 min`, `limit=10` | Every 5 min | Every 30 min | Next page only while every row is unseen; max 3 pages per tick | discovery |
-| `search:<category>` | `find_jobs search` `title=<1–3 words>`, `sort=recency`, `limit=10`, `include_full_details=true` | Rotate ~16 categories, each about every 90 min | One category per 30-min tick | Page 2 only if page 1 is all unseen; max 2 | discovery |
+| `market:<name>` | `find_jobs search` per category (DEC-043, DEC-046), `sort=recency`, `limit=10`, `include_full_details=true` | All categories every 3 min | Every 30 min | Next page only while at most two rows are known; max 2, or 30 after downtime | discovery |
+| `search:<category>` | `find_jobs search` `title=<1–3 words>`, `sort=recency`, `limit=10`, `include_full_details=true` | One title per 15-min tick, in rotation | One category per 30-min tick | Page 2 only if page 1 is all unseen; max 2 | discovery |
 | detail | `find_jobs get` | On demand, priority: invitation > strong > plausible, newest first; ≤ 1/min | Same | — | detail |
 | account | `get_freelancer_dashboard check` | Every 15 min | Every 30 min | — | account |
 | invitations | `list_freelancer_proposals invitations` | When the dashboard shows new invitations | Same | — | account |
 | proposals | `list_freelancer_proposals list` (plus other statuses as needed) | Every 60 min | Every 120 min | Follow cursor until known rows | account |
 | profile and exemplars | `get_profile`; `list_freelancer_proposals` Offered/Hired | Daily / weekly | — | — | account |
-| rate insights | `get_rate_insights` for key categories | During analysis runs | — | — | account |
+| rate insights | `get_rate_insights` for key categories | Not available: the tool answers client accounts only (checked 2026-12-15) | — | — | — |
 | Chris's actions | SR-007 operations | On demand | On demand | — | interactive |
 
 ### Rate Reservation (OR-008)
@@ -767,7 +774,8 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | Step | Workflow | Default Model | Effort | Input | Output (schema-validated) | Trigger |
 | --- | --- | --- | --- | --- | --- | --- |
 | Triage | Job pipeline | `claude-haiku-5-5` | low | Up to 10 job rows from one discovery page + triage rubric (cached) | Per job: `verdict`, `reason_code`, `reason`, `red_flags[]` | New jobs after prefilter |
-| Assess | Job pipeline | `claude-opus-5-5` | high | Job detail, client record, profile and evidence, qualification rubric (cached prefix) | `facts`, `requirements[]`, six `ratings` with rationale, `conditions[]` and `ai_gaps[]` (each a question with its answer type and options), `reasons_to_apply[]`, `soft_downsides[]`, `risks[]`, `summary` (outcome, problem, why now) | Detail fetched for a `plausible` or `strong` job; again on material change, a new fact, or when Chris asks for it |
+| First pass (`quick_assess`) | Job pipeline | `claude-haiku-5-5` | medium | Same as Assess | Same as Assess | Detail fetched for a `plausible` or `strong` job (DEC-045) |
+| Assess | Job pipeline | `claude-opus-5-5` | high | Job detail, client record, profile and evidence, qualification rubric (cached prefix) | `facts`, `requirements[]`, six `ratings` with rationale, `delivery` (Chris or team), `conditions[]` and `ai_gaps[]` (each a question with its answer type and options), `reasons_to_apply[]`, `soft_downsides[]`, `risks[]`, `summary` (outcome, problem, why now) | First pass reached the bounds (DISP-013); invitations; again on material change, a new fact, or when Chris asks for it |
 | Draft (select and apply strategy) | Job pipeline | `claude-opus-5-5` | high | Job, assessment, code-computed `strategy_facts` (effective hourly at the advertised budget, client's comparable paid rates from sampled contracts labeled as a sample, raw bid statistics with units flagged, proposals tier, interviews, invites, hires, minutes since posting, Connects cost and balance, boost ceiling), the applicable strategies (STRAT-001), writing guide, evidence register, exemplar proposals, Chris's facts; a fixed strategy when Chris switched | `strategy_id`, `fit_rationale`, `parameters`, `cover_letter`, `screening_answers[]`, `terms`, `highlights[]` (evidence IDs), `claim_audit[]` | Qualified job; LOOP-002, -003, -005; STRAT-006 re-apply |
 | Client-lens review | Job pipeline | `claude-sonnet-5-5` | medium | Draft, job, typical competing-proposal patterns | `stands_out[]`, `generic_parts[]`, `missing[]`, `verdict` (`send`, `revise`) | Score ≥ 80 (DEC-020) |
 | Revise | Job pipeline | `claude-opus-5-5` | high | Current draft, applied strategy, job, thread history, Chris's reply | `type` (`answer`, `revision`), answer text or revised draft fields | LOOP-001; check or review failure |
@@ -778,22 +786,23 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 
 - Except for the command step (AR-015), requests use structured outputs (`output_config.format`), never forced tool choice. Opus requests set effort explicitly (its default is `medium`), enable server-side refusal fallback, and check `stop_reason` before reading content. Long outputs stream.
 - The static prefix (policy, profile, evidence, writing guide, active strategies) comes first and is cached; per-job content follows. An accepted strategy change changes the prefix once.
-- Draft checks in code: no em dashes; no "not only … but also"; word count in the policy band (80–150 default, up to 200 for complex jobs, client instructions override); every claim in `claim_audit` references an evidence ID at level L0–L2; the opening does not start with title, years, JSS or earnings; no availability statement unless provided (Q-006). A failure triggers one revise call listing the violations.
+- Draft checks in code: no em dashes; no "not only … but also"; word count only against extremes (under 50 or over 350; the writing guide aims for 80 to 200, client instructions override); every claim in `claim_audit` references an evidence ID at level L0–L2; the opening does not start with title, years, JSS or earnings; no availability statement unless provided (Q-006). A failure triggers one revise call listing the violations.
 - Credentials: the container reads `ANTHROPIC_API_KEY` from `.env`. For local scripts outside the container, `ant auth login` also works. If Claude Code warns that its own `/login` is expiring, run `/login` first so Claude Code does not switch to the Console sign-in.
 
-### Cost Estimate (rough, to be replaced by measurements)
+### Cost (measured on 2026-12-15)
 
-Assumptions: 150 new distinct jobs/day; 25 reach assessment; 10 qualify for drafting; 4 score ≥ 80; 5 revisions/day. List prices per MTok: Opus 5.5 $4 / $20, Sonnet 5.5 $2 / $10, Haiku 5.5 $0.10 / $0.50.
+A weekday brings about 145 jobs with a known posting time, of which about 50 pass the pay limits and triage. Average cost per call: triage under $0.001 for ten jobs, first pass $0.003, full assessment $0.09 (three quarters of it output and thinking), draft $0.25.
 
-| Step | Calls/day | Est. cost/day |
+| Step | Calls per weekday | Cost per weekday |
 | --- | --- | --- |
-| Triage | ~15 | < $0.05 |
-| Assess | ~25 | ~$3.80 |
-| Draft with strategy selection (+ check-driven revise) | ~12 | ~$1.80 |
-| Client-lens review | ~4 | ~$0.10 |
-| Revisions from Chris | ~5 | ~$0.75 |
-| Strategy analysis and discussion | Weekly run + replies | ~$0.20 averaged |
-| Total | | ~$6–7/day (~$200/month), under the $15 cap. Main lever: assessment on Sonnet 5.5 saves ~$1.90/day |
+| Triage | ~30 | ~$0.02 |
+| First pass | ~55 | ~$0.17 |
+| Full assessment | ~15 (18 of 64 stored jobs reach the bounds) | ~$1.40 |
+| Draft, review, revisions | ~3 (assumed; no draft came from the workflow yet) | ~$0.90 |
+| Advice and commands | ~5 | ~$0.10 |
+| Total | | ~$2.60, about $70 a month with quieter weekends |
+
+Without the first pass the full assessments alone would cost about $4.50 per weekday. To be checked against `llm_call` after a full week.
 
 ## Slack Interface
 
@@ -867,12 +876,13 @@ Test scope (answered by Chris: minimal, necessary only):
 
 | Test ID | Covers | Phase | Why it is necessary |
 | --- | --- | --- | --- |
-| TST-001 | Policy engine: DISP-001 to DISP-012, score math | 2 | Wrong results silently mis-rank or skip jobs |
+| TST-001 | Policy engine: DISP-001 to DISP-013, score math | 2 | Wrong results silently mis-rank or skip jobs |
 | TST-002 | Money math: economics, BOOST-001 to BOOST-010, Connects reserve, STRAT-001 and STRAT-004 (applicability and parameter validation), ANL-004 guardrails | 2 (ANL-004 in 5) | Wrong results spend Connects or underprice |
 | TST-003 | Submission guard: SUB-001 to SUB-011, write operations unreachable from background code, actor check | 3 | Prevents unapproved writes and double submission |
 | TST-004 | Lane reservation: background pauses and yields to interactive calls | 1 | Chris must never be blocked from submitting |
 | TST-005 | Proposal monitoring: MON-001 to MON-004 and boost timing (BOOST-011) | 3 | Wrong results offer boosts that cannot help, or miss the moment |
 | TST-006 | Job card: an untouched form changes nothing, every input type is read, outdated forms are refused, LOOP-013 routing, and Slack's size limits | 3 | A misread form changes a price or a claim without anyone noticing; a card that is too large is never posted |
+| TST-007 | Claude budget: share of a day, whole month never above the budget | 3 | A mistake costs money or stops the service for days |
 
 No other unit tests in V1. Phase 5 builds an evaluation set for the Claude steps.
 
@@ -921,12 +931,12 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 
 - Goal: jobs flow from discovery to a Slack card with an applied catalog strategy, a boost recommendation and a checked draft. Cards are read-only in this phase (Details works; actions arrive in Phase 3).
 - Gate inside the phase: Chris reviews and approves the rewritten policy files, and the seed strategy catalog is developed with them in a working session, before they are used.
-- Acceptance: over several days, strong jobs are notified within the latency target; Chris rates most strategy choices and drafts usable with light edits; spend under cap; TST-001 and TST-002 pass.
+- Acceptance: over several days, strong jobs are notified within the latency target; Chris rates most strategy choices and drafts usable with light edits; spend within budget; TST-001 and TST-002 pass.
 
 | Task ID | Task | Requirements | Status |
 | --- | --- | --- | --- |
 | P2-T001 | Rewrite v9 policy into prose files (profile, qualification, writing, triage), the evidence register and the settings seed, in the private repository; Chris approves | FR-003, AR-010, SR-010 | WRITTEN, NOT RUN |
-| P2-T002 | Claude gateway: structured outputs, caching, refusal fallback, `llm_call` logging, daily cap | AR-003, AR-004, OR-005 | WRITTEN, NOT RUN |
+| P2-T002 | Claude gateway: structured outputs, caching, refusal fallback, `llm_call` logging, monthly budget | AR-003, AR-004, OR-005 | WRITTEN, NOT RUN |
 | P2-T003 | Triage step | FR-003 | WRITTEN, NOT RUN |
 | P2-T004 | Detail queue on the detail lane | OR-001, OR-004 | WRITTEN, NOT RUN |
 | P2-T005 | Assessment step plus DISP-004 to DISP-011 in the policy engine | FR-003, AR-002 | WRITTEN, NOT RUN |
@@ -970,6 +980,7 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T020 | Background and voice documents: folders and prompts, first versions from the Upwork profile and past letters, then Chris's originals | FR-025, SRC-016 | WRITTEN FROM CHRIS'S ORIGINALS; TRIED ON TWO STORED JOBS |
 | P3-T021 | Home tab with structured status, job table and chart (FR-026) | FR-026 | WRITTEN, ACCEPTED BY SLACK WITH REAL DATA; RUNS AFTER THE NEXT BUILD |
 | P3-T022 | Marketplace categories as a source (DEC-043) and the pay limits (DEC-044, DISP-012), TST-001 extended | FR-001, FR-003 | WRITTEN, SEARCHES TRIED BY HAND; RUNS AFTER THE NEXT BUILD |
+| P3-T023 | Monthly budget, first pass, team or Chris, price rubric, searches without pay filters (OR-005, DEC-045, DEC-046, FR-027, FR-028), TST-001 extended, TST-007 | SRC-017 | WRITTEN, FIRST PASS TRIED ON STORED JOBS; CODE RUNS AFTER THE NEXT BUILD, POLICY AND SEARCHES RUN |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
 
@@ -1057,3 +1068,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 10 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's fifth message of the day (SRC-014): development leaves Slack (FR-012, FR-013, FR-017 and FR-018 changed; DEC-040 and DEC-041 supersede DEC-017, DEC-029, DEC-030 and DEC-032; most ANL cases, P5-T009 and P5-T010 superseded), a separate workspace (DEC-042), background and voice documents (FR-025), boosts after submission confirmed (ASM-010, DEC-037), all eight strategies accepted | Claude, with Chris |
 | 11 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and requests (SRC-015): experience facts in the private register, pay limits (DEC-044, DISP-012), structured Home tab (FR-026), icons. Discovery measured and widened to whole categories (FR-001, DEC-043). On the first day none of the assessed jobs qualified, mostly because of their pay | Claude, with Chris |
 | 12 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's original guides adapted into the background, voice and policy files (SRC-016, P3-T020). Newer decisions win over the guides: pay limits (DEC-044), the AI experience, no availability in drafts. The build of revision 11 runs | Claude, with Chris |
+| 13 | 0.5 | 2026-12-15 | IN PROGRESS | Chris's answers and the monthly budget (SRC-017): OR-005 changed, first pass (DEC-045, DISP-013), searches without pay filters (DEC-046), team or Chris per job (FR-027), competitive prices (FR-028), no fixed letter length, measured costs replace the estimate, TST-007. Revision 12 is running, revision 13 waits for a build | Claude, with Chris |
