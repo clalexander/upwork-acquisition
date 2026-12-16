@@ -10,13 +10,13 @@ Three workflows run on their own and share only the database. Each can be paused
 
 - **Discovery** reads whole categories of the marketplace, the personalized feed, title searches and invitations through Upwork's official MCP server.
 - **Analysis** takes each stored job, wherever it came from, through code rules, a quick screen, the full details, an assessment, and a draft that applies one strategy from the catalog. Qualified jobs arrive in Slack as a card that asks one thing at a time.
-- **Proposals** follows what was submitted: status, whether the client opened it, and how active the client is. It suggests what to do, such as adding a boost.
+- **Proposals** follows what was submitted: status, whether the client opened it, and how active the client is. It suggests what to do, such as adding a boost once the client reads proposals.
 
 You steer them from Slack. Write to the app in plain words ("analyze <job link>", "how are my proposals doing?", "skip the Shopify job"), reply in the thread of any message to ask about its job or revise, or use the buttons. Claude turns messages into actions from a fixed list, and none of those actions can write to Upwork. Slack is for notifications, feedback and approvals; strategies, settings and the code are developed outside it, in the files.
 
-Writing to Upwork always takes two taps. **Yes, prepare it** creates the official preview, and **Submit and spend N Connects** confirms that exact preview, once. A boost for a submitted proposal works the same way: **Check boost price**, then **Boost with N Connects**.
+Writing to Upwork always takes two taps. **Yes, prepare it** creates the official preview, and **Submit and spend N Connects** confirms that exact preview, once. No proposal goes out with a boost, because Upwork charges a top place even when the client never looks. The service offers one later, when it sees the client open or answer proposals, and it works the same way: **Check boost price**, then **Boost with N Connects**.
 
-Every message starts with what it wants from you. 🚨 means that waiting costs something, 👉 that a decision waits for you in your own time, and anything else needs nothing. A button is replaced by what you did and what came of it, and the details go to the thread. A job that you engaged with, for example by answering its questions, stays open until you decide: the service only changes its suggestion. Any other job it skips by itself when it stops fitting or when you leave it alone for long enough, and **Reopen** brings it back.
+Every message starts with what it wants from you. 🚨 means that waiting costs something, 👉 that a decision waits for you in your own time, and anything else needs nothing. A button is replaced by what you did and what came of it, and the details go to the thread. A job that you engaged with, for example by answering its questions, stays open until you decide: the service only changes its suggestion. Any other job it skips by itself when it stops fitting or when you leave it alone for long enough, and **Reopen** brings it back. A job that became private can wait for an invitation: it leaves your list, and returns with its draft when the client invites you.
 
 ## Setup
 

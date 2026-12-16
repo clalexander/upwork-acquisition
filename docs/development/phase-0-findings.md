@@ -36,7 +36,7 @@ Found on 2026-12-15 with read-only calls and the tool documentation.
 
 ## Effects on the design
 
-- BOOST-008 applies: the boost amount is set from live bids when Chris taps Prepare, within the ceiling. This takes a first preview without a boost and, when a bid fits, a second one with it. Only the last preview can be confirmed.
+- Until revision 19 of the plan (DEC-054 ended boosts at submission): the boost amount is set from live bids when Chris taps Prepare, within the ceiling. This takes a first preview without a boost and, when a bid fits, a second one with it. Only the last preview can be confirmed.
 - Screening questions are answered in the first draft when `get` lists them. When they only appear at the first Prepare, the service drafts the answers, and Chris taps Prepare again.
 - The service stops accepting a Confirm 20 minutes after the preview, because Upwork documents no expiry.
 - After a Confirm the service reads the proposal list back, so "submitted" never rests on the confirm response alone.
