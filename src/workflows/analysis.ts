@@ -30,6 +30,9 @@ const AI_STEPS: Partial<Record<Stage, StepName>> = { triage_queued: 'triage', as
 /** Raised when no job can proceed for now; the worker waits instead of counting a failed attempt. */
 class WaitError extends Error {}
 
+/** Chris asked for this job or answered something about it, or a client invited them. */
+const isRequested = (job: JobRow): boolean => job.priority >= REQUESTED_PRIORITY;
+
 const scoreInput = (job: JobRow, output: Assessment): AssessmentInput => ({
   ...output,
   facts: { ...output.facts, contract_type: job.contract_type ?? 'hourly' },
@@ -202,7 +205,7 @@ export class Analysis implements DraftEditor {
   }
 
   private async rate(job: JobRow, step: AssessmentStep): Promise<{ ratings: AssessmentInput['ratings']; verdict: ScoredVerdict }> {
-    const { value: judged } = await this.claude.ask(step, job.id, AssessmentSchema, this.policy.assess, this.describe(job));
+    const { value: judged } = await this.claude.ask(step, job.id, AssessmentSchema, this.policy.assess, this.describe(job), { urgent: isRequested(job) });
     const output: Assessment = { ...judged, ratings: { ...judged.ratings, timing_competition: await this.competition(job) } };
     const input = scoreInput(job, output);
     const verdict = decide(input, this.settings.current.policy);
@@ -226,7 +229,8 @@ export class Analysis implements DraftEditor {
       const allowed = fixed ? [fixed] : strategies;
       const context = [this.describe(job), await this.strategyFacts(job, assessment), trusted('assessment', assessment.output), trusted('applicable_strategies', allowed), await this.alreadyNoted(job)];
       const ask = async (extra: string[]) => {
-        const { value: { standing_requests, ...output }, trace } = await this.claude.ask('draft', job.id, WriteSchema, this.policy.write, [...context, ...extra].join('\n\n'));
+        const urgent = isRequested(job) || extra.length > 0;
+        const { value: { standing_requests, ...output }, trace } = await this.claude.ask('draft', job.id, WriteSchema, this.policy.write, [...context, ...extra].join('\n\n'), { urgent });
         return { output, standing_requests, trace };
       };
 
@@ -241,7 +245,7 @@ export class Analysis implements DraftEditor {
       }
       let review: Review | null = null;
       if (assessment.score >= this.settings.current.policy.review_threshold) {
-        ({ value: review } = await this.claude.ask('review', job.id, ReviewSchema, REVIEW_PROMPT, [untrusted('job', job.detail?.description ?? job.summary.description), trusted('proposal', output.cover_letter)].join('\n\n')));
+        ({ value: review } = await this.claude.ask('review', job.id, ReviewSchema, REVIEW_PROMPT, [untrusted('job', job.detail?.description ?? job.summary.description), trusted('proposal', output.cover_letter)].join('\n\n'), { urgent: true }));
         if (review.verdict === 'revise') {
           const { output: better } = await ask([trusted('previous_draft', output), trusted('client_view_of_previous_draft', review)]);
           const left = this.problems(job, better, allowed, assessment);
@@ -273,7 +277,7 @@ export class Analysis implements DraftEditor {
         await this.alreadyNoted(job),
         'Respond to the last message from Chris. Answer if it is a question; return a revision if it asks for a change. Keep the same strategy_id.',
       ];
-      let { value: reply, trace } = await this.claude.ask('revise', job.id, ReviseSchema, this.policy.write, content.join('\n\n'));
+      let { value: reply, trace } = await this.claude.ask('revise', job.id, ReviseSchema, this.policy.write, content.join('\n\n'), { urgent: true });
       await this.noteRequests(job, reply.standing_requests, trace);
       const allowed = strategy ? [strategy] : [];
       if (reply.type === 'revision' && !reply.draft) await this.claude.issues.record('incomplete_output', 'A revision came back without a draft', trace);
@@ -281,7 +285,7 @@ export class Analysis implements DraftEditor {
         let problems = this.problems(job, reply.draft, allowed, assessment);
         if (problems.length > 0) {
           const first = problems;
-          const { value: fixed, trace: second } = await this.claude.ask('revise', job.id, ReviseSchema, this.policy.write, [...content, trusted('your_revision', reply.draft), trusted('fix_these_problems_unless_chris_asked_for_them', problems)].join('\n\n'));
+          const { value: fixed, trace: second } = await this.claude.ask('revise', job.id, ReviseSchema, this.policy.write, [...content, trusted('your_revision', reply.draft), trusted('fix_these_problems_unless_chris_asked_for_them', problems)].join('\n\n'), { urgent: true });
           if (fixed.draft) [reply, problems] = [fixed, this.problems(job, fixed.draft, allowed, assessment)];
           await this.checksFailed(trace, first, problems, second.output);
         }

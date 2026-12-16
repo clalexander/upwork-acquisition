@@ -11,8 +11,10 @@ import { LoggedError, type CallTrace, type IssueLog } from './issues.ts';
 export type StepName = 'triage' | 'quick_assess' | 'assess' | 'draft' | 'review' | 'revise' | 'advise' | 'command';
 export type UnavailableType = 'not_configured' | 'budget' | 'api_down';
 
-/** Steps that answer Chris. They may use what is left of the month, so background work never blocks them. */
-const ANSWERS_TO_CHRIS: readonly StepName[] = ['revise', 'command'];
+export interface AskOptions {
+  /** Chris waits for it, or it finishes work that is already paid for. It may use what is left of the month, not only today's share. */
+  urgent?: boolean;
+}
 
 /** Claude cannot be used for now. Work waits instead of failing. */
 export class ClaudeUnavailableError extends Error {
@@ -82,8 +84,8 @@ export class ClaudeGateway {
   }
 
   /** One structured answer to one request, without tools. */
-  async ask<T>(step: StepName, jobId: string | null, schema: z.ZodType<T>, policy: string, content: string): Promise<Answer<T>> {
-    const { client, trace, request } = await this.begin(step, jobId, policy, content);
+  async ask<T>(step: StepName, jobId: string | null, schema: z.ZodType<T>, policy: string, content: string, { urgent = false }: AskOptions = {}): Promise<Answer<T>> {
+    const { client, trace, request } = await this.begin(step, jobId, policy, content, urgent);
     const started = Date.now();
     let message: Message;
     try {
@@ -113,7 +115,7 @@ export class ClaudeGateway {
 
   /** Lets Claude choose from a fixed set of actions until it has a reply for Chris. */
   async act(jobId: string | null, policy: string, messages: Anthropic.Beta.Messages.BetaMessageParam[], tools: BetaRunnableTool<any>[]): Promise<Answer<string>> {
-    const { client, trace, request } = await this.begin('command', jobId, policy, messages);
+    const { client, trace, request } = await this.begin('command', jobId, policy, messages, true);
     let started = Date.now();
     try {
       const runner = client.beta.messages.toolRunner({ ...request, max_tokens: 16_000, max_iterations: MAX_ACTION_ROUNDS, messages, tools });
@@ -132,7 +134,7 @@ export class ClaudeGateway {
     return { value: trace.output!, trace };
   }
 
-  private async begin(step: StepName, jobId: string | null, policy: string, input: unknown) {
+  private async begin(step: StepName, jobId: string | null, policy: string, input: unknown, urgent: boolean) {
     if (!this.client) {
       throw new ClaudeUnavailableError('not_configured', 'ANTHROPIC_API_KEY is empty, so nothing can be judged or drafted yet. Add it to .env and run "docker compose up -d".', 5);
     }
@@ -140,8 +142,8 @@ export class ClaudeGateway {
     if (spent.month >= spent.month_budget) {
       throw new ClaudeUnavailableError('budget', `The Claude budget of $${spent.month_budget} for this month is used up. New jobs are still collected, but nothing is judged or drafted until next month or a higher budget.`, 30);
     }
-    if (spent.today >= spent.today_limit && !ANSWERS_TO_CHRIS.includes(step)) {
-      throw new ClaudeUnavailableError('budget', `Claude has cost $${spent.today.toFixed(2)} today, which is today's share of the monthly budget. New jobs are still collected; judging and drafting go on tomorrow.`, 30);
+    if (spent.today >= spent.today_limit && !urgent) {
+      throw new ClaudeUnavailableError('budget', `Claude has cost $${spent.today.toFixed(2)} today, which is today's share of the monthly budget. New jobs are still collected, and judging them goes on tomorrow. What you ask for or answer still runs.`, 30);
     }
     const { model, effort } = this.settings.current.claude.steps[step];
     const trace: CallTrace = {

@@ -188,7 +188,7 @@ export class Proposals {
     const cases = await Promise.all(ids.map((id) => this.caseFor(id, batch.filter((e) => e.proposal_id === id), balance)));
     const content = cases.map((c) => [trusted('proposal', c.facts), untrusted('job', c.job)].join('\n')).join('\n\n');
     try {
-      const { value, trace } = await this.claude.ask('advise', null, AdviceSchema, this.policy.advise, content);
+      const { value, trace } = await this.claude.ask('advise', null, AdviceSchema, this.policy.advise, content, { urgent: requested });
       const news: ProposalNews[] = [];
       for (const c of cases) {
         const advice = value.proposals.find((p) => p.proposal_id === c.application.proposal_id);
