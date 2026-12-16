@@ -22,8 +22,22 @@ export function missingParts(draft: Pick<CheckableDraft, 'cover_letter' | 'scree
 /** "I can give this 10 to 15 hours a week", but not "saves you ten hours a week". */
 const OFFERED_HOURS = /\b(?:i am|i'm|i can|i could|i have|i'd|i would|available|availability)\b[^.\n]{0,80}?\b(\d+)(?:\s*(?:to|-|–|or)\s*(\d+))?\+?\s*(?:hours|hrs)\s*(?:per|a|each|\/)\s*week/gi;
 
+const LINK = /(?:https?:\/\/|www\.|\b(?:github|npmjs)\.com\/|\b[\w-]+\.github\.io\b)[^\s<>()[\]"']*/gi;
+const plainLink = (link: string) => link.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[.,;:!?]+$/, '').replace(/\/+$/, '');
+
+export interface DraftRules {
+  evidenceIds: ReadonlySet<string>;
+  /** What the evidence register says Chris can offer. */
+  hours: WeeklyHours | null;
+  /** The links of the evidence register. */
+  links: readonly string[];
+  /** What Chris and the client wrote about this job. A link from there may be used as well. */
+  jobText: string;
+  clientSetsLength: boolean;
+}
+
 /** Style and honesty rules that code can check. An empty list means the draft passes. */
-export function draftProblems(draft: CheckableDraft, evidenceIds: ReadonlySet<string>, hours: WeeklyHours | null, clientSetsLength = false): string[] {
+export function draftProblems(draft: CheckableDraft, { evidenceIds, hours, links, jobText, clientSetsLength }: DraftRules): string[] {
   const problems: string[] = [];
   const letter = draft.cover_letter.trim();
   const all = [letter, ...draft.screening_answers.map((a) => a.answer)].join('\n');
@@ -43,6 +57,9 @@ export function draftProblems(draft: CheckableDraft, evidenceIds: ReadonlySet<st
   if (offered.some((n) => !hours || n < hours.min || n > hours.max)) {
     problems.push(hours ? `Chris offers ${hours.min} to ${hours.max} hours a week. Do not name other numbers.` : 'Do not state weekly hours; the evidence register has none.');
   }
+  const known = new Set([...links, ...(jobText.match(LINK) ?? [])].map(plainLink));
+  const unknown = [...new Set(all.match(LINK) ?? [])].filter((link) => !known.has(plainLink(link)));
+  if (unknown.length > 0) problems.push(`Use only links that the evidence register has, exactly as they stand there: ${unknown.join(', ')}.`);
   for (const c of draft.claim_audit) {
     if (!evidenceIds.has(c.evidence_id)) problems.push(`Claim without a known evidence ID: "${c.claim}" (${c.evidence_id || 'none'}).`);
     if (c.level === 'L3') problems.push(`Unsupported claim: "${c.claim}".`);

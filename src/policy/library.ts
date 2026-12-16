@@ -17,6 +17,8 @@ const EvidenceSchema = z.array(
     certificate_id: z.string().optional(),
     /** How many hours a week a proposal may offer. Only on the entry about availability. */
     weekly_hours: z.strictObject({ min: z.number().positive(), max: z.number().positive() }).optional(),
+    /** Public pages that a letter may link to, such as a repository. */
+    links: z.array(z.url()).optional(),
   }),
 );
 export type Evidence = z.infer<typeof EvidenceSchema>[number];
@@ -121,6 +123,10 @@ export class PolicyLibrary {
 
   get weeklyHours(): WeeklyHours | null {
     return this.content.evidence.find((e) => e.weekly_hours)?.weekly_hours ?? null;
+  }
+
+  get links(): string[] {
+    return this.content.evidence.flatMap((e) => e.links ?? []);
   }
 
   /** Upwork highlight parameters for the chosen evidence, at most four in total. */

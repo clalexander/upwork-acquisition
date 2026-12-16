@@ -96,10 +96,13 @@ test('conditions outrank downsides, and an AI gap is only ever a condition (DISP
 });
 
 test('a draft has no gaps and offers no other hours than the evidence register', () => {
+  const rules = { evidenceIds: new Set<string>(), links: ['https://github.com/someone/tool', 'https://someone.github.io/tool/'], jobText: 'Our site is https://shop.example.com/.', clientSetsLength: false };
   const letter = (text: string) => ({ cover_letter: `${text} ${'word '.repeat(60)}`, screening_answers: [], claim_audit: [] });
-  const problems = (text: string, hours: { min: number; max: number } | null = { min: 10, max: 15 }) => draftProblems(letter(text), new Set(), hours);
+  const problems = (text: string, hours: { min: number; max: number } | null = { min: 10, max: 15 }) => draftProblems(letter(text), { ...rules, hours });
   assert.deepEqual(problems('I can give this 10 to 15 hours a week. It saves you 40 hours a week. We could rebuild the todo app.'), []);
   assert.match(problems('I can give this 40 hours per week.').join(), /10 to 15/);
   assert.match(problems('I am available 10 hours a week.', null).join(), /Do not state weekly hours/);
   for (const gap of ['[Chris: start date]', '[your name]', 'TBD', '{{link}}']) assert.match(problems(`It starts on ${gap}.`).join(), /left to fill in/);
+  assert.deepEqual(problems('The code is at https://github.com/someone/tool, the docs at someone.github.io/tool. I looked at https://shop.example.com.'), []);
+  assert.match(problems('The code is at github.com/someone/other.').join(), /only links.*github.com\/someone\/other/);
 });

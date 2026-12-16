@@ -72,6 +72,11 @@ export class Proposals {
     const busy = job.stage === 'preview_pending' || job.stage === 'preview_ready';
     const moves = job.stage !== 'monitoring' && !busy && (job.stage !== 'closed' || LIVE.includes(application.status));
     if (moves) await this.store.advance(job.id, job.stage, 'monitoring');
+    if (moves && job.stage === 'awaiting_user') {
+      const result = '✅ I see your proposal on Upwork, so it was sent. I follow it from here.';
+      await this.store.patch(job.id, { last_result: result });
+      if (job.slack_ts) await this.notifier.note(job.id, result);
+    }
     const changed = moves || (before !== null && before !== application.status);
     if (changed && job.slack_ts) await this.notifier.card(job.id);
   }

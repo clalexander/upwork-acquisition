@@ -215,7 +215,7 @@ test('a weak job is skipped without asking, unless Chris did something with it (
 
 test('what Chris confirmed about a job supports a claim, but only when they confirmed something', () => {
   const output = { ...data.draft.output, claim_audit: [{ claim: 'Built this before', evidence_id: 'facts_confirmed_by_chris', level: 'L0' }] };
-  const analysis = new Analysis(null as never, null as never, null as never, { evidenceIds: new Set() } as never, { current: settings, version: 1 } as never, null as never);
+  const analysis = new Analysis(null as never, null as never, null as never, { evidenceIds: new Set(), weeklyHours: null, links: [] } as never, { current: settings, version: 1 } as never, null as never);
   const unknown = (facts: string[]) => analysis['problems']({ ...data.job, facts }, output as never, [data.draft.strategy_snapshot], data.assessment).filter((p) => p.includes('evidence ID')).length;
   assert.deepEqual([unknown(['Built this before']), unknown([])], [0, 1]);
 });

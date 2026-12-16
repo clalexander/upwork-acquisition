@@ -405,9 +405,12 @@ export class Store {
     const submitted = Number(node.auditDetails?.createdDateTime?.rawValue);
     const bid = node.terms?.connectsBid;
     const known = await this.application(id);
+    // Chris may also send a draft by hand on Upwork, and then the newest one at that time counts.
     const [draft] = await this.sql`
-      select d.strategy_snapshot from preview p join draft d on d.job_id = p.job_id and d.version = p.draft_version
-      where p.job_id = ${jobId} and p.type = 'proposal' and p.status = 'confirmed' order by p.confirmed_at desc limit 1`;
+      select d.strategy_snapshot from draft d
+      left join preview p on p.job_id = d.job_id and p.draft_version = d.version and p.type = 'proposal' and p.status = 'confirmed'
+      where d.job_id = ${jobId} and (p.preview_id is not null or d.created_at <= ${submitted ? new Date(submitted) : new Date()})
+      order by p.confirmed_at desc nulls last, d.version desc limit 1`;
     await this.sql`
       insert into application (proposal_id, job_id, job_title, status, submitted_at, client_viewed, boosted, connects_bid, payload, strategy)
       values (${id}, ${jobId}, ${stripTags(node.marketplaceJobPosting?.content?.title)}, ${proposalStatus(node)},

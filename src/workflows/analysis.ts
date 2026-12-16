@@ -374,8 +374,11 @@ export class Analysis implements DraftEditor {
   private problems(job: JobRow, output: Draft, allowed: Pick<Strategy, 'id' | 'pricing'>[], assessment: AssessmentRow): string[] {
     const strategy = allowed.find((s) => s.id === output.strategy_id);
     // What Chris said about this job supports a claim as well as the register does.
-    const evidence = job.facts.length > 0 ? new Set([...this.policy.evidenceIds, CHRIS_FACTS]) : this.policy.evidenceIds;
-    const problems = draftProblems(output, evidence, this.policy.weeklyHours, assessment.output.facts.client_sets_proposal_length);
+    const evidenceIds = job.facts.length > 0 ? new Set([...this.policy.evidenceIds, CHRIS_FACTS]) : this.policy.evidenceIds;
+    const problems = draftProblems(output, {
+      evidenceIds, hours: this.policy.weeklyHours, links: this.policy.links, jobText: [job.detail?.description || job.summary.description, ...job.facts].join('\n'),
+      clientSetsLength: assessment.output.facts.client_sets_proposal_length,
+    });
     problems.push(...termProblems(termsOf({ output }), this.settings.current.policy, strategy?.pricing));
     if (allowed.length > 0 && !strategy) problems.push(`strategy_id must be one of: ${allowed.map((s) => s.id).join(', ')}.`);
     return problems;
