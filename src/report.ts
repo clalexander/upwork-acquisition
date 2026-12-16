@@ -1,9 +1,10 @@
 import type { Spending } from './claude/budget.ts';
 import type { ClaudeGateway } from './claude/gateway.ts';
 import type { Sql } from './db.ts';
-import { isDay, type SettingsStore } from './settings.ts';
+import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
+import { isDay, type Settings, type SettingsStore } from './settings.ts';
 import type { ApplicationRow, JobRow, Store } from './store.ts';
-import type { ProposalState } from './upwork/parse.ts';
+import { jobUrl, type ProposalState } from './upwork/parse.ts';
 import { pausedWorkflows, SOURCES, type Source, type Workflow } from './workflows/runner.ts';
 
 const clock = (at: Date | null) => (at ? `<!date^${Math.floor(at.getTime() / 1000)}^{time}|${at.toISOString()}>` : 'never');
@@ -99,21 +100,57 @@ export async function funnel(sql: Sql): Promise<Funnel> {
   return { ...(counts as Omit<Funnel, 'closed'>), closed: [...closed] };
 }
 
-export async function digestText(store: Store, claude: ClaudeGateway, settings: SettingsStore, escape: (s: string) => string): Promise<string> {
-  const { sql } = store;
-  const jobs = await funnel(sql);
-  const changes = await sql`
-    select job_title, status, client_viewed from application where updated_at > now() - interval '24 hours' order by updated_at desc limit 10`;
-  const [calls] = await sql`
-    select count(*)::int as total, count(*) filter (where status = 'throttled')::int as throttled from upwork_call where started_at > now() - interval '24 hours'`;
+/** Something that waits for Chris, with the message where they can settle it. */
+export interface Outstanding {
+  ask: string;
+  title: string;
+  urgency: Urgency;
+  since: Date;
+  channel: string | null;
+  ts: string | null;
+  /** Where to go when there is no message. */
+  url: string;
+}
+
+const RANK: Record<Urgency, number> = { now: 0, decide: 1, info: 2 };
+
+/** Everything that waits for Chris, most urgent first: jobs to decide, news about proposals, and problems. */
+export async function outstanding(store: Store, { policy }: Settings): Promise<Outstanding[]> {
+  const [jobs, messages] = await Promise.all([
+    store.sql<JobRow[]>`select * from job where stage in ('awaiting_user', 'preview_ready') order by score desc nulls last limit 15`,
+    store.messages.waiting(),
+  ]);
+  const items = await Promise.all(jobs.map(async (job): Promise<Outstanding | null> => {
+    const [assessment, draft] = await Promise.all([store.assessment(job.id), store.draft(job.id)]);
+    if (!assessment) return null;
+    const { title, urgency } = jobAsk(jobStep(job, assessment, draft), jobUrgency(job, policy));
+    return { ask: title, title: job.title, urgency, since: job.notified_at ?? job.first_seen_at, channel: job.slack_channel, ts: job.slack_ts, url: job.url };
+  }));
   return [
-    '*Last 24 hours*',
-    `Found ${jobs.found}, assessed ${jobs.assessed}, sent to you ${jobs.sent}${jobs.minutes === null ? '' : `, typically ${Math.round(jobs.minutes)} min after discovery`}`,
-    `Closed: ${jobs.closed.map((c) => `${escape(c.reason)} (${c.n})`).join(', ') || 'none'}`,
-    `Proposals changed: ${changes.map((c) => `${escape(c.job_title)} (${c.status}${c.client_viewed ? ', viewed' : ''})`).join('; ') || 'none'}`,
-    `Upwork calls: ${calls.total}, throttled ${calls.throttled}`,
-    await statusText(store, claude, settings),
-  ].join('\n');
+    ...items.filter((i) => i !== null),
+    ...messages.map((m): Outstanding => ({
+      ask: m.purpose ? PURPOSE_ASKS[m.purpose].title : 'Solve a problem', title: m.job_title ?? m.text.slice(0, 150), urgency: m.urgency, since: m.created_at, channel: m.channel, ts: m.ts,
+      url: m.job_id ? jobUrl(m.job_id) : 'https://www.upwork.com/nx/proposals/',
+    })),
+  ].sort((a, b) => RANK[a.urgency] - RANK[b.urgency]);
+}
+
+export interface Summary {
+  state: ServiceState;
+  funnel: Funnel;
+  /** How far back `changes` goes. */
+  hours: number;
+  changes: { job_title: string; status: string; client_viewed: boolean | null }[];
+}
+
+export async function summary(store: Store, claude: ClaudeGateway, settings: SettingsStore, hours: number): Promise<Summary> {
+  const [state, jobs, changes] = await Promise.all([
+    serviceState(store, claude, settings),
+    funnel(store.sql),
+    store.sql<Summary['changes']>`
+      select job_title, status, client_viewed from application where updated_at > now() - ${`${hours} hours`}::interval order by updated_at desc limit 10`,
+  ]);
+  return { state, funnel: jobs, hours, changes: [...changes] };
 }
 
 export interface Period {
@@ -148,12 +185,6 @@ export async function newestProposals(sql: Sql, limit: number): Promise<(Applica
 /** The lists of jobs on the Home tab. */
 export const JOB_LISTS = ['newest', 'in_progress', 'best', 'skipped'] as const;
 export type JobList = (typeof JOB_LISTS)[number];
-
-const WAITING = ['awaiting_user', 'preview_ready'];
-
-export async function jobsWaiting(sql: Sql): Promise<JobRow[]> {
-  return sql<JobRow[]>`select * from job where stage in ${sql(WAITING)} order by score desc nulls last limit 10`;
-}
 
 export async function listJobs(sql: Sql, list: JobList, limit: number): Promise<{ jobs: JobRow[]; total: number }> {
   const which = {

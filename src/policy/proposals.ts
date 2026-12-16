@@ -45,18 +45,65 @@ export function detectEvents(before: ProposalState | null, after: ProposalState)
 
 export const clientIsActive = (events: { type: ProposalEventType }[]): boolean => events.some((e) => ACTIVITY.includes(e.type));
 
-/** Upwork closes the auction after seven days or the first hire. */
+/** Upwork closes the auction seven days after the job is posted, or at the first hire. */
 const AUCTION_MS = 7 * 86_400_000;
+export const auctionEnd = (postedAt: Date): Date => new Date(postedAt.getTime() + AUCTION_MS);
 
-/** Why a boost cannot be added any more, or null when it still can. */
-export function boostClosed(p: { boosted: boolean; posted_at: Date | null }, state: ProposalState, now = Date.now()): string | null {
+/** Why Upwork refused a boost. The bids are the only place where the price of a top slot shows. */
+export interface BoostRefusal {
+  at: string;
+  /** The smallest bid that takes a top slot, when Upwork named one. */
+  needed: number | null;
+  /** The most that Chris's balance allowed at that time. */
+  affordable: number | null;
+  message: string;
+}
+
+/** Reads Upwork's answer to a bid that takes no slot, or to a job without boosts. Null when the refusal is about something else. */
+export function boostRefusal(message: string, now = Date.now()): BoostRefusal | null {
+  const needed = /needs? at least (\d+)/i.exec(message)?.[1];
+  const affordable = /can bid (\d+)/i.exec(message)?.[1];
+  if (!needed && !/boost\w* is (not available|unavailable)/i.test(message)) return null;
+  return { at: new Date(now).toISOString(), needed: needed ? Number(needed) : null, affordable: affordable ? Number(affordable) : null, message: message.slice(0, 600) };
+}
+
+export interface BoostCase {
+  boosted: boolean;
+  posted_at: Date | null;
+  refusal: BoostRefusal | null;
+  balance: number | null;
+}
+
+/** Whether a submitted proposal can still get a boost. */
+export interface BoostState {
+  /** Why not any more, or null. */
+  closed: string | null;
+  /** Why the last price Upwork named is out of reach, or null. Another look at the bids could still help. */
+  too_dear: string | null;
+  ends_at: Date | null;
+}
+
+/** Why Upwork takes no boost for this proposal any more, or null when it still does. */
+export function boostClosed(p: BoostCase, state: ProposalState, now = Date.now()): string | null {
   if (p.boosted) return 'it already has a boost, and Upwork does not let a bid change';
   if (state.status !== SUBMITTED) return `its status is ${state.status}`;
   if (state.viewed) return 'the client has already opened it';
   if (state.hired) return 'the client has already hired someone';
   if (state.job_open === false) return 'the listing is closed';
-  if (p.posted_at && now - p.posted_at.getTime() > AUCTION_MS) return 'boosting ends seven days after the job is posted';
+  if (p.posted_at && now > auctionEnd(p.posted_at).getTime()) return 'boosting ended seven days after the job was posted';
+  if (p.refusal?.needed === null) return 'Upwork does not offer a boost for this job';
   return null;
+}
+
+/** Bids rarely fall, so the last price Upwork named counts until Chris looks again. */
+export function boostState(p: BoostCase, state: ProposalState | null, limit: number, now = Date.now()): BoostState {
+  const needed = p.refusal?.needed ?? 0;
+  const slot = `a top slot needed at least ${needed} Connects`;
+  return {
+    closed: state && boostClosed(p, state, now),
+    too_dear: p.balance !== null && needed > p.balance ? `${slot}, and you have ${p.balance}` : needed > limit ? `${slot}, and the limit for this job is ${limit}` : null,
+    ends_at: p.posted_at && auctionEnd(p.posted_at),
+  };
 }
 
 const REFRESH_MS = 61 * 60_000;

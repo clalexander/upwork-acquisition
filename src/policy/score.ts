@@ -99,6 +99,22 @@ export function worthFullAssessment(ratings: Record<Factor, number>, policy: Set
   return totalScore(ratings, policy) >= score && MINIMUM_FACTORS.every((f) => ratings[f] >= rating);
 }
 
+interface Rated {
+  rating: number;
+  why: string;
+}
+type Ratings = Record<Factor, Rated>;
+
+/** What a new assessment judges differently, with its reasons. */
+export function changedRatings(before: Ratings, after: Ratings): { factor: Factor; before: number; after: number; why: string }[] {
+  return FACTORS.filter((f) => before[f].rating !== after[f].rating).map((factor) => ({ factor, before: before[factor].rating, after: after[factor].rating, why: after[factor].why }));
+}
+
+/** What speaks most against a job. */
+export function weakRatings(ratings: Ratings): (Rated & { factor: Factor })[] {
+  return FACTORS.filter((f) => ratings[f].rating <= 3).map((factor) => ({ factor, ...ratings[factor] }));
+}
+
 export interface ScoredVerdict extends Verdict {
   score: number;
 }

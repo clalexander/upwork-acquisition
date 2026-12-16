@@ -49,7 +49,7 @@ const discovery = new Discovery(store, upwork, settings);
 const analysis = new Analysis(store, upwork, claude, policy, settings, slack);
 const jobs = new JobActions(store, slack, config.slack.userId, analysis);
 const proposals = new Proposals(store, upwork, claude, policy, settings, slack);
-const commands = new Commands({ store, settings, policy, claude, discovery, proposals, jobs, notifier: slack });
+const commands = new Commands({ store, settings, policy, claude, upwork, discovery, proposals, jobs, notifier: slack });
 const submission = new SubmissionService({
   userId: config.slack.userId,
   store,
@@ -74,7 +74,7 @@ const runner = new Runner(sql);
 
 async function readFailed(source: Source, error: unknown, lastSuccess: Date | null, minutes: number): Promise<void> {
   const text = errorText(error).slice(0, 500);
-  if (error instanceof UpworkError && error.type === 'auth') await slack.alert('upwork_auth', text);
+  if (error instanceof UpworkError && error.type === 'auth') await slack.alert('upwork_auth', text, { urgency: 'now' });
   else if (lastSuccess && Date.now() - lastSuccess.getTime() > (minutes + 30) * 60_000) {
     await slack.alert(`stalled:${source}`, `Reading ${source} from Upwork has failed since ${lastSuccess.toISOString()}: ${text}`);
   }
@@ -82,20 +82,45 @@ async function readFailed(source: Source, error: unknown, lastSuccess: Date | nu
 
 function poll(source: Source, tick: () => Promise<void>): Promise<void> {
   const minutes = () => settings.current.schedule[`${source}_minutes`][isDay(settings.current) ? 'day' : 'night'];
-  return runner.poll(source, minutes, tick, (error, lastSuccess, wait) => readFailed(source, error, lastSuccess, wait));
+  const read = async () => {
+    await tick();
+    await slack.resolve('upwork_auth');
+    await slack.resolve(`stalled:${source}`);
+  };
+  return runner.poll(source, minutes, read, (error, lastSuccess, wait) => readFailed(source, error, lastSuccess, wait));
 }
 
-/** The daily digest, and a spend warning when it is needed. */
+/** A summary that could not be sent in time, such as while the computer was off, is dropped. The next one covers it. */
+const SUMMARY_LATE_HOURS = 3;
+
+/** The summaries of the day, and a spend warning when it is needed. */
 async function housekeeping(): Promise<boolean> {
   const now = localTime(settings.current.timezone);
-  if (now.hour >= settings.current.slack.digest_hour && (await getValue<string>(sql, 'digest_date')) !== now.date) {
-    await setValue(sql, 'digest_date', now.date);
-    await slack.say(await slack.digest());
+  const hours = [...settings.current.slack.summary_hours].sort((a, b) => a - b);
+  const due = hours.filter((h) => h <= now.hour).at(-1);
+  const name = `${now.date} ${due}`;
+  if (due !== undefined && now.hour - due < SUMMARY_LATE_HOURS && (await getValue<string>(sql, 'last_summary')) !== name) {
+    await setValue(sql, 'last_summary', name);
+    const first = due === hours[0];
+    // The first one covers the night as well. The later ones are only sent when there is something to say.
+    await slack.summary(first ? 24 : due - hours[hours.indexOf(due) - 1], first);
   }
   const spending = await claude.spending();
-  if (nearLimit(spending)) {
-    await slack.alert(`spend:${now.date}`, `Claude has cost $${spending.today.toFixed(2)} today; background work stops at $${spending.today_limit.toFixed(2)}, so that the month stays within $${spending.month_budget}.`);
+  // From the limit on, the steps that have to wait say so themselves.
+  if (nearLimit(spending) && spending.today < spending.today_limit) {
+    await slack.alert('claude:budget', `Claude has cost $${spending.today.toFixed(2)} today; background work stops at $${spending.today_limit.toFixed(2)}, so that the month stays within $${spending.month_budget}.`, { urgency: 'info' });
   }
+  return false;
+}
+
+const SWEEP_MS = 60_000;
+let sweptAt = 0;
+
+/** Keeps the open messages in Slack true. */
+async function sweep(): Promise<boolean> {
+  if (Date.now() - sweptAt < SWEEP_MS) return false;
+  sweptAt = Date.now();
+  await slack.sweep();
   return false;
 }
 
@@ -124,14 +149,16 @@ async function privateFiles(): Promise<boolean> {
     policy.reload();
     const changed = await settings.load(config.privateDir);
     log('private_files_applied', { settings_version: settings.version, strategies: policy.strategies.length, strategy_problem: policy.strategyProblem });
-    if (policy.strategyProblem) await slack.alert(`strategies:${files}`, `The strategy files have a problem, so the last good ones stay in use: ${policy.strategyProblem}`);
+    await slack.resolve('private_files');
+    if (!policy.strategyProblem) await slack.resolve('strategies');
+    else await slack.alert('strategies', `The strategy files have a problem, so the last good ones stay in use: ${policy.strategyProblem}`);
     if (changed) {
-      const { opened, closed } = await analysis.reevaluate();
-      if (opened + closed > 0) await slack.say(`New settings: ${opened} jobs opened and ${closed} closed by the change.`);
+      const { opened, changed } = await analysis.reevaluate();
+      if (opened + changed > 0) await slack.say(`New settings: ${opened} skipped jobs are assessed again, and ${changed} open cards have a new score.`);
     }
   } catch (error) {
     log('private_files_failed', { error: errorText(error) });
-    await slack.alert(`private_files:${files}`, `A policy or settings file has a problem, so the last good version stays in use: ${errorText(error).slice(0, 500)}`);
+    await slack.alert('private_files', `A policy or settings file has a problem, so the last good version stays in use: ${errorText(error).slice(0, 500)}`);
   }
   return false;
 }
@@ -164,6 +191,7 @@ const running = Promise.all([
   // Chris's messages, which no pause stops.
   runner.work(null, 'command', commands.step),
   runner.work(null, 'housekeeping', housekeeping),
+  runner.work(null, 'sweep', sweep),
   runner.work(null, 'home', home),
   runner.work(null, 'private_files', privateFiles),
 ]);

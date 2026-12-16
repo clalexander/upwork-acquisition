@@ -54,7 +54,8 @@ search_titles:
 slack:
   quiet_start_hour: 22
   quiet_end_hour: 7
-  digest_hour: 8
+  # Hours of the day for a summary. After the first, one is only sent when there is something to say.
+  summary_hours: [8, 18]
 claude:
   daily_cap_usd: 15
   alert_usd: 10

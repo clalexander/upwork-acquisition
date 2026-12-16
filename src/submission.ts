@@ -1,12 +1,17 @@
 import { createHash } from 'node:crypto';
-import { boostPlan, recommendedBoost, termProblems, type LiveBoost, type Terms } from './policy/money.ts';
-import { SUBMITTED } from './policy/proposals.ts';
+import { boostPlan, lateBoostLimit, recommendedBoost, termProblems, type LiveBoost, type Terms } from './policy/money.ts';
+import { boostClosed, boostRefusal, type BoostCase, type BoostRefusal } from './policy/proposals.ts';
 import type { Settings } from './settings.ts';
-import type { ApplicationRow, DraftRow, JobRow, PreviewRow, PreviewStatus, Stage } from './store.ts';
+import type { ApplicationRow, DraftRow, JobRow, PreviewDetails, PreviewRow, PreviewStatus, Stage } from './store.ts';
 import { UpworkError } from './upwork/gateway.ts';
-import { stripTags } from './upwork/parse.ts';
+import { stripTags, type ProposalState } from './upwork/parse.ts';
 
 type Json = Record<string, any>;
+
+/** For a proposal that was submitted so recently that nobody has looked at it yet. */
+const NOT_LOOKED_AT: Omit<ProposalState, 'status'> = {
+  viewed: null, proposals_total: null, proposals_opened: null, shortlisted: null, messaged: null, invites_sent: null, interviewing: null, offered: null, hired: null, job_open: null, computed_at: null,
+};
 
 /** Upwork may not state an expiry, so the Confirm button stops working after this time. */
 const PREVIEW_LIFETIME_MS = 20 * 60_000;
@@ -16,6 +21,10 @@ export interface SubmissionStore {
   draft(id: string): Promise<DraftRow | undefined>;
   application(proposalId: string): Promise<ApplicationRow | undefined>;
   connectsBalance(): Promise<number | null>;
+  boostCase(application: ApplicationRow, job: JobRow): Promise<BoostCase>;
+  proposalStates(proposalId: string, limit: number): Promise<{ state: ProposalState }[]>;
+  saveBoostRefusal(proposalId: string, refusal: BoostRefusal | null): Promise<void>;
+  markBoosted(proposalId: string, connects: number): Promise<void>;
   advance(id: string, from: Stage | Stage[], to: Stage, patch?: Partial<JobRow>): Promise<boolean>;
   savePreview(preview: PreviewRow): Promise<void>;
   preview(id: string): Promise<PreviewRow | undefined>;
@@ -40,7 +49,7 @@ export interface SubmissionDeps {
 }
 
 export type PrepareResult =
-  | { type: 'ready'; preview: PreviewRow; params: Json; balance: number | null; boost: LiveBoost | null; notes: string[] }
+  | { type: 'ready'; preview: PreviewRow }
   | { type: 'questions'; questions: string[] }
   | { type: 'unavailable'; reason: string }
   | { type: 'blocked'; reason: string };
@@ -117,7 +126,17 @@ export class SubmissionService {
     const params = this.proposalParams(jobId, draft);
     const chosen = draft.output.boost_connects;
     let applied: Json = chosen ? { ...params, boost_connects: chosen } : params;
-    let preview = await upwork.call('interactive', 'manage_proposals', 'create', applied);
+    let preview: Json;
+    try {
+      preview = await upwork.call('interactive', 'manage_proposals', 'create', applied);
+    } catch (error) {
+      // A boost that Upwork does not take must not hold up the proposal.
+      const refusal = chosen ? boostRefusal(message(error), this.now()) : null;
+      if (!refusal) throw error;
+      notes.push(refusal.needed ? `No boost: your ${chosen} Connects take no top slot, which needs at least ${refusal.needed} now.` : 'No boost: Upwork does not offer one for this job.');
+      applied = params;
+      preview = await upwork.call('interactive', 'manage_proposals', 'create', applied);
+    }
 
     const answered = new Set(draft.output.screening_answers.map((a) => normalize(a.question)));
     const asked = pick(preview, 'screening_questions');
@@ -149,7 +168,7 @@ export class SubmissionService {
     response: Json,
     params: Json,
     about: Pick<PreviewRow, 'type' | 'job_id' | 'proposal_id' | 'draft_version' | 'connects_base'>,
-    facts: { balance: number | null; boost: LiveBoost | null; notes: string[] },
+    facts: Omit<PreviewDetails, 'params'>,
   ): Promise<PrepareResult> {
     const previewId = pick(response, 'preview_id');
     if (!previewId) {
@@ -164,9 +183,10 @@ export class SubmissionService {
       status: 'ready',
       expires_at: new Date(Math.min(Number.isNaN(stated) ? Infinity : stated, this.now() + PREVIEW_LIFETIME_MS)),
       response,
+      details: { params, ...facts },
     };
     await this.deps.store.savePreview(preview);
-    return { type: 'ready', preview, params, ...facts };
+    return { type: 'ready', preview };
   }
 
   /**
@@ -180,32 +200,43 @@ export class SubmissionService {
     const job = application && (await store.job(application.job_id));
     if (!job) return { type: 'blocked', reason: 'This proposal has not been read from Upwork yet. Try again in a minute.' };
     await store.recordAction(actorId, 'prepare_boost', job.id, { proposal_id: proposalId, connects });
-    if (application.boosted) return { type: 'unavailable', reason: 'This proposal already has a boost, and Upwork does not let a bid change.' };
-    if (application.status !== SUBMITTED) return { type: 'unavailable', reason: `This proposal can no longer be boosted (${application.status}).` };
+    const facts = await store.boostCase(application, job);
+    const [look] = await store.proposalStates(proposalId, 1);
+    // What Upwork said about the price before does not matter here, because this asks for it again.
+    const closed = boostClosed({ ...facts, refusal: null }, look?.state ?? { ...NOT_LOOKED_AT, status: application.status }, this.now());
+    if (closed) return { type: 'unavailable', reason: `Too late for a boost: ${closed}. Nothing was spent.` };
 
-    const balance = await store.connectsBalance();
-    const { limit } = boostPlan({ ...job, boost_timing: 'when_client_active' }, application.strategy?.bidding ?? null, balance, 0, this.deps.settings());
+    const { balance } = facts;
+    const limit = lateBoostLimit(job, application, balance, this.deps.settings());
     const most = connects ?? limit;
-    if (!(most > 0)) return { type: 'blocked', reason: 'The boost limit for this job is 0 Connects, because of its score or the reserve for new proposals. Tell me an amount to use it anyway.' };
+    const refused = async (refusal: BoostRefusal): Promise<PrepareResult> => {
+      await store.saveBoostRefusal(proposalId, refusal);
+      const { needed, affordable } = refusal;
+      if (!needed) return { type: 'unavailable', reason: 'Upwork does not offer a boost for this job. Nothing was spent.' };
+      const why = affordable !== null && needed > affordable ? `you have ${affordable}` : connects === null ? `the limit for this job is ${most}` : `you named ${most}`;
+      return { type: 'blocked', reason: `A top slot needs at least ${needed} Connects right now, and ${why}. Nothing was spent.` };
+    };
     const edit = (boost_connects: number) => upwork.call('interactive', 'manage_proposals', 'edit', { proposal_id: proposalId, boost_connects });
     try {
       return await upwork.gate.interactive(async () => {
         await store.cancelPreviews(job.id);
-        let bid = most;
+        // Without a limit to offer, the smallest bid still shows what a slot costs, and Chris can then choose to pay that.
+        let bid = Math.max(1, most);
         let preview = await edit(bid);
         const boost: LiveBoost | null = pick(preview, 'boost') ?? null;
         const needed = boost?.recommended_connects;
-        if (connects === null && needed && needed > most) {
-          return { type: 'blocked', reason: `A top slot needs ${needed} Connects, and the limit for this job is ${most}. Nothing was changed. Tell me an amount to go higher.` };
+        if (needed && needed > most) {
+          return refused({ at: new Date(this.now()).toISOString(), needed, affordable: boost.max_boost_connects ?? balance, message: pick(preview, 'message') ?? '' });
         }
+        if (bid > most) return { type: 'blocked', reason: 'No Connects are set aside for a boost of this job, because of its score or the reserve for new proposals. Write me an amount to use it anyway.' };
         if (connects === null && needed && needed < bid) preview = await edit((bid = needed));
+        await store.saveBoostRefusal(proposalId, null);
         const about = { type: 'boost', job_id: job.id, proposal_id: proposalId, draft_version: null, connects_base: 0 } as const;
         return this.ready(preview, { proposal_id: proposalId, boost_connects: bid }, about, { balance, boost, notes: [] });
       });
     } catch (error) {
-      const hours = application.submitted_at ? Math.round((this.now() - application.submitted_at.getTime()) / 3_600_000) : null;
-      const age = hours === null ? '' : ` The proposal is ${hours} hours old, and Upwork allows edits only for a limited time.`;
-      return { type: 'blocked', reason: `Upwork refused the boost: ${message(error)}.${age}` };
+      const refusal = boostRefusal(message(error), this.now());
+      return refusal ? refused(refusal) : { type: 'blocked', reason: `Upwork refused the boost: ${message(error)}` };
     }
   }
 
@@ -237,7 +268,7 @@ export class SubmissionService {
         result = await upwork.call('interactive', 'confirm_preview', 'confirm', { type: boosting ? 'proposal_edit_terms' : 'proposal', preview_id: previewId });
         // A new preview or new bids to beat means Upwork did not submit this one.
         if (result.submitted === false || pick(result, 'preview_id') || pick(result, 'boost')?.recommended_connects) {
-          failure = pick(result, 'message') ?? 'the boost no longer takes a top slot. Tap Prepare again for current bids';
+          failure = pick(result, 'message') ?? 'the boost no longer takes a top slot. Start again for the current bids';
         }
       } catch (error) {
         failure = message(error);
@@ -249,6 +280,7 @@ export class SubmissionService {
         return { type: 'blocked', reason: `${boosting ? 'The boost was not added' : 'Not submitted'}: ${failure}` };
       }
       await store.finishPreview(previewId, 'confirmed', result ?? { verified: true });
+      if (boosting) await store.markBoosted(preview.proposal_id!, preview.connects_boost);
       await store.advance(preview.job_id, 'preview_ready', 'submitted');
       return { type: 'submitted', preview, proposal };
     });
@@ -285,9 +317,9 @@ export class SubmissionService {
     const preview = await this.deps.store.preview(previewId);
     if (!preview) return 'This preview is unknown.';
     if (preview.status === 'confirmed' || preview.status === 'confirming') return 'This was already confirmed.';
-    if (preview.status === 'ready' && preview.expires_at.getTime() <= this.now()) return 'This preview has expired. Tap Prepare again.';
-    if (preview.status === 'ready') return 'The terms do not match the preview you were shown. Tap Prepare again.';
-    return 'This preview is no longer valid because something changed. Tap Prepare again.';
+    if (preview.status === 'ready' && preview.expires_at.getTime() <= this.now()) return 'You missed the window: this preview has run out. Nothing was sent or spent. Start again for a new one.';
+    if (preview.status === 'ready') return 'The terms do not match the preview you were shown. Start again for a new one.';
+    return 'This preview does not count any more, because it ran out or something changed. Nothing was sent or spent. Start again for a new one.';
   }
 }
 

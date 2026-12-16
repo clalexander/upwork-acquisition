@@ -22,6 +22,9 @@ const PRIORITY = { strong: 10, plausible: 5 } as const;
 /** The Claude step that runs in a stage, for the issue log. */
 const AI_STEPS: Partial<Record<Stage, StepName>> = { triage_queued: 'triage', assess_queued: 'assess', draft_queued: 'draft', revise_queued: 'revise' };
 
+/** Whether Chris knows this job: it was suggested to them, or they asked for it. */
+const inChrisHands = (job: Pick<JobRow, 'notified_at' | 'priority'>): boolean => job.notified_at !== null || job.priority >= REQUESTED_PRIORITY;
+
 /** Raised when no job can proceed for now; the worker waits instead of counting a failed attempt. */
 class WaitError extends Error {}
 
@@ -58,7 +61,7 @@ export class Analysis implements DraftEditor {
     const { policy } = this.settings.current;
     await this.store.sql`
       update job set stage = 'closed', disposition = 'expired', closed_reason = 'older than the recency window', updated_at = now()
-      where stage in ('triage_queued', 'detail_queued', 'assess_queued', 'draft_queued') and priority < ${REQUESTED_PRIORITY}
+      where stage in ('triage_queued', 'detail_queued', 'assess_queued', 'draft_queued') and priority < ${REQUESTED_PRIORITY} and notified_at is null
         and published_at < now() - ${`${policy.max_age_hours} hours`}::interval`;
     const jobs = await this.store.waiting('new', 50);
     for (const job of jobs) {
@@ -145,7 +148,7 @@ export class Analysis implements DraftEditor {
       if (!(error instanceof UpworkError && error.type === 'throttled')) throw error;
       if (hasFullText(job)) return null;
       if (job.priority >= REQUESTED_PRIORITY) {
-        await this.notifier.alert('job_pages', `Upwork is not opening job pages right now, so <${job.url}|${job.title}> has to wait. It is tried again by itself.`);
+        await this.notifier.alert('job_pages', `Upwork is not opening job pages right now, so <${job.url}|${job.title}> has to wait. It is tried again by itself.`, { urgency: 'info', job_id: job.id });
       }
       throw error;
     }
@@ -167,12 +170,10 @@ export class Analysis implements DraftEditor {
         ({ verdict } = await this.rate(job, 'assess'));
       }
       const patch = { disposition: verdict.disposition, score: verdict.score };
-      if (verdict.disposition === 'skip') {
-        await this.store.advance(job.id, 'assess_queued', 'closed', { ...patch, closed_reason: verdict.reason });
-        if (job.priority >= REQUESTED_PRIORITY) await this.notifier.card(job.id);
-      } else {
-        await this.store.advance(job.id, 'assess_queued', 'draft_queued', patch);
-      }
+      if (verdict.disposition !== 'skip') await this.store.advance(job.id, 'assess_queued', 'draft_queued', patch);
+      // Once Chris knows the job, only Chris closes it. The card then suggests to skip it, and no new draft is paid for until they say so.
+      else if (inChrisHands(job)) await this.store.advance(job.id, 'assess_queued', 'notify_queued', patch);
+      else await this.store.advance(job.id, 'assess_queued', 'closed', { ...patch, closed_reason: verdict.reason });
     });
   };
 
@@ -216,7 +217,7 @@ export class Analysis implements DraftEditor {
       // An amount that Chris fixed outlives the draft it was set on.
       const boost = (await this.store.draft(job.id))?.output.boost_connects ?? null;
       await this.saveDraft(job, 'claude', strategy, fixed ? 'chris' : 'claude', strategies, output, boost, problems, review);
-      await this.store.advance(job.id, 'draft_queued', 'notify_queued');
+      await this.store.advance(job.id, 'draft_queued', 'notify_queued', { last_result: job.notified_at ? `It follows the strategy "${strategy.name}".` : null });
     });
   };
 
@@ -253,8 +254,13 @@ export class Analysis implements DraftEditor {
         await this.saveDraft(job, 'claude', current.strategy_snapshot, current.strategy_chosen_by, this.strategiesFor(job, assessment), reply.draft!, boost_connects, problems, null);
       }
       await this.store.sql`insert into thread_message (job_id, author, text) values (${job.id}, 'claude', ${reply.message})`;
-      await this.notifier.note(job.id, reply.message);
-      await this.store.advance(job.id, 'revise_queued', reply.type === 'revision' && reply.draft ? 'notify_queued' : 'awaiting_user');
+      if (reply.type === 'revision' && reply.draft) {
+        await this.store.advance(job.id, 'revise_queued', 'notify_queued', { last_result: reply.message });
+      } else {
+        await this.store.advance(job.id, 'revise_queued', 'awaiting_user', { last_result: 'The answer to your question is in the thread.' });
+        await this.notifier.card(job.id);
+        await this.notifier.note(job.id, reply.message, { mention: true });
+      }
     });
   };
 
@@ -267,34 +273,34 @@ export class Analysis implements DraftEditor {
     );
     if (!job) return false;
     return this.attempt([job], async () => {
-      await this.notifier.card(job.id);
+      await this.notifier.ready(job.id);
       await this.store.advance(job.id, 'notify_queued', 'awaiting_user', { notified_at: job.notified_at ?? new Date() });
     });
   };
 
   /** Applies changed settings to open and recently skipped jobs without asking Claude again (LOOP-008). */
-  async reevaluate(): Promise<{ opened: number; closed: number }> {
+  async reevaluate(): Promise<{ opened: number; changed: number }> {
     const { policy } = this.settings.current;
     const jobs = await this.store.sql<JobRow[]>`
       select * from job where stage = 'awaiting_user'
         or (stage = 'closed' and disposition = 'skip' and score is not null and published_at > now() - ${`${policy.max_age_hours} hours`}::interval
           and not exists (select 1 from user_action a where a.job_id = job.id and a.type = 'skip'))`;
-    const changed = { opened: 0, closed: 0 };
+    const result = { opened: 0, changed: 0 };
     for (const job of jobs) {
       const { output, step } = (await this.store.assessment(job.id))!;
       const verdict = decide(scoreInput(job, output), policy);
       const patch = { disposition: verdict.disposition, score: verdict.score };
-      if (verdict.disposition === 'skip' && job.stage === 'awaiting_user' && job.priority < REQUESTED_PRIORITY) {
-        await this.store.advance(job.id, 'awaiting_user', 'closed', { ...patch, closed_reason: `settings change: ${verdict.reason}` });
+      if (job.stage === 'awaiting_user' && (verdict.disposition !== job.disposition || verdict.score !== job.score)) {
+        await this.store.patch(job.id, patch);
         await this.notifier.card(job.id);
-        changed.closed++;
+        result.changed++;
       } else if (verdict.disposition !== 'skip' && job.stage === 'closed') {
         // The cheap first pass is not enough to write a proposal on.
         await this.store.advance(job.id, 'closed', step === 'assess' ? 'draft_queued' : 'detail_queued', { ...patch, closed_reason: null });
-        changed.opened++;
+        result.opened++;
       }
     }
-    return changed;
+    return result;
   }
 
   /** Saves Chris's own change to the current draft, with fresh checks. The caller moves the job on. */
@@ -386,10 +392,10 @@ export class Analysis implements DraftEditor {
     });
   }
 
-  /** Closes a job that cannot go on, and says so when Chris had asked for it. */
+  /** Closes a job that cannot go on, and says so on its card when Chris knows it. */
   private async drop(job: JobRow, disposition: 'already_applied' | 'closed', reason: string): Promise<void> {
     await this.store.close(job, disposition, reason);
-    if (job.priority >= REQUESTED_PRIORITY) await this.notifier.card(job.id);
+    if (inChrisHands(job)) await this.notifier.card(job.id);
   }
 
   /** Every broken draft rule is worth a look later, even when the second attempt passed. */
@@ -406,13 +412,13 @@ export class Analysis implements DraftEditor {
       log('step_failed', { stage: jobs[0].stage, job_ids: jobs.map((j) => j.id), error: text.slice(0, 500) });
       const step = AI_STEPS[jobs[0].stage];
       if (error instanceof ClaudeUnavailableError) {
-        await this.notifier.alert(`claude:${error.type}`, error.message);
+        await this.notifier.alert(`claude:${error.type}`, error.message, { urgency: 'info' });
         for (const job of jobs) await this.store.defer(job.id, error.retryMinutes);
       } else if (error instanceof WaitError) {
         await this.notifier.alert('no_strategies', 'Qualified jobs are waiting because no strategy is active. Check the files in `private/strategies`.');
         for (const job of jobs) await this.store.defer(job.id, 2);
       } else if (error instanceof UpworkError && error.type !== 'rejected') {
-        if (error.type === 'auth') await this.notifier.alert('upwork_auth', error.message);
+        if (error.type === 'auth') await this.notifier.alert('upwork_auth', error.message, { urgency: 'now' });
         for (const job of jobs) await this.store.defer(job.id, Math.max(1, Math.ceil(error.retryAfterMs / 60_000)));
       } else {
         if (step && !(error instanceof LoggedError)) {
@@ -421,7 +427,14 @@ export class Analysis implements DraftEditor {
         }
         for (const job of jobs) {
           const gaveUp = await this.store.failed(job, text);
-          if (gaveUp) await this.notifier.alert(`failed:${job.stage}`, `A job needs a manual look: <${job.url}|${job.title}> failed at ${job.stage}: ${text.slice(0, 300)}`);
+          if (gaveUp === 'awaiting_user') {
+            const result = 'That did not work, even after several tries, so nothing has changed. The details are in the issue log.';
+            await this.store.patch(job.id, { last_result: result });
+            await this.notifier.card(job.id);
+            await this.notifier.note(job.id, result, { mention: true });
+          } else if (gaveUp) {
+            await this.notifier.alert(`failed:${job.id}`, `<${job.url}|${job.title}> needs a manual look, because it failed at "${job.stage.replaceAll('_', ' ')}": ${text.slice(0, 300)}`, { job_id: job.id });
+          }
         }
       }
     }

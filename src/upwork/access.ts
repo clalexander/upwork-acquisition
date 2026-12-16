@@ -6,6 +6,7 @@ const READS: Record<string, readonly string[]> = {
   list_freelancer_proposals: ['list', 'invitations', 'get', 'list_highlights'],
   get_profile: ['get', 'list_highlights'],
   get_rate_insights: ['get'],
+  search_help_center: ['search'],
 };
 
 /**

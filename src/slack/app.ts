@@ -1,30 +1,38 @@
 import bolt from '@slack/bolt';
 import type { ClaudeGateway } from '../claude/gateway.ts';
 import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
+import { MessageLog } from '../messages.ts';
+import { jobUrgency, placeNews, PURPOSE_ASKS, type Urgency } from '../policy/attention.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
-import { digestText, funnel, jobsWaiting, listJobs, newestProposals, periods, serviceState, statusText, type JobList } from '../report.ts';
+import { funnel, listJobs, newestProposals, outstanding, periods, serviceState, statusText, summary, type JobList, type Outstanding } from '../report.ts';
 import type { Settings, SettingsStore } from '../settings.ts';
-import type { JobRow, Store } from '../store.ts';
-import type { ConfirmResult, PrepareResult, SubmissionService } from '../submission.ts';
+import type { JobRow, PreviewRow, Store } from '../store.ts';
+import type { SubmissionService } from '../submission.ts';
+import { cut } from '../text.ts';
 import type { Commands } from '../workflows/commands.ts';
-import type { JobActions } from '../workflows/job-actions.ts';
-import type { Notifier, ProposalNotice } from '../workflows/notifier.ts';
+import type { JobActions, JobChanges } from '../workflows/job-actions.ts';
+import type { Notifier, ProposalNews } from '../workflows/notifier.ts';
 import type { Proposals } from '../workflows/proposals.ts';
 import { readNow, setPaused, WORKFLOWS, type Workflow } from '../workflows/runner.ts';
-import { bidsLine, boostPreviewBlocks, draftModal, previewBlocks, proposalBlocks, skipModal } from './blocks.ts';
-import { readForm } from './card-form.ts';
+import { answersModal, changeModal, readForm, skipModal } from './card-form.ts';
 import { homeBlocks } from './home.ts';
-import { cardTitle, draftText, jobCard, type CardData } from './job-card.ts';
-import { escape, readOne, section, type Block, type FormState } from './kit.ts';
+import { cardTitle, earlierDraft, jobCard, matchText, type CardData } from './job-card.ts';
+import { escape, escapeText, readOne, slackTime, type Block, type FormState } from './kit.ts';
+import { newsBlocks, newsText, newsTitle, reviewBlocks, waitsForChris, type NewsContent, type NewsData } from './news.ts';
+import { Outbox } from './outbox.ts';
+import { bidsLine } from './preview.ts';
 import { isSample, sampleCard } from './sample.ts';
+import { summaryBlocks, summaryTitle } from './summary.ts';
 
-const ALERT_REPEAT_MS = 6 * 3_600_000;
 const HELP = [
   'Write to me in plain words, for example: "analyze <job link>", "how are my proposals doing?", "skip the Shopify job, too small", "boost the AWS one with 40".',
-  'Reply in a job\'s thread to ask about it or to change its draft.',
+  'Reply in the thread of any message to ask about that job or proposal, or to change a draft.',
   'Tell me when a result is wrong, and I keep it with everything needed to fix it.',
-  '`/upwork` status, digest, analyze <job link>, proposals, exclude <keyword>, pause or resume [discovery, analysis, proposals]',
+  '`/upwork` status, summary, analyze <job link>, proposals, exclude <keyword>, pause or resume [discovery, analysis, proposals]',
 ].join('\n');
+
+/** Raise it when the buttons or the layout of cards change, so that no card keeps old ones. */
+const CARD_LOOK = 2;
 
 export interface SlackConfig {
   botToken: string;
@@ -43,12 +51,24 @@ export interface SlackServices {
   submission: SubmissionService;
 }
 
+/** What came of something Chris did: one sentence for the message, more for its thread. */
+interface Outcome {
+  result: string;
+  /** Takes the place of the question at the top of a news message, which is then settled. */
+  outcome?: string;
+  detail?: string;
+}
+
 /** Everything Chris sees and does. Only Chris's user ID can act; all other events are ignored. */
 export class SlackInterface implements Notifier {
   private readonly app: InstanceType<typeof bolt.App>;
   private readonly userId: string;
   private readonly sql: Sql;
-  private channel = '';
+  private readonly outbox: Outbox;
+  /** Messages whose button is being handled. A second tap meanwhile does nothing. */
+  private readonly handling = new Set<string>();
+  /** Cards that say "Needs you now", to take that back when it is no longer true. */
+  private readonly urgentCards = new Set<string>();
   private homeList: JobList = 'newest';
   private services!: SlackServices;
 
@@ -56,6 +76,7 @@ export class SlackInterface implements Notifier {
     this.app = new bolt.App({ token: config.botToken, appToken: config.appToken, socketMode: true });
     this.userId = config.userId;
     this.sql = sql;
+    this.outbox = new Outbox(this.app.client, new MessageLog(sql), config.userId);
   }
 
   async start(services: SlackServices): Promise<void> {
@@ -64,12 +85,11 @@ export class SlackInterface implements Notifier {
     await this.app.start();
     await this.open();
     await this.leaveOldChannel();
+    void this.redrawOpen();
   }
 
-  /** Finds the conversation with Chris, which is all that sending needs. */
   async open(): Promise<void> {
-    const { channel } = await this.app.client.conversations.open({ users: this.userId });
-    this.channel = channel!.id!;
+    await this.outbox.open();
   }
 
   /** After a move to another workspace the old messages are out of reach, so undecided jobs get a new card in this one. */
@@ -77,83 +97,130 @@ export class SlackInterface implements Notifier {
     const moved = await this.sql<{ id: string }[]>`
       update job set slack_channel = null, slack_ts = null,
         stage = case when stage in ('awaiting_user', 'preview_ready') then 'notify_queued' else stage end
-      where slack_channel <> ${this.channel} returning id`;
+      where slack_channel <> ${this.outbox.channel} returning id`;
     for (const { id } of moved) await this.services.store.cancelPreviews(id);
     if (moved.length > 0) log('slack_channel_changed', { jobs: moved.length });
+  }
+
+  /** A restart may have cut off a tap, so the open messages are drawn again, and all recent ones after a change of their look. */
+  private async redrawOpen(): Promise<void> {
+    const newLook = (await getValue<number>(this.sql, 'card_look')) !== CARD_LOOK;
+    const jobs = await this.sql<{ id: string }[]>`
+      select id from job where slack_ts is not null
+        and (stage in ('awaiting_user', 'preview_ready') or (${newLook} and updated_at > now() - interval '14 days')) order by updated_at desc`;
+    for (const { id } of jobs) await this.card(id).catch((error) => log('card_failed', { job_id: id, error: errorText(error) }));
+    for (const { proposal_id } of await this.services.store.messages.waiting()) {
+      if (proposal_id) await this.drawNews(proposal_id).catch((error) => log('news_failed', { proposal_id, error: errorText(error) }));
+    }
+    if (newLook) await setValue(this.sql, 'card_look', CARD_LOOK);
   }
 
   async stop(): Promise<void> {
     await this.app.stop();
   }
 
-  async send(text: string, blocks?: Block[], thread?: string): Promise<{ channel: string; ts: string }> {
-    const sent = await this.app.client.chat.postMessage({
-      channel: this.channel,
-      text,
-      ...(blocks ? { blocks: blocks as never } : {}),
-      ...(thread ? { thread_ts: thread } : {}),
-      unfurl_links: false,
-    });
-    return { channel: sent.channel!, ts: sent.ts! };
+  alert(key: string, text: string, about?: { urgency?: Urgency; job_id?: string }): Promise<void> {
+    return this.outbox.alert(key, text, about);
   }
 
-  async alert(key: string, text: string): Promise<void> {
-    const name = `alert:${key}`;
-    const last = await getValue<number>(this.sql, name);
-    if (last && Date.now() - last < ALERT_REPEAT_MS) return;
-    await setValue(this.sql, name, Date.now());
-    await this.send(`:rotating_light: ${text}`);
+  /** The problem behind an alert is over. */
+  resolve(key: string): Promise<void> {
+    return this.outbox.resolve(key);
   }
 
-  async note(jobId: string, text: string): Promise<void> {
-    const job = await this.services.store.job(jobId);
-    await this.send(text, undefined, job?.slack_ts ?? undefined);
+  async note(jobId: string, text: string, options: { mention?: boolean; replaced_draft?: number | undefined } = {}): Promise<void> {
+    const old = options.replaced_draft ? await this.services.store.draftVersion(jobId, options.replaced_draft) : undefined;
+    await this.outbox.reply(await this.threadOf(jobId), text, { mention: options.mention ?? false, blocks: old ? [earlierDraft(old)] : [] });
   }
 
   async say(text: string, thread?: string | null): Promise<void> {
-    await this.send(text.slice(0, 3900), undefined, thread ?? undefined);
+    await this.outbox.reply(thread ?? null, text);
   }
 
-  async proposals(title: string, notices: ProposalNotice[]): Promise<void> {
-    // Slack allows 50 blocks in one message.
-    for (let i = 0; i < notices.length; i += 15) await this.send(title, proposalBlocks(title, notices.slice(i, i + 15)));
+  /** The thread about a job: under its card, or under the news about its proposal when it was never suggested here. */
+  private async threadOf(jobId: string): Promise<string | null> {
+    const { store } = this.services;
+    const job = await store.job(jobId);
+    if (job?.slack_ts) return job.slack_ts;
+    const application = await store.applicationForJob(jobId);
+    const news = application && (await store.messages.current(newsKey(application.proposal_id)));
+    return news?.ts ?? null;
   }
+
+  // Job cards
 
   private async cardData(job: JobRow): Promise<CardData> {
     const { store, policy, settings } = this.services;
-    const [assessment, draft, balance, application, preview] = await Promise.all([
-      store.assessment(job.id), store.draft(job.id), store.connectsBalance(), store.applicationForJob(job.id), store.lastBids(job.id),
+    const [assessment, previous, draft, balance, application, seen, preview] = await Promise.all([
+      store.assessment(job.id), store.previousAssessment(job.id), store.draft(job.id), store.connectsBalance(), store.applicationForJob(job.id), store.lastBids(job.id), store.readyPreview(job.id),
     ]);
     const [look] = application ? await store.proposalStates(application.proposal_id, 1) : [];
-    const bids = bidsLine((preview?.boost ?? null) as Parameters<typeof bidsLine>[0]);
+    const state = look?.state ?? null;
+    const bids = bidsLine((seen?.boost ?? null) as Parameters<typeof bidsLine>[0]);
     return {
-      job, assessment, draft, balance, application,
-      state: look?.state ?? null,
-      bids: preview && bids ? { text: bids, at: preview.at } : null,
+      job, assessment, previous, draft, balance, application, state, preview,
+      bids: seen && bids ? { text: bids, at: seen.at } : null,
+      boost: application ? await store.boostState(application, job, state, settings.current) : null,
       strategies: policy.strategies, evidence: policy.evidence, settings: settings.current,
     };
   }
 
-  async card(jobId: string): Promise<void> {
+  /** Posts the card of a job, or updates it. While a tap is handled, `busy` stands in for its buttons. */
+  async card(jobId: string, busy?: string): Promise<void> {
+    await this.outbox.inTurn(`card:${jobId}`, async () => {
+      const { store } = this.services;
+      const job = (await store.job(jobId))!;
+      const data: CardData = { ...(await this.cardData(job)), busy };
+      const { main, more } = jobCard(data);
+      const text = cardTitle(data);
+      let thread = job.slack_ts;
+      if (thread) {
+        await this.outbox.update({ channel: job.slack_channel!, ts: thread }, text, main);
+      } else {
+        const sent = await this.outbox.send(text, main);
+        thread = sent.ts;
+        await store.patch(jobId, { slack_channel: sent.channel, slack_ts: sent.ts });
+      }
+      const urgent = ['notify_queued', 'awaiting_user'].includes(job.stage) && jobUrgency(job, data.settings.policy) === 'now';
+      if (urgent) this.urgentCards.add(jobId);
+      else this.urgentCards.delete(jobId);
+      await this.threadPages(jobId, thread, more);
+    });
+  }
+
+  async ready(jobId: string): Promise<void> {
     const { store } = this.services;
-    const job = (await store.job(jobId))!;
-    const data = await this.cardData(job);
-    const { main: blocks, more } = jobCard(data);
-    const text = cardTitle(data);
-    let thread = job.slack_ts;
-    if (thread) {
-      await this.app.client.chat.update({ channel: job.slack_channel!, ts: thread, text, blocks: blocks as never });
-    } else {
-      const sent = await this.send(text, blocks);
-      thread = sent.ts;
-      await store.patch(jobId, { slack_channel: sent.channel, slack_ts: sent.ts });
+    const [job, assessment, previous, draft] = await Promise.all([store.job(jobId), store.assessment(jobId), store.previousAssessment(jobId), store.draft(jobId)]);
+    const key = `card_versions:${jobId}`;
+    const shown = await getValue<{ assessment: number; draft: number }>(this.sql, key);
+    const assessed = shown !== undefined && assessment !== undefined && assessment.version > shown.assessment;
+    const written = shown !== undefined && draft?.author === 'claude' && draft.version > shown.draft;
+    let news: string | null = null;
+    if (assessed && !written && job!.disposition === 'skip') {
+      news = `*I would ${previous?.disposition === 'skip' ? 'still skip this one' : 'skip this one now'}.* ${matchText(assessment, previous)}\nNothing is closed. You decide on the card.`;
+      await store.patch(jobId, { last_result: `Assessed again with what you told me, ${slackTime(new Date())}.` });
+    } else if (written) {
+      news = `*Draft ${draft!.version} is on the card.* ${assessed ? matchText(assessment, previous) : (job!.last_result ?? '')}`;
+      if (assessed) await store.patch(jobId, { last_result: `Draft ${draft!.version} is written with what you told me, ${slackTime(new Date())}.` });
     }
-    await this.threadPages(jobId, thread, more);
-    const posted = await getValue<{ thread: string; version: number }>(this.sql, `draft_posted:${jobId}`);
-    if (data.draft && job.stage !== 'closed' && !(posted?.thread === thread && posted.version === data.draft.version)) {
-      await this.app.client.chat.postMessage({ channel: this.channel, thread_ts: thread, text: draftText(data.draft), mrkdwn: false, unfurl_links: false });
-      await setValue(this.sql, `draft_posted:${jobId}`, { thread, version: data.draft.version });
-    }
+    await this.card(jobId);
+    if (news) await this.note(jobId, news, { mention: true, replaced_draft: written && shown!.draft > 0 ? shown!.draft : undefined });
+    await setValue(this.sql, key, { assessment: assessment?.version ?? 0, draft: draft?.version ?? 0 });
+  }
+
+  async repost(jobId: string): Promise<void> {
+    const { store } = this.services;
+    const before = (await store.job(jobId))!;
+    await store.patch(jobId, { slack_ts: null, slack_channel: null });
+    await this.card(jobId);
+    if (!before.slack_ts) return;
+    const old = { channel: before.slack_channel!, ts: before.slack_ts };
+    const after = (await store.job(jobId))!;
+    await store.messages.add({
+      ...old, type: 'card', key: `card:${old.ts}`, job_id: jobId, proposal_id: null, purpose: null, urgency: 'info',
+      text: `The card of "${before.title}"`, content: {}, status: 'replaced',
+    });
+    await this.outbox.shrink(old, before.title, { channel: after.slack_channel!, ts: after.slack_ts! });
   }
 
   /** Keeps the parts of a card that did not fit into its message up to date in the thread. */
@@ -161,16 +228,229 @@ export class SlackInterface implements Notifier {
     const key = `card_pages:${jobId}`;
     const saved = await getValue<{ thread: string; ts: string[] }>(this.sql, key);
     const known = saved?.thread === thread ? saved.ts : [];
-    const { chat } = this.app.client;
+    const { channel } = this.outbox;
     const ts: string[] = [];
     for (const [i, blocks] of pages.entries()) {
-      const text = 'More about this job';
-      if (known[i]) await chat.update({ channel: this.channel, ts: known[i], text, blocks: blocks as never });
-      ts.push(known[i] ?? (await this.send(text, blocks, thread)).ts);
+      const text = detailsTitle(blocks);
+      if (known[i]) await this.outbox.update({ channel, ts: known[i] }, text, blocks);
+      ts.push(known[i] ?? (await this.outbox.send(text, blocks, thread)).ts);
     }
-    for (const extra of known.slice(pages.length)) await chat.delete({ channel: this.channel, ts: extra });
+    for (const extra of known.slice(pages.length)) await this.app.client.chat.delete({ channel, ts: extra });
     if (ts.length > 0 || known.length > 0) await setValue(this.sql, key, { thread, ts });
   }
+
+  // News about proposals
+
+  async news(item: ProposalNews): Promise<void> {
+    const { headline, about, reason, connects = null, purpose, application } = item;
+    const { proposal_id, job_id } = application;
+    const { messages } = this.services.store;
+    const key = newsKey(proposal_id);
+    await this.outbox.inTurn(key, async () => {
+      const current = await messages.current(key);
+      const content: NewsContent = { headline, about, reason, connects, result: null, outcome: null };
+      const text = newsText({ purpose, content, application });
+      // An amount that Chris has just named always gets its button.
+      const place = connects === null ? placeNews(current, purpose) : 'new';
+      if (place === 'none') return;
+      if (place === 'reply') return this.outbox.reply(current!.ts, `*${escape(headline)}*\n${escapeText(reason)}`);
+      if (place === 'update') {
+        await messages.change(current!, { text, content: { ...content, result: current!.content.result ?? null } });
+        return this.draw(proposal_id);
+      }
+      const status = waitsForChris(purpose) ? 'open' : 'done';
+      const data = await this.newsData(proposal_id, purpose, content, status);
+      const sent = await this.outbox.send(newsTitle(data), newsBlocks(data));
+      if (current) await messages.change(current, { status: 'replaced' });
+      await messages.add({ ...sent, type: 'proposal_news', key, job_id, proposal_id, purpose, urgency: PURPOSE_ASKS[purpose].urgency, text, content: { ...content }, status });
+      if (current) await this.outbox.shrink(current, `${PURPOSE_ASKS[current.purpose!].title}: ${application.job_title}`, sent);
+    });
+  }
+
+  private async newsData(proposalId: string, purpose: NewsData['purpose'], content: NewsContent, status: string): Promise<NewsData> {
+    const { store, settings } = this.services;
+    const application = (await store.application(proposalId))!;
+    const [job, [look], ready] = await Promise.all([store.job(application.job_id), store.proposalStates(proposalId, 1), store.readyPreview(application.job_id)]);
+    const state = look?.state ?? null;
+    return {
+      purpose, content, application, state, open: status === 'open',
+      boost: await store.boostState(application, job, state, settings.current),
+      preview: purpose === 'boost' && ready?.type === 'boost' ? ready : undefined,
+      settings: settings.current,
+    };
+  }
+
+  private async draw(proposalId: string, busy?: string): Promise<void> {
+    const current = await this.services.store.messages.current(newsKey(proposalId));
+    if (!current?.purpose) return;
+    const data: NewsData = { ...(await this.newsData(proposalId, current.purpose, current.content as NewsContent, current.status)), busy };
+    await this.outbox.update(current, newsTitle(data), newsBlocks(data));
+  }
+
+  /** Draws the news message of a proposal again, when there is one. */
+  private drawNews(proposalId: string, busy?: string): Promise<void> {
+    return this.outbox.inTurn(newsKey(proposalId), () => this.draw(proposalId, busy));
+  }
+
+  async review(items: ProposalNews[]): Promise<void> {
+    if (items.length === 0) return;
+    const sent = await this.outbox.send('🔎 Your live proposals, reviewed', reviewBlocks(items));
+    const text = items.map((i) => `${i.application.job_title} (proposal ${i.application.proposal_id}, job ${i.application.job_id}): ${i.headline}. ${i.reason}`).join('\n');
+    await this.logPlain(sent, 'review', text);
+    for (const item of items) if (waitsForChris(item.purpose)) await this.news(item);
+  }
+
+  /** Keeps what a message says that never changes, so that a reply to it can be understood. */
+  private async logPlain(sent: { channel: string; ts: string }, type: 'review' | 'summary', text: string): Promise<void> {
+    await this.services.store.messages.add({ ...sent, type, key: `${type}:${sent.ts}`, job_id: null, proposal_id: null, purpose: null, urgency: 'info', text, content: {}, status: 'done' });
+  }
+
+  // What Chris does
+
+  /** Handles something Chris chose for a job: the buttons go at once, then the result is on the card and in the thread. */
+  private async onJob(jobId: string, thread: string | null, choice: string, run: () => Promise<Outcome>): Promise<void> {
+    const { store } = this.services;
+    await this.card(jobId, chose(choice));
+    const { result, detail } = await outcomeOf(run);
+    await store.patch(jobId, { last_result: cut(result, 600) });
+    await this.card(jobId);
+    await this.outbox.reply(thread, detail ? `${result}\n${detail}` : result);
+  }
+
+  /**
+   * The same for a submitted proposal, which may have a card, a news message, or both. A step of a boost leaves news about
+   * something else alone. A step without an outcome means that the message still, or again, waits for Chris.
+   */
+  private async onProposal(type: 'boost' | 'news', proposalId: string, thread: string | null, choice: string, run: () => Promise<Outcome>): Promise<void> {
+    const { store } = this.services;
+    const { messages } = store;
+    const application = await store.application(proposalId);
+    if (!application) throw new Error('This proposal has not been read from Upwork yet. Try again in a minute.');
+    const job = await store.job(application.job_id);
+    const news = async () => {
+      const current = await messages.current(newsKey(proposalId));
+      return type === 'news' || current?.purpose === 'boost' ? current : undefined;
+    };
+    const draw = async (busy?: string) => {
+      if (job?.slack_ts) await this.card(job.id, busy);
+      if (await news()) await this.drawNews(proposalId, busy);
+    };
+    await draw(chose(choice));
+    const { result, outcome, detail } = await outcomeOf(run);
+    if (job) await store.patch(job.id, { last_result: cut(result, 600) });
+    const current = await news();
+    if (current) await messages.change(current, { content: { ...current.content, result, outcome: outcome ?? null }, status: outcome ? 'done' : 'open' });
+    await draw();
+    await this.outbox.reply(thread, detail ? `${result}\n${detail}` : result);
+  }
+
+  private async prepare(jobId: string): Promise<Outcome> {
+    const { store, submission, jobs } = this.services;
+    const result = await submission.prepare(this.userId, jobId);
+    switch (result.type) {
+      case 'ready':
+        return {
+          result: `Preview ready, ${slackTime(new Date())}. Nothing is sent until you tap *Submit* on the card.`,
+          ...(result.preview.details?.notes.length ? { detail: escape(result.preview.details.notes.join('\n')) } : {}),
+        };
+      case 'questions': {
+        const facts = [...(await store.job(jobId))!.facts, `The client's formal screening questions, which the draft must answer: ${JSON.stringify(result.questions)}`];
+        await jobs.requeue(jobId, 'draft_queued', { facts }, '');
+        return {
+          result: `The client asks ${result.questions.length} screening questions. I am writing the answers and tell you when the new draft is ready.`,
+          detail: result.questions.map((q) => `• ${escape(q)}`).join('\n'),
+        };
+      }
+      case 'unavailable':
+        await store.advance(jobId, 'awaiting_user', 'closed', { closed_reason: result.reason, disposition: 'closed' });
+        return { result: `You cannot apply any more: ${escape(result.reason)}` };
+      case 'blocked':
+        return { result: `⚠️ ${escape(result.reason)}` };
+    }
+  }
+
+  private async checkBoost(proposalId: string, connects: number | null): Promise<Outcome> {
+    const result = await this.services.submission.prepareBoost(this.userId, proposalId, connects);
+    if (result.type === 'ready') {
+      return { result: `${result.preview.connects_boost} Connects take a top slot right now. Nothing is spent until you confirm.`, detail: bidsLine(result.preview.details?.boost ?? null) };
+    }
+    if (result.type === 'unavailable') return { result: escape(result.reason), outcome: 'No boost possible' };
+    const refusal = (await this.services.store.application(proposalId))?.boost_refusal;
+    const beyondBalance = Boolean(refusal?.needed && refusal.affordable !== null && refusal.needed > refusal.affordable);
+    return {
+      result: `⚠️ ${escape(result.type === 'questions' ? 'Upwork asks questions first.' : result.reason)}`,
+      ...(beyondBalance ? { outcome: 'A boost costs more than you have' } : {}),
+    };
+  }
+
+  private async confirm(previewId: string, hash: string): Promise<Outcome> {
+    const result = await this.services.submission.confirm(this.userId, previewId, hash);
+    if (result.type === 'blocked') {
+      await this.expirePreviews();
+      return { result: `⚠️ ${escape(result.reason)}` };
+    }
+    const { preview, proposal } = result;
+    const unlisted = proposal ? '' : ' Upwork does not list it yet; the next look confirms it.';
+    if (preview.type === 'boost') {
+      return { result: `✅ Boosted with ${preview.connects_boost} Connects, ${slackTime(new Date())}.${unlisted}`, outcome: `Boosted with ${preview.connects_boost} Connects` };
+    }
+    return {
+      result: `✅ Submitted for ${(preview.connects_base ?? 0) + preview.connects_boost} Connects, ${slackTime(new Date())}.${unlisted}`,
+      detail: 'I follow it from here, and tell you when the client does something that matters.',
+    };
+  }
+
+  private async goBack(jobId: string): Promise<Outcome> {
+    await this.services.submission.cancel(this.userId, jobId);
+    return { result: 'You went back. Nothing was sent, and no Connects were spent.' };
+  }
+
+  /** Goes on after the questions: with answers through a new assessment, without any with the proposal as it is. */
+  private async answered(jobId: string, changes: JobChanges): Promise<void> {
+    const { store, jobs } = this.services;
+    const { slack_ts } = (await store.job(jobId))!;
+    await store.patch(jobId, { answered: true });
+    const given = [...changes.answers.map((a) => `• ${escape(a.question)} *${escape(a.answer)}*`), ...(changes.facts ? [`• ${escape(changes.facts)}`] : [])];
+    if (given.length === 0) return this.onJob(jobId, slack_ts, 'go on without answers', () => this.prepare(jobId));
+    await this.onJob(jobId, slack_ts, 'answer the questions', async () => ({ result: await jobs.respond(jobId, changes), detail: given.join('\n') }));
+  }
+
+  /** Keeps messages true: previews that ran out, boosts that came too late, and urgency that is over. */
+  async sweep(): Promise<void> {
+    const { store, settings } = this.services;
+    await this.expirePreviews();
+    for (const message of await store.messages.waiting()) {
+      if (message.purpose !== 'boost' || !message.proposal_id) continue;
+      const { boost, preview } = await this.newsData(message.proposal_id, 'boost', message.content as NewsContent, message.status);
+      if (!boost?.closed || preview) continue;
+      const result = `The window for this has closed: ${boost.closed}. Nothing was spent.`;
+      await store.messages.change(message, { status: 'done', content: { ...message.content, result, outcome: 'Too late for a boost' } });
+      await this.drawNews(message.proposal_id);
+    }
+    for (const id of [...this.urgentCards]) {
+      const job = await store.job(id);
+      if (job && jobUrgency(job, settings.current.policy) !== 'now') await this.card(id);
+    }
+  }
+
+  private async expirePreviews(): Promise<void> {
+    const { store } = this.services;
+    for (const { type, job_id, proposal_id } of await store.expirePreviews()) {
+      const result = `The preview ran out, because it only counts for a short time. Nothing was ${type === 'boost' ? 'spent' : 'sent'}. Start again when you are ready.`;
+      await store.patch(job_id, { last_result: result });
+      const card = (await store.job(job_id))?.slack_ts;
+      if (card) await this.card(job_id);
+      const current = proposal_id ? await store.messages.current(newsKey(proposal_id)) : undefined;
+      if (current) {
+        await store.messages.change(current, { content: { ...current.content, result } });
+        await this.drawNews(proposal_id!);
+      }
+      const thread = current?.ts ?? card;
+      if (thread) await this.outbox.reply(thread, result);
+    }
+  }
+
+  // Events
 
   private register(): void {
     // One gate for every event: anyone else is ignored and logged (SR-005).
@@ -184,12 +464,11 @@ export class SlackInterface implements Notifier {
     this.registerButtons();
     this.registerModals();
 
-    const { store, commands } = this.services;
     this.app.message(async ({ message }) => {
       const m = message as Record<string, any>;
       if (m.subtype || m.bot_id || !m.text) return;
-      const job = m.thread_ts ? await store.jobByThread(m.thread_ts) : undefined;
-      await commands.receive(m.text, m.thread_ts ?? m.ts, job?.id ?? null);
+      const { job, about } = m.thread_ts ? await this.subjectOf(m.thread_ts) : { job: undefined, about: null };
+      await this.services.commands.receive(m.text, m.thread_ts ?? m.ts, job?.id ?? null, about);
     });
 
     this.app.command('/upwork', async ({ ack, command, respond }) => {
@@ -208,78 +487,121 @@ export class SlackInterface implements Notifier {
     });
   }
 
+  /** What a thread is about: its job, and what its first message says when that is more than a job card. */
+  private async subjectOf(thread: string): Promise<{ job: JobRow | undefined; about: string | null }> {
+    const { store, commands } = this.services;
+    const [logged, job] = await Promise.all([store.messages.at(thread), store.jobByThread(thread)]);
+    if (job || logged) return { job, about: logged?.text ?? null };
+    // Chris's own messages start threads too. Their text is already part of the conversation.
+    const own = await commands.threadOf(thread);
+    if (own) return { job: own.job_id ? await store.job(own.job_id) : undefined, about: null };
+    const about = await this.outbox.read(thread);
+    const ids = new Set([...(about ?? '').matchAll(/~02(\d{15,})/g)].map(([, id]) => id));
+    return { job: ids.size === 1 ? await store.job([...ids][0]) : undefined, about };
+  }
+
   /** Writes the Home tab anew, with the list of jobs Chris last chose there. */
   async publishHome(): Promise<void> {
     const { store, claude, settings } = this.services;
     const list = this.homeList;
     const [state, last, steps, waiting, { jobs, total }, proposals] = await Promise.all([
-      serviceState(store, claude, settings), funnel(this.sql), periods(this.sql), jobsWaiting(this.sql), listJobs(this.sql, list, 100), newestProposals(this.sql, 15),
+      serviceState(store, claude, settings), funnel(this.sql), periods(this.sql), this.waiting(), listJobs(this.sql, list, 100), newestProposals(this.sql, 15),
     ]);
-    const cards = await Promise.all(waiting.map(async (job) => ({ job, url: await this.cardUrl(job) })));
-    const blocks = homeBlocks({ at: new Date(), timezone: settings.current.timezone, state, funnel: last, periods: steps, waiting: cards, list, jobs, total, proposals, titles: settings.current.search_titles.length, help: HELP });
+    const blocks = homeBlocks({ at: new Date(), timezone: settings.current.timezone, state, funnel: last, periods: steps, waiting, list, jobs, total, proposals, titles: settings.current.search_titles.length, help: HELP });
     await this.app.client.views.publish({ user_id: this.userId, view: { type: 'home', blocks: blocks as never } });
   }
 
-  /** The link to a job's card in this conversation. */
-  private async cardUrl({ slack_channel, slack_ts, url }: JobRow): Promise<string> {
-    if (!slack_channel || !slack_ts) return url;
-    const { permalink } = await this.app.client.chat.getPermalink({ channel: slack_channel, message_ts: slack_ts });
-    return permalink ?? url;
+  /** Everything that waits for Chris, each with the link to its message. */
+  private async waiting(): Promise<(Outstanding & { url: string })[]> {
+    const { store, settings } = this.services;
+    const items = await outstanding(store, settings.current);
+    return Promise.all(items.map(async (item) => ({ ...item, url: (await this.outbox.permalink(item)) ?? item.url })));
+  }
+
+  /** Sends what waits for Chris and what happened. Without `always`, nothing is sent when there is nothing to say. */
+  async summary(hours: number, always: boolean): Promise<void> {
+    const { store, claude, settings } = this.services;
+    const [data, items] = await Promise.all([summary(store, claude, settings, hours), this.waiting()]);
+    if (!always && items.length === 0 && data.changes.length === 0) return;
+    const sent = await this.outbox.send(summaryTitle(items), summaryBlocks(data, items));
+    await this.logPlain(sent, 'summary', items.map((i) => `${i.ask}: ${i.title}`).join('\n') || 'Nothing waits for Chris.');
   }
 
   private registerButtons(): void {
-    const { store, submission, jobs } = this.services;
-    /** `run` gets the button's value and everything filled in on the message. Errors go to the message's thread. */
-    const on = (id: string, run: (value: string, triggerId: string, state: FormState) => Promise<unknown>) =>
+    const { store, jobs } = this.services;
+    interface Tap {
+      value: string;
+      trigger: string;
+      thread: string | null;
+    }
+    /** Errors go to the message's thread. Only a button that opens a window stays, because nothing has happened yet. */
+    const on = (id: string, run: (tap: Tap) => Promise<unknown>, { opens = false } = {}) =>
       this.app.action(id, async ({ ack, body, action }) => {
         await ack();
         const b = body as Record<string, any>;
         const a = action as Record<string, any>;
         const value: string = a.value ?? a.selected_option?.value;
-        const state: FormState = b.state?.values ?? {};
-        const thread = b.message?.thread_ts ?? b.message?.ts;
+        const thread: string | null = b.message?.thread_ts ?? b.message?.ts ?? null;
+        const message: string | undefined = opens ? undefined : b.message?.ts;
+        if (message && this.handling.has(message)) return;
+        if (message) this.handling.add(message);
         try {
-          if (isSample(value)) await this.say(this.sampleReply(id, state), thread);
-          else await run(value, b.trigger_id, state);
+          if (isSample(value) && !opens) await this.say('This is only a sample, so the button does nothing here.', thread);
+          else await run({ value, trigger: b.trigger_id, thread });
         } catch (error) {
           log('slack_action_failed', { action: id, error: errorText(error) });
-          await this.say(`:warning: That did not work: ${escape(errorText(error)).slice(0, 500)}`, thread);
+          await this.say(failure(error), thread);
+        } finally {
+          if (message) this.handling.delete(message);
         }
       });
     this.app.action('open_link', async ({ ack }) => ack());
-    // Inputs on a card are read when a save button is tapped; Slack may still report each change.
     this.app.action('value', async ({ ack }) => ack());
     const open = (trigger_id: string, view: Block) => this.app.client.views.open({ trigger_id, view: view as never });
 
-    on('save_card', async (id, _, state) => {
-      const { assessment, draft, ...data } = await this.cardData((await store.job(id))!);
-      if (!assessment || !draft) throw new Error('This job has no draft yet.');
-      await this.note(id, await jobs.respond(id, readForm(state, { ...data, assessment, draft })));
-    });
-    on('edit_draft', async (id, trigger) => open(trigger, draftModal((await store.draft(id))!)));
-    on('skip', async (id, trigger) => open(trigger, skipModal((await store.job(id))!)));
-    on('reopen', async (id) => this.note(id, await jobs.analyze(id)));
-    on('prepare', async (id) => {
-      await this.note(id, 'Preparing the official preview on Upwork…');
-      await this.showPreview(id, await submission.prepare(this.userId, id));
-    });
-    on('prepare_boost', async (value) => {
+    on('answer', async ({ value, trigger }) => open(trigger, answersModal(await this.formData(value))), { opens: true });
+    on('change', async ({ value, trigger }) => open(trigger, changeModal(await this.formData(value))), { opens: true });
+    on('skip', async ({ value, trigger }) => open(trigger, skipModal(isSample(value) ? this.sample().job : (await store.job(value))!)), { opens: true });
+    on('prepare', ({ value, thread }) => this.onJob(value, thread, 'Yes, prepare it', () => this.prepare(value)));
+    on('write_anyway', ({ value, thread }) => this.onJob(value, thread, 'write the proposal', async () => ({ result: await jobs.writeAnyway(value) })));
+    on('keep_draft', ({ value, thread }) => this.onJob(value, thread, 'go on with the draft', async () => ({ result: await jobs.keepDraft(value) })));
+    on('reopen', ({ value, thread }) => this.onJob(value, thread, 'Reopen', async () => ({ result: await jobs.reopen(value) })));
+    on('prepare_boost', async ({ value, thread }) => {
       const [proposalId, connects] = value.split('|');
-      await this.showBoost(proposalId, await submission.prepareBoost(this.userId, proposalId, connects ? Number(connects) : null));
+      await this.onProposal('boost', proposalId, thread, 'check the boost price', () => this.checkBoost(proposalId, connects ? Number(connects) : null));
     });
-    on('confirm', async (value) => {
-      const [previewId, hash] = value.split('|');
+    /** The second step of a proposal or a boost. */
+    const onPreview = async (previewId: string, thread: string | null, choice: string, run: (preview: PreviewRow) => Promise<Outcome>): Promise<void> => {
       const preview = await store.preview(previewId);
-      await this.showConfirmation(preview?.job_id ?? '', await submission.confirm(this.userId, previewId, hash));
+      if (!preview) throw new Error('This preview is too old. Start again from the card.');
+      if (preview.status === 'confirmed') return this.say('This was already done, so this tap changed nothing.', thread);
+      if (preview.proposal_id) await this.onProposal('boost', preview.proposal_id, thread, choice, () => run(preview));
+      else await this.onJob(preview.job_id, thread, choice, () => run(preview));
+    };
+    on('confirm', ({ value, thread }) => {
+      const [previewId, hash] = value.split('|');
+      return onPreview(previewId, thread, 'confirm', () => this.confirm(previewId, hash));
     });
-    on('cancel_preview', async (id) => {
-      await submission.cancel(this.userId, id);
-      await this.note(id, 'Preview cancelled. Nothing was sent.');
-    });
+    on('cancel_preview', ({ value, thread }) =>
+      onPreview(value, thread, 'go back', async ({ type, job_id }) => ({ ...(await this.goBack(job_id)), ...(type === 'boost' ? { outcome: 'Not boosted' } : {}) })),
+    );
+
+    /** Chris settles a news message, or takes that back. */
+    const settle = (id: string, choice: string, outcome: Outcome) =>
+      on(id, ({ value, thread }) =>
+        this.onProposal('news', value, thread, choice, async () => {
+          await store.recordAction(this.userId, id, (await store.application(value))!.job_id, { proposal_id: value });
+          return outcome;
+        }),
+      );
+    settle('news_dismiss', 'Not now', { result: 'You chose not to boost. I will not suggest it again for this proposal.', outcome: 'Not boosted' });
+    settle('news_done', 'Done', { result: 'You marked this as done.', outcome: 'Done' });
+    settle('news_reopen', 'Not done yet', { result: 'It is back on your list.' });
+    on('alert_done', ({ value }) => this.outbox.resolve(value, 'Seen'));
 
     /** A button on the Home tab: do it, then show the result there. */
     const onHome = (id: string, run: (value: string) => Promise<void> | void) =>
-      on(id, async (value) => {
+      on(id, async ({ value }) => {
         await run(value);
         await this.publishHome();
       });
@@ -293,98 +615,77 @@ export class SlackInterface implements Notifier {
     onHome('home_assess', async (id) => this.say(await jobs.analyze(id)));
   }
 
-  private registerModals(): void {
-    const { store, jobs } = this.services;
-    /** `run` returns field errors to show in the modal, or nothing when the change was saved. */
-    const on = (id: string, run: (jobId: string, read: (block: string) => string) => Promise<Record<string, string> | void>) =>
-      this.app.view(id, async ({ ack, view }) => {
-        const read = (block: string) => readOne(view.state.values as unknown as FormState, block) ?? '';
-        let errors: Record<string, string> | void;
-        try {
-          errors = await run(view.private_metadata, read);
-        } catch (error) {
-          errors = { [view.blocks[0].block_id!]: errorText(error).slice(0, 300) };
-        }
-        if (errors) await ack({ response_action: 'errors', errors });
-        else await ack();
-      });
-
-    on('edit_draft', async (jobId, read) => {
-      const { output } = (await store.draft(jobId))!;
-      await jobs.edit(jobId, {
-        cover_letter: read('letter'),
-        screening_answers: output.screening_answers.map((a, i) => ({ ...a, answer: read(`answer_${i}`) })),
-      });
-    });
-
-    on('skip', async (jobId, read) => {
-      if (read('exclude') === 'a_keyword' && !read('keyword')) return { keyword: 'Enter the keyword to exclude.' };
-      await jobs.skip(jobId, read('reason'), {
-        client: read('exclude') === 'this_client',
-        ...(read('exclude') === 'a_keyword' ? { keyword: read('keyword') } : {}),
-      });
-      void this.card(jobId).catch((error) => log('card_failed', { error: errorText(error) }));
-    });
-
+  private sample() {
+    return sampleCard(this.services.settings.current);
   }
 
-  /** A made-up job with every part of the card, to look at and to try the inputs on. */
+  private async formData(jobId: string) {
+    if (isSample(jobId)) return this.sample();
+    const { assessment, draft, ...data } = await this.cardData((await this.services.store.job(jobId))!);
+    if (!assessment || !draft) throw new Error('This job has no draft yet.');
+    return { ...data, assessment, draft };
+  }
+
+  private registerModals(): void {
+    const { store, jobs } = this.services;
+    /**
+     * `check` reads the window and throws what is wrong with it, which then shows there. `run` does the work after the
+     * window has closed, because Slack waits only three seconds.
+     */
+    const on = <T>(id: string, check: (state: FormState, jobId: string) => Promise<T>, run: (input: T, job: JobRow) => Promise<void>) =>
+      this.app.view(id, async ({ ack, view }) => {
+        const jobId = view.private_metadata;
+        let input: T;
+        try {
+          input = await check(view.state.values as unknown as FormState, jobId);
+        } catch (error) {
+          const field: string = (view.blocks as Block[]).find((b) => b.type === 'input')!.block_id;
+          await ack({ response_action: 'errors', errors: { [field]: errorText(error).slice(0, 300) } });
+          return;
+        }
+        await ack();
+        try {
+          if (isSample(jobId)) await this.say(`This is only a sample. I read:\n\`\`\`${escape(JSON.stringify(input, null, 1)).slice(0, 3000)}\`\`\``);
+          else await run(input, (await store.job(jobId))!);
+        } catch (error) {
+          log('slack_modal_failed', { modal: id, error: errorText(error) });
+          await this.note(jobId, failure(error));
+        }
+      });
+
+    on('answer', async (state, jobId) => readForm(state, await this.formData(jobId)), (changes, job) => this.answered(job.id, changes));
+    on(
+      'change',
+      async (state, jobId) => {
+        const changes = readForm(state, await this.formData(jobId));
+        if (isUnchanged(changes)) throw new Error('Nothing was changed. Use Cancel to close this window.');
+        return changes;
+      },
+      (changes, job) =>
+        this.onJob(job.id, job.slack_ts, 'Change something', async () => ({
+          result: await jobs.respond(job.id, changes),
+          ...(changes.instruction ? { detail: `You asked: ${escape(changes.instruction)}` } : {}),
+        })),
+    );
+    on(
+      'skip',
+      async (state) => {
+        const read = (block: string) => readOne(state, block) ?? '';
+        const exclude = read('exclude');
+        if (exclude === 'a_keyword' && !read('keyword')) throw new Error('Enter the keyword to exclude.');
+        return { reason: read('reason'), client: exclude === 'this_client', ...(exclude === 'a_keyword' ? { keyword: read('keyword') } : {}) };
+      },
+      ({ reason, ...exclude }, job) =>
+        this.onJob(job.id, job.slack_ts, 'Skip', async () => ({ result: `${escape(await jobs.skip(job.id, reason, exclude))} *Reopen* brings it back as it was.` })),
+    );
+  }
+
+  /** A made-up job with every part of the card, to look at and to try the buttons on. */
   async postSample(settings: Settings): Promise<void> {
     const data = sampleCard(settings);
     const { main, more } = jobCard(data);
-    const { ts } = await this.send(cardTitle(data), main);
-    for (const page of more) await this.send('More about this job', page, ts);
-  }
-
-  private sampleReply(action: string, state: FormState): string {
-    if (action !== 'save_card') return 'This is only a sample, so the button does nothing here.';
-    return `This is only a sample. I read from the card:\n\`\`\`${escape(JSON.stringify(readForm(state, sampleCard(this.services.settings.current)), null, 1)).slice(0, 3000)}\`\`\``;
-  }
-
-  private async showPreview(jobId: string, result: PrepareResult): Promise<void> {
-    const { store, settings, jobs } = this.services;
-    const job = (await store.job(jobId))!;
-    if (result.type === 'ready') {
-      await this.send('Upwork preview ready', previewBlocks(result, settings.current), job.slack_ts ?? undefined);
-    } else if (result.type === 'questions') {
-      const facts = [...job.facts, `The client's formal screening questions, which the draft must answer: ${JSON.stringify(result.questions)}`];
-      const done = `Upwork asks ${result.questions.length} screening questions. Drafting the answers now; tap Prepare again when the new draft appears.`;
-      await this.note(jobId, await jobs.requeue(jobId, 'draft_queued', { facts }, done));
-    } else if (result.type === 'unavailable') {
-      await store.advance(jobId, 'awaiting_user', 'closed', { closed_reason: result.reason });
-      await this.note(jobId, result.reason);
-      await this.card(jobId);
-    } else {
-      await this.note(jobId, `:warning: ${escape(result.reason)}`);
-    }
-  }
-
-  private async showBoost(proposalId: string, result: PrepareResult): Promise<void> {
-    const { store, settings } = this.services;
-    const application = await store.application(proposalId);
-    const job = application && (await store.job(application.job_id));
-    const thread = job?.slack_ts ?? undefined;
-    if (result.type === 'ready') await this.send('Boost preview ready', boostPreviewBlocks(result, application?.job_title ?? '', settings.current), thread);
-    else if (result.type !== 'questions') await this.say(`:warning: ${escape(result.reason)}`, thread);
-  }
-
-  private async showConfirmation(jobId: string, result: ConfirmResult): Promise<void> {
-    if (result.type === 'blocked') {
-      await this.note(jobId, `:warning: ${escape(result.reason)}`);
-      return;
-    }
-    const bid = result.proposal?.terms?.connectsBid;
-    await this.note(
-      jobId,
-      result.preview.type === 'boost'
-        ? result.proposal
-          ? `:white_check_mark: Boosted. Upwork lists a bid of ${JSON.stringify(bid?.rawValue ?? bid ?? 'unknown')} Connects.`
-          : ':white_check_mark: Upwork accepted the boost, but does not list it yet. The next look at the proposal will confirm it.'
-        : result.proposal
-        ? `:white_check_mark: Submitted, and Upwork lists the proposal.${bid ? ` Connects bid stored by Upwork: ${JSON.stringify(bid.rawValue ?? bid)}.` : ''}`
-        : ':white_check_mark: Upwork accepted the submission, but the proposal is not listed yet. The hourly sync will confirm it.',
-    );
-    await this.card(jobId);
+    const { ts } = await this.outbox.send(cardTitle(data), main);
+    for (const page of more) await this.outbox.send(detailsTitle(page), page, ts);
   }
 
   private async command(name: string, argument: string, text: string): Promise<string> {
@@ -402,8 +703,9 @@ export class SlackInterface implements Notifier {
         return jobs.analyze(argument);
       case 'proposals':
         return `${await proposals.requestReview()} proposals are being reviewed.`;
-      case 'digest':
-        return this.digest();
+      case 'summary':
+        await this.summary(24, true);
+        return 'The summary is in our conversation.';
       case 'help':
         return HELP;
       case 'exclude':
@@ -412,7 +714,7 @@ export class SlackInterface implements Notifier {
         return `New jobs containing "${argument}" will be skipped.`;
       default:
         // Anything else is a message in plain words.
-        await commands.receive(text, null, null);
+        await commands.receive(text, null, null, null);
         return 'On it.';
     }
   }
@@ -421,9 +723,22 @@ export class SlackInterface implements Notifier {
     const { store, claude, settings } = this.services;
     return statusText(store, claude, settings);
   }
+}
 
-  digest(): Promise<string> {
-    const { store, claude, settings } = this.services;
-    return digestText(store, claude, settings, escape);
+const newsKey = (proposalId: string) => `proposal:${proposalId}`;
+const detailsTitle = (page: Block[]) => `More details: ${page.map((b) => b.title.text).join(', ')}`;
+const chose = (choice: string) => `You chose *${choice}*, ${slackTime(new Date())}. Working on it…`;
+const failure = (error: unknown) => `⚠️ That did not work: ${escape(errorText(error)).slice(0, 500)}`;
+
+const isUnchanged = ({ answers, facts, instruction, edit, ...rest }: JobChanges) =>
+  answers.length === 0 && !facts && !instruction && Object.keys(edit).length === 0 && Object.keys(rest).length === 0;
+
+/** A failed action is a result too: it shows on the message, which gets its buttons back. */
+async function outcomeOf(run: () => Promise<Outcome>): Promise<Outcome> {
+  try {
+    return await run();
+  } catch (error) {
+    log('slack_action_failed', { error: errorText(error) });
+    return { result: failure(error) };
   }
 }

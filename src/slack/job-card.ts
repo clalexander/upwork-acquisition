@@ -1,24 +1,36 @@
 import type { Evidence } from '../policy/library.ts';
 import { boostPlan, effectiveRate, grossRevenue } from '../policy/money.ts';
 import type { Strategy } from '../policy/strategy.ts';
+import { headlineOf, jobAsk, jobStep, jobUrgency, openQuestions, type Ask, type JobAsk } from '../policy/attention.ts';
+import type { BoostState } from '../policy/proposals.ts';
+import { changedRatings, weakRatings } from '../policy/score.ts';
 import type { Settings } from '../settings.ts';
-import type { ApplicationRow, AssessmentRow, DraftRow, JobRow } from '../store.ts';
+import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import type { ProposalState, ProposalsTier } from '../upwork/parse.ts';
-import { formBlocks, TIMING_LABELS } from './card-form.ts';
+import { TIMING_LABELS } from './card-form.ts';
 import {
-  actions, ago, bullets, button, context, escape, fields, fold, link, paginate, section, table, tags, usd, verbatim, words, type Block, type Color, type Pages, type Tag,
+  actions, ago, bullets, busyLine, button, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, table, tags, usd, verbatim, words,
+  type Block, type Color, type Pages, type Tag,
 } from './kit.ts';
+import { boostPreview, proposalPreview } from './preview.ts';
 
 export interface CardData {
   job: JobRow;
   assessment: AssessmentRow | undefined;
+  /** The full assessment before that one, to say what changed. */
+  previous: AssessmentRow | undefined;
   draft: DraftRow | undefined;
   application: ApplicationRow | undefined;
   /** The last look at the submitted proposal. */
   state: ProposalState | null;
   /** Boost bids from the last official preview; Upwork shows them nowhere else. */
   bids: { text: string; at: Date } | null;
+  /** The official preview that waits for Chris's confirmation. */
+  preview: PreviewRow | undefined;
+  boost: BoostState | null;
+  /** What a tap has just started; it stands in for the buttons. */
+  busy?: string | undefined;
   balance: number | null;
   strategies: Strategy[];
   evidence: Evidence[];
@@ -31,12 +43,12 @@ export const VERDICTS: Record<string, Tag> = {
   apply: ['Apply', 'green'],
   optional_apply: ['Optional', 'yellow'],
   conditional_apply: ['Needs something from you', 'orange'],
-  skip: ['Skipped', 'gray'],
+  skip: ['Skip', 'gray'],
   already_applied: ['Already applied', 'blue'],
   closed: ['Listing closed', 'gray'],
   expired: ['Expired', 'gray'],
 };
-/** Stages in which the card has forms and buttons; it is posted while the job is still in `notify_queued`. */
+/** Stages in which Chris decides; the card is posted while the job is still in `notify_queued`. */
 const UNDECIDED = ['notify_queued', 'awaiting_user', 'preview_ready'];
 const SUPPORT: Record<string, Tag> = { met: ['met', 'green'], partial: ['partly', 'yellow'], gap: ['gap', 'red'], unknown: ['unknown', 'gray'] };
 const ratingColor = (n: number): Color => (n >= 4 ? 'green' : n >= 3 ? 'yellow' : 'red');
@@ -61,10 +73,9 @@ function matchTag({ job: { score }, settings: { policy } }: CardData): Tag | nul
   return [`Match ${Math.round(score)}`, score >= policy.boost_threshold ? 'green' : score >= policy.apply_threshold ? 'yellow' : 'orange'];
 }
 
-function headline(data: CardData): Block[] {
+function facts(data: CardData): Tag[] {
   const { job } = data;
   const row: Tag[] = [];
-  if (job.disposition) row.push(VERDICTS[job.disposition]);
   const match = matchTag(data);
   if (match) row.push(match);
   if (data.assessment?.output.delivery.lead_with === 'team') row.push(['Lead with the team', 'purple']);
@@ -76,7 +87,13 @@ function headline(data: CardData): Block[] {
   }
   const { text, color } = competition(job);
   row.push([text, color]);
-  return [tags(row), { ...section(`*<${job.url}|${escape(job.title)}>*`), accessory: link('Open on Upwork', job.url) }];
+  return row;
+}
+
+/** Title and summary: enough to know again what the job is. */
+function about({ job, assessment }: CardData): Block {
+  const summary = assessment ? `\n${escape(assessment.output.summary.outcome)}\n${escape(assessment.output.summary.client)}` : '';
+  return { ...section(`*<${job.url}|${escape(job.title)}>*${summary}`), accessory: link('Open on Upwork', job.url) };
 }
 
 const price = ({ output: { terms } }: DraftRow) => (terms.contract_type === 'hourly' ? `${usd(terms.amount)}/h` : `${usd(terms.amount)} fixed`);
@@ -169,7 +186,7 @@ function competitionFold(data: CardData): Block {
       ['Interviewing', count(seen?.interviewing)],
       ['Invitations sent', count(seen?.invites_sent)],
       ['Offers, hires', `${count(seen?.offered)}, ${count(seen?.hired)}`],
-      ['Boost bids', bids ? `${bids.text} (${ago(bids.at)})` : 'Upwork shows them only in its preview: tap Prepare to see them'],
+      ['Boost bids', bids ? `${bids.text} (${ago(bids.at)})` : 'Upwork shows them only in its preview: they are on the card before you submit'],
     ]),
     ...(draft && boost ? [section(`*Boost assessment*\n${escape(draft.output.boost_assessment)}\n_${boost.planned}_`)] : []),
     ...(job.detail_at ? [context(`Read from Upwork ${ago(job.detail_at)}`)] : []),
@@ -227,87 +244,175 @@ function activityTable(a: ApplicationRow, state: ProposalState | null): Block {
 }
 
 /** Where a submitted proposal stands, as labels. */
-export function proposalTags(a: ApplicationRow, state: ProposalState | null): Tag[] {
+export function proposalTags(a: ApplicationRow, state: ProposalState | null, boost: BoostState | null = null): Tag[] {
   const row: Tag[] = [[a.status, a.status === 'Declined' ? 'gray' : 'blue']];
   if (a.client_viewed) row.push(['Opened by the client', 'green']);
   if (state?.messaged) row.push([`${state.messaged} messaged`, 'orange']);
   if (state?.proposals_total) row.push([`${state.proposals_opened ?? 0} of ${state.proposals_total} opened`, state.proposals_opened ? 'yellow' : 'gray']);
   row.push(a.boosted ? ['Boosted', 'purple'] : ['Not boosted', 'gray']);
+  if (!a.boosted && boost?.closed === null && boost.ends_at) row.push([`Boost possible for ${left(boost.ends_at)}`, 'gray']);
   return row;
 }
 
-function closedCard(data: CardData): Pages {
-  const { job, assessment } = data;
+/** What the card shows while no button would work. */
+const WORKING: Partial<Record<Stage, string>> = {
+  detail_queued: 'Opening the job page.',
+  assess_queued: 'Assessing the job with what you told me. This takes a few minutes.',
+  draft_queued: 'Writing the proposal. This takes a few minutes.',
+  revise_queued: 'Working on what you asked for.',
+  preview_pending: 'Asking Upwork for the official preview. Nothing is sent by that.',
+};
+
+const CLOSED: Partial<Record<string, string>> = { skip: 'You skipped this job', already_applied: 'You already applied to this job', closed: 'This job is closed', expired: 'This job is too old now' };
+
+function cardAsk(data: CardData): { ask: Ask; step: JobAsk | null } {
+  const { job, assessment, draft, settings } = data;
+  const info = (title: string, icon: string) => ({ ask: { title, icon, urgency: 'info' } as const, step: null });
+  if (job.stage === 'closed') return info(job.disposition === 'skip' && !job.closed_reason?.startsWith('you ') ? 'Skipped' : (CLOSED[job.disposition ?? ''] ?? 'This job is closed'), '🗂️');
+  if (job.stage === 'submitted' || job.stage === 'monitoring') return info('Proposal submitted', '✅');
+  if (!assessment || !UNDECIDED.includes(job.stage)) return info('Working on it', '⏳');
+  const step = jobStep(job, assessment, draft);
+  return { ask: jobAsk(step, jobUrgency(job, settings.policy)), step };
+}
+
+function closedCard(data: CardData, ask: Ask): Pages {
+  const { job, assessment, busy } = data;
   return paginate(
-    [...headline(data), context(`Closed: ${escape(job.closed_reason ?? 'no reason recorded')}`)],
+    [
+      ...opening(ask, facts(data)),
+      about(data),
+      ...resultLine(job.closed_reason ? `Why: ${escape(job.closed_reason)}` : null),
+      busy ? busyLine(busy) : actions(`job:${job.id}`, [button('reopen', 'Reopen', job.id)]),
+    ],
     [...(assessment ? [matchFold({ ...data, assessment })] : []), clientFold(data), postingFold(data)],
-    [actions(`job:${job.id}`, [button('reopen', 'Reopen', job.id)])],
+    [],
   );
 }
 
-function submittedCard(data: CardData): Pages {
-  const { job, assessment, draft, application: a, state } = data;
-  const boost = a && !a.boosted ? [button('prepare_boost', 'Prepare a boost', `${a.proposal_id}|`)] : [];
+/** The button for a boost that can still be added, or why there is none. */
+export function boostChoice(a: ApplicationRow, boost: BoostState | null, style?: 'primary'): { buttons: Block[]; note: string | null } {
+  if (a.boosted || !boost) return { buttons: [], note: null };
+  if (boost.closed) return { buttons: [], note: `A boost is not possible: ${boost.closed}.` };
+  const check = (text: string, connects: number | '' = '') => button('prepare_boost', text, `${a.proposal_id}|${connects}`, style);
+  if (!boost.too_dear) return { buttons: [check('Check boost price')], note: null };
+  const { needed, affordable } = a.boost_refusal!;
+  return {
+    buttons: [needed! <= (affordable ?? 0) ? check(`Go higher: check ${needed} Connects`, needed!) : check('Check the price again')],
+    note: `At the last check ${ago(new Date(a.boost_refusal!.at))}, ${boost.too_dear}.`,
+  };
+}
+
+function submittedCard(data: CardData, ask: Ask): Pages {
+  const { job, assessment, draft, application: a, state, busy, boost, preview, settings } = data;
+  const choice = a && !preview ? boostChoice(a, boost) : null;
   return paginate(
-    [...headline(data), ...(a ? [tags(proposalTags(a, state)), activityTable(a, state)] : [context('Submitted. Upwork does not list the proposal yet.')])],
+    [
+      ...opening(ask, a ? proposalTags(a, state, boost) : [['Not listed by Upwork yet', 'gray']]),
+      about(data),
+      ...resultLine(job.last_result),
+      ...(busy ? [busyLine(busy)]
+        : preview?.type === 'boost' ? boostPreview(preview, settings)
+        : a ? [actions(`job:${job.id}`, [link('Open the proposal', proposalUrl(a.proposal_id)), ...choice!.buttons]), ...(choice!.note ? [context(choice!.note)] : [])]
+        : []),
+      ...(a ? [activityTable(a, state)] : []),
+    ],
     [...(draft ? [proposalFold({ ...data, draft })] : []), ...(assessment ? [matchFold({ ...data, assessment })] : []), postingFold(data)],
-    a ? [actions(`job:${job.id}`, [link('Open the proposal', proposalUrl(a.proposal_id)), ...boost])] : [],
+    [],
   );
 }
 
-/** The whole suggestion: the decision on top, long parts folded, and forms to answer with. */
+/** How well a job matches, and what made that change or speaks against it. */
+export function matchText(assessment: AssessmentRow, previous: AssessmentRow | undefined): string {
+  const changes = previous ? changedRatings(previous.output.ratings, assessment.output.ratings) : [];
+  const weak = assessment.disposition === 'skip' ? weakRatings(assessment.output.ratings) : [];
+  const was = previous && Math.round(previous.score) !== Math.round(assessment.score) ? `, it was ${Math.round(previous.score)}` : '';
+  const lines = changes.length > 0 ? changes.map((c) => `${words(c.factor)} ${c.before} to ${c.after}: ${c.why}`) : weak.map((r) => `${words(r.factor)} ${r.rating}: ${r.why}`);
+  return `The match is ${Math.round(assessment.score)}${was}${assessment.reason ? ` (${escape(assessment.reason)})` : ''}.${lines.length > 0 ? `\n${bullets(lines)}` : ''}`;
+}
+
+/** One question and one row of buttons for each step. Filling in happens in a window that a button opens. */
+function decision(data: Assessed, step: JobAsk): Block[] {
+  const { job, assessment, previous, draft, preview, settings } = data;
+  const skip = button('skip', 'Skip', job.id);
+  if (step === 'submit') {
+    return preview ? [section('*Step 2 of 2: this is what Upwork will send.* Nothing has been sent yet.'), ...proposalPreview(preview, settings)] : [];
+  }
+  if (step === 'skip') {
+    return [
+      section(`*Why I would skip it*\n${matchText(assessment, previous)}`),
+      actions(`job:${job.id}`, [
+        button('skip', 'Yes, skip it', job.id, 'primary'),
+        button('write_anyway', draft ? 'No, write a new draft' : 'No, write the proposal', job.id),
+        ...(draft ? [button('keep_draft', `No, go on with draft ${draft.version}`, job.id)] : []),
+      ]),
+    ];
+  }
+  if (step === 'write') return [actions(`job:${job.id}`, [button('write_anyway', 'Yes, write it', job.id, 'primary'), skip])];
+  const questions = openQuestions(job, assessment);
+  const n = questions.length === 1 ? '1 question' : `${questions.length} questions`;
+  return [
+    ...(step === 'answer'
+      ? [section(`*My ${n} first, because the answers change the proposal*\n${bullets(questions.map((q) => q.question))}`)]
+      : []),
+    actions(`job:${job.id}`, [
+      step === 'answer' ? button('answer', `Yes, answer ${n}`, job.id, 'primary') : button('prepare', 'Yes, prepare it', job.id, 'primary'),
+      button('change', 'Change something', job.id),
+      skip,
+    ]),
+    context(step === 'answer' ? 'Step 1 of 2. You can leave questions open. Nothing is sent by this.' : 'Step 1 of 2. Next you see the official preview with the price in Connects. Nothing is sent by this.'),
+  ];
+}
+
+/** The whole suggestion: what is asked and the buttons on top, the reasons below, long parts folded. */
 export function jobCard(data: CardData): Pages {
-  const { job, assessment, draft } = data;
-  if (job.stage === 'closed') return closedCard(data);
-  if (job.stage === 'submitted' || job.stage === 'monitoring') return submittedCard(data);
-  if (!assessment || !draft) return { main: [...headline(data), context(`In progress: ${words(job.stage)}`)], more: [] };
+  const { job, assessment, draft, busy } = data;
+  const { ask, step } = cardAsk(data);
+  if (job.stage === 'closed') return closedCard(data, ask);
+  if (job.stage === 'submitted' || job.stage === 'monitoring') return submittedCard(data, ask);
+  const working = busy ?? WORKING[job.stage];
+  const top = [
+    ...opening(ask, facts(data), step && !busy ? undefined : ['Wait for me', 'blue']),
+    about(data),
+    ...resultLine(job.last_result),
+  ];
+  if (!assessment) return { main: [...top, busyLine(working ?? words(job.stage))], more: [] };
 
   const a = assessment.output;
   const risks = [...a.soft_downsides, ...a.risks];
-  const undecided = UNDECIDED.includes(job.stage);
-  const [questions, ...changes] = undecided ? formBlocks({ ...data, assessment, draft }) : [];
+  const later = job.answered ? [...a.conditions, ...a.ai_gaps].map((q) => q.question) : [];
   return paginate(
     [
-      ...headline(data),
-      ...(undecided ? [] : [tags([['Updating: the new version will replace this one', 'orange']])]),
-      section(`${escape(a.summary.outcome)}\n${escape(a.summary.client)}`),
-      overview({ ...data, draft }),
+      ...top,
+      ...(draft && step !== 'submit' ? [overview({ ...data, draft })] : []),
+      ...(draft && draft.problems.length > 0 && step !== 'skip' ? [section(`*🚧 Fix before sending*\n${bullets(draft.problems)}`)] : []),
+      ...(busy || !step ? [busyLine(working ?? words(job.stage))] : decision({ ...data, assessment }, step)),
+      divider,
       ...(a.reasons_to_apply.length > 0 ? [section(`*✅ Why it fits*\n${bullets(a.reasons_to_apply)}`)] : []),
       ...(risks.length > 0 ? [section(`*⚠️ Risks*\n${bullets(risks)}`)] : []),
+      ...(later.length > 0 ? [section(`*❔ Still open*\n${bullets(later)}`)] : []),
       ...(job.detail ? [] : [section('*🔒 Not opened yet*\nUpwork limits how many job pages can be opened, so this comes from the search result. Look at the job before you send: it may have questions, and the Connects cost is unknown.')]),
-      ...(draft.problems.length > 0 ? [section(`*🚧 Fix before sending*\n${bullets(draft.problems)}`)] : []),
-      ...(draft.output.notes_for_chris ? [section(`*📌 Note*\n${escape(draft.output.notes_for_chris)}`)] : []),
+      ...(draft?.output.notes_for_chris ? [section(`*📌 Note*\n${escape(draft.output.notes_for_chris)}`)] : []),
     ],
     [
-      ...(questions ? [questions] : []),
-      proposalFold({ ...data, draft }),
+      ...(draft ? [proposalFold({ ...data, draft })] : []),
       competitionFold(data),
-      ...changes,
       matchFold({ ...data, assessment }),
       clientFold(data),
-      ...checksFold({ ...data, draft }),
+      ...(draft ? checksFold({ ...data, draft }) : []),
       postingFold(data),
     ],
-    undecided
-      ? [
-          actions(`job:${job.id}`, [
-            button('prepare', 'Prepare on Upwork', job.id, 'primary'),
-            button('edit_draft', 'Edit letter and answers', job.id),
-            button('skip', 'Skip', job.id, 'danger'),
-          ]),
-        ]
-      : [],
+    [],
   );
 }
 
 /** The line Slack shows in a notification. */
-export function cardTitle({ job, draft }: CardData): string {
-  const verdict = VERDICTS[job.disposition ?? '']?.[0];
-  return [verdict, job.score === null ? '' : `match ${Math.round(job.score)}`, job.title, draft ? price(draft) : ''].filter(Boolean).join(' | ');
+export function cardTitle(data: CardData): string {
+  const { job, draft } = data;
+  return [headlineOf(cardAsk(data).ask), job.title, job.score === null ? '' : `match ${Math.round(job.score)}`, draft ? price(draft) : ''].filter(Boolean).join(' | ');
 }
 
-/** The draft as plain text, so it can be copied exactly and earlier versions stay readable. */
-export function draftText(draft: DraftRow): string {
-  const answers = draft.output.screening_answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`);
-  return [`Draft ${draft.version}`, draft.output.cover_letter, ...answers].join('\n\n');
+/** An earlier draft, folded, for the thread. */
+export function earlierDraft(draft: DraftRow): Block {
+  const answers = draft.output.screening_answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join('\n\n');
+  return fold('scroll', `Draft ${draft.version}, replaced`, [[price(draft), 'gray']], [...verbatim(draft.output.cover_letter), ...(answers ? verbatim(answers) : [])]);
 }

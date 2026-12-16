@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto';
 import type { StepName } from './claude/gateway.ts';
 import type { Assessment, Draft, Review } from './claude/schemas.ts';
 import type { Sql } from './db.ts';
-import type { ProposalEvent, ProposalEventType } from './policy/proposals.ts';
+import { MessageLog } from './messages.ts';
+import { boostState, type BoostCase, type BoostRefusal, type BoostState, type ProposalEvent, type ProposalEventType } from './policy/proposals.ts';
 import type { BoostTiming, Strategy } from './policy/strategy.ts';
+import { lateBoostLimit, type LiveBoost } from './policy/money.ts';
 import type { Disposition, ScoredVerdict } from './policy/score.ts';
-import { parseRow, proposalStatus, stripTags, type JobDetail, type JobSummary, type ProposalState } from './upwork/parse.ts';
+import type { Settings } from './settings.ts';
+import { createdAt, parseRow, proposalStatus, stripTags, type JobDetail, type JobSummary, type ProposalState } from './upwork/parse.ts';
 
 export type Stage =
   | 'new' | 'triage_queued' | 'detail_queued' | 'assess_queued' | 'draft_queued' | 'notify_queued' | 'awaiting_user'
@@ -48,6 +51,10 @@ export interface JobRow {
   slack_channel: string | null;
   slack_ts: string | null;
   notified_at: Date | null;
+  /** What came of Chris's last action, for the card. */
+  last_result: string | null;
+  /** Chris has seen the questions of the assessment. */
+  answered: boolean;
 }
 
 /** The cheap first pass, or the full assessment that only promising jobs get. */
@@ -69,6 +76,8 @@ export type StrategySnapshot = Omit<Strategy, 'body'>;
 export interface DraftRow {
   job_id: string;
   version: number;
+  /** The assessment it was written from. */
+  assessment_version: number;
   author: 'claude' | 'chris';
   strategy_id: string;
   strategy_snapshot: StrategySnapshot;
@@ -94,6 +103,15 @@ export interface PreviewRow {
   status: PreviewStatus;
   expires_at: Date;
   response: Record<string, unknown>;
+  /** What Chris was shown next to it. */
+  details: PreviewDetails | null;
+}
+
+export interface PreviewDetails {
+  params: Record<string, any>;
+  balance: number | null;
+  boost: LiveBoost | null;
+  notes: string[];
 }
 
 export interface ApplicationRow {
@@ -106,6 +124,7 @@ export interface ApplicationRow {
   boosted: boolean;
   connects_bid: number | null;
   strategy: StrategySnapshot | null;
+  boost_refusal: BoostRefusal | null;
 }
 
 export interface ProposalEventRow extends ProposalEvent {
@@ -119,9 +138,11 @@ const json = (sql: Sql, value: unknown) => sql.json(value as never);
 
 export class Store {
   readonly sql: Sql;
+  readonly messages: MessageLog;
 
   constructor(sql: Sql) {
     this.sql = sql;
+    this.messages = new MessageLog(sql);
   }
 
   /** Saves one discovered job; returns true when it had not been seen before. */
@@ -161,8 +182,10 @@ export class Store {
     return row;
   }
 
+  /** The job a thread is about, whether it started with its card or with news about its proposal. */
   async jobByThread(ts: string): Promise<JobRow | undefined> {
-    const [row] = await this.sql<JobRow[]>`select * from job where slack_ts = ${ts}`;
+    const [row] = await this.sql<JobRow[]>`
+      select * from job where slack_ts = ${ts} or id = (select job_id from slack_message where ts = ${ts} limit 1) limit 1`;
     return row;
   }
 
@@ -191,19 +214,23 @@ export class Store {
     await this.sql`update job set ${this.sql(values)} where id = ${id}`;
   }
 
-  /** Records a failed step; returns true when the job has run out of attempts and was closed. */
-  async failed(job: JobRow, error: string, maxAttempts = 3): Promise<boolean> {
+  /**
+   * Records a failed step. When the job has run out of attempts, returns where it went: closed, or back to Chris when they
+   * already have its card.
+   */
+  async failed(job: JobRow, error: string, maxAttempts = 3): Promise<Extract<Stage, 'closed' | 'awaiting_user'> | null> {
     const attempts = job.attempts + 1;
     if (attempts >= maxAttempts) {
+      const stage = job.notified_at ? 'awaiting_user' : 'closed';
       await this.sql`
-        update job set stage = 'closed', closed_reason = 'needs_manual_review', attempts = ${attempts}, last_error = ${error}, updated_at = now()
+        update job set stage = ${stage}, closed_reason = ${job.notified_at ? null : 'needs_manual_review'}, attempts = ${attempts}, last_error = ${error}, updated_at = now()
         where id = ${job.id} and stage = ${job.stage}`;
-      return true;
+      return stage;
     }
     await this.sql`
       update job set attempts = ${attempts}, last_error = ${error}, retry_at = now() + ${`${2 ** attempts} minutes`}::interval
       where id = ${job.id} and stage = ${job.stage}`;
-    return false;
+    return null;
   }
 
   async defer(id: string, minutes: number): Promise<void> {
@@ -237,13 +264,19 @@ export class Store {
         ${json(this.sql, output)}, ${verdict.score}, ${verdict.disposition}, ${verdict.reason}, ${settingsVersion})`;
   }
 
+  /** The full assessment before the current one, to say what changed. */
+  async previousAssessment(jobId: string): Promise<AssessmentRow | undefined> {
+    const [, row] = await this.sql<AssessmentRow[]>`select * from assessment where job_id = ${jobId} and step = 'assess' order by version desc limit 2`;
+    return row;
+  }
+
   async assessment(jobId: string): Promise<AssessmentRow | undefined> {
     const [row] = await this.sql<AssessmentRow[]>`select * from assessment where job_id = ${jobId} order by version desc limit 1`;
     return row;
   }
 
   /** Saves a new current draft and cancels any preview made from an older one (SUB-007). */
-  async saveDraft(d: Omit<DraftRow, 'version'>, settingsVersion: number): Promise<void> {
+  async saveDraft(d: Omit<DraftRow, 'version' | 'assessment_version'>, settingsVersion: number): Promise<void> {
     await this.sql.begin(async (tx) => {
       await tx`
         insert into draft (job_id, version, author, assessment_version, settings_version, strategy_id, strategy_revision, strategy_hash,
@@ -261,16 +294,35 @@ export class Store {
     return row;
   }
 
+  async draftVersion(jobId: string, version: number): Promise<DraftRow | undefined> {
+    const [row] = await this.sql<DraftRow[]>`select * from draft where job_id = ${jobId} and version = ${version}`;
+    return row;
+  }
+
   async savePreview(p: PreviewRow): Promise<void> {
     await this.cancelPreviews(p.job_id);
     await this.sql`
-      insert into preview (preview_id, type, job_id, proposal_id, draft_version, terms_hash, connects_base, connects_boost, status, expires_at, response)
-      values (${p.preview_id}, ${p.type}, ${p.job_id}, ${p.proposal_id}, ${p.draft_version}, ${p.terms_hash}, ${p.connects_base}, ${p.connects_boost}, ${p.status}, ${p.expires_at}, ${json(this.sql, p.response)})`;
+      insert into preview (preview_id, type, job_id, proposal_id, draft_version, terms_hash, connects_base, connects_boost, status, expires_at, response, details)
+      values (${p.preview_id}, ${p.type}, ${p.job_id}, ${p.proposal_id}, ${p.draft_version}, ${p.terms_hash}, ${p.connects_base}, ${p.connects_boost}, ${p.status}, ${p.expires_at}, ${json(this.sql, p.response)}, ${json(this.sql, p.details)})`;
   }
 
   async preview(id: string): Promise<PreviewRow | undefined> {
     const [row] = await this.sql<PreviewRow[]>`select * from preview where preview_id = ${id}`;
     return row;
+  }
+
+  async readyPreview(jobId: string): Promise<PreviewRow | undefined> {
+    const [row] = await this.sql<PreviewRow[]>`select * from preview where job_id = ${jobId} and status = 'ready' and expires_at > now()`;
+    return row;
+  }
+
+  /** Previews that ran out before Chris confirmed them. Each one is returned once. */
+  async expirePreviews(): Promise<PreviewRow[]> {
+    return this.sql.begin(async (tx) => {
+      const rows = await tx<PreviewRow[]>`update preview set status = 'expired' where status = 'ready' and expires_at <= now() returning *`;
+      for (const { job_id } of rows) await tx`update job set stage = 'awaiting_user', updated_at = now() where id = ${job_id} and stage = 'preview_ready'`;
+      return rows;
+    }) as unknown as Promise<PreviewRow[]>;
   }
 
   /** Takes a ready preview for confirmation exactly once (SUB-004 to SUB-006, SR-009). */
@@ -314,7 +366,7 @@ export class Store {
         ${submitted ? new Date(submitted) : null}, ${node.viewedByClient ?? null}, ${node.boosted ?? false}, ${bid === undefined ? null : Number(bid?.rawValue ?? bid)},
         ${json(this.sql, node)}, ${draft ? json(this.sql, draft.strategy_snapshot) : null})
       on conflict (proposal_id) do update set
-        status = excluded.status, client_viewed = excluded.client_viewed, boosted = excluded.boosted, connects_bid = excluded.connects_bid,
+        status = excluded.status, client_viewed = excluded.client_viewed, boosted = application.boosted or excluded.boosted, connects_bid = coalesce(excluded.connects_bid, application.connects_bid),
         payload = application.payload || excluded.payload, strategy = coalesce(application.strategy, excluded.strategy),
         updated_at = case when application.status <> excluded.status or application.client_viewed is distinct from excluded.client_viewed
           then now() else application.updated_at end`;
@@ -324,6 +376,28 @@ export class Store {
   async application(proposalId: string): Promise<ApplicationRow | undefined> {
     const [row] = await this.sql<ApplicationRow[]>`select * from application where proposal_id = ${proposalId}`;
     return row;
+  }
+
+  async saveBoostRefusal(proposalId: string, refusal: BoostRefusal | null): Promise<void> {
+    await this.sql`update application set boost_refusal = ${refusal && json(this.sql, refusal)} where proposal_id = ${proposalId}`;
+  }
+
+  /** Upwork accepted the bid; the next look at the proposal confirms it. */
+  async markBoosted(proposalId: string, connects: number): Promise<void> {
+    await this.sql`update application set boosted = true, connects_bid = ${connects} where proposal_id = ${proposalId}`;
+  }
+
+  /** What decides whether a proposal can still get a boost. */
+  async boostCase(a: ApplicationRow, job: Pick<JobRow, 'published_at'> | undefined): Promise<BoostCase> {
+    const posted_at = job?.published_at ?? createdAt(a.job_id) ?? a.submitted_at;
+    return { boosted: a.boosted, posted_at, refusal: a.boost_refusal, balance: await this.connectsBalance() };
+  }
+
+  /** Whether a proposal can still get a boost, for a limit that depends on the job. */
+  async boostState(a: ApplicationRow, job: JobRow | undefined, state: ProposalState | null, settings: Settings): Promise<BoostState> {
+    const facts = await this.boostCase(a, job);
+    const limit = job ? lateBoostLimit(job, a, facts.balance, settings) : 0;
+    return boostState(facts, state, limit);
   }
 
   async applicationForJob(jobId: string): Promise<ApplicationRow | undefined> {

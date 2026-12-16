@@ -1,10 +1,12 @@
+import { headlineOf, type Ask, type Urgency } from '../policy/attention.ts';
+import { cut } from '../text.ts';
+
 /** Small builders for Slack's Block Kit, so cards read like an outline. */
 export type Block = Record<string, any>;
 
 export const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 /** For text of our own that may quote a client: formatting stays, mentions and links do not work. */
 export const escapeText = (s: string) => s.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-export const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 export const words = (s: string) => s.replaceAll('_', ' ');
 export const usd = (n: number) => `$${n.toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 })}`;
 export const bullets = (items: string[]) => items.map((i) => `• ${escape(i)}`).join('\n');
@@ -13,6 +15,12 @@ export const slackTime = (d: Date) => `<!date^${Math.floor(d.getTime() / 1000)}^
 export function ago(d: Date, now = Date.now()): string {
   const minutes = Math.max(0, Math.round((now - d.getTime()) / 60_000));
   return minutes < 90 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
+}
+
+/** How long until then, for a label. */
+export function left(until: Date, now = Date.now()): string {
+  const hours = Math.max(0, (until.getTime() - now) / 3_600_000);
+  return hours < 1 ? 'less than an hour' : hours < 48 ? `${Math.floor(hours)} h` : `${Math.floor(hours / 24)} days`;
 }
 
 export const plain = (text: string, max = 75) => ({ type: 'plain_text', text: cut(text, max) });
@@ -36,6 +44,14 @@ const tag = ([text, color]: Tag): Block => ({ type: 'tag', text: cut(text, 60), 
 /** Colored labels in one row. */
 export const tags = (items: Tag[]): Block => richText(items.flatMap((item, i) => [...(i > 0 ? [{ type: 'text', text: '  ' }] : []), tag(item)]));
 
+export const URGENCY_TAGS: Record<Urgency, Tag> = { now: ['Needs you now', 'red'], decide: ['Your decision', 'orange'], info: ['No action needed', 'gray'] };
+/** The top of every message: what it wants in large type, then how urgent that is and the facts as labels. */
+export const opening = (ask: Ask, facts: Tag[], label: Tag = URGENCY_TAGS[ask.urgency]): Block[] => [heading(headlineOf(ask)), tags([label, ...facts])];
+/** Stands in for the buttons while a tap is being handled, so that nothing can be tapped twice. */
+export const busyLine = (what: string): Block => context(`⏳ ${what}`);
+/** What Chris did last, and what came of it. */
+export const resultLine = (result: string | null): Block[] => (result ? [context(`↪️ ${result}`)] : []);
+
 /** One message, and what did not fit into it, as messages for its thread. */
 export interface Pages {
   main: Block[];
@@ -57,7 +73,7 @@ export function paginate(top: Block[], folds: Block[], bottom: Block[]): Pages {
   }
   const [first, ...more] = pages;
   const titles = more.flat().map((b) => b.title.text);
-  return { main: [...top, ...first, ...(titles.length > 0 ? [context(`In the thread: ${titles.join(', ')}`)] : []), ...bottom], more };
+  return { main: [...top, ...first, ...(titles.length > 0 ? [context(`More details in the thread: ${titles.join(', ')}`)] : []), ...bottom], more };
 }
 
 /**
@@ -134,6 +150,7 @@ export const button = (action_id: string, text: string, value: string, style?: '
 });
 export const link = (text: string, url: string): Block => ({ type: 'button', action_id: 'open_link', text: plain(text), url });
 export const actions = (block_id: string, elements: Block[]): Block => ({ type: 'actions', block_id: block_id.slice(0, 255), elements });
+export const divider: Block = { type: 'divider' };
 
 export interface Option {
   value: string;
@@ -146,13 +163,16 @@ const input = (block_id: string, label: string, element: Block, hint?: string, o
   type: 'input', block_id, optional, label: plain(label, 2000), ...(hint ? { hint: plain(hint, 2000) } : {}), element: { action_id: 'value', ...element },
 });
 
+/** The longest text Slack puts into an input. */
+export const MAX_INPUT = 3000;
+
 interface TextOptions {
   multiline?: boolean;
   hint?: string;
   optional?: boolean;
 }
 export const textInput = (id: string, label: string, initial = '', { multiline = false, hint, optional = true }: TextOptions = {}): Block =>
-  input(id, label, { type: 'plain_text_input', multiline, ...(initial ? { initial_value: initial.slice(0, 3000) } : {}) }, hint, optional);
+  input(id, label, { type: 'plain_text_input', multiline, ...(initial ? { initial_value: initial.slice(0, MAX_INPUT) } : {}) }, hint, optional);
 
 export const numberInput = (id: string, label: string, initial: number | null, { decimals = false, hint }: { decimals?: boolean; hint?: string } = {}): Block =>
   input(id, label, { type: 'number_input', is_decimal_allowed: decimals, min_value: '0', ...(initial === null ? {} : { initial_value: String(initial) }) }, hint);

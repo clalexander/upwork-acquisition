@@ -1,24 +1,36 @@
+import type { Purpose, Urgency } from '../policy/attention.ts';
 import type { ApplicationRow } from '../store.ts';
-import type { ProposalState } from '../upwork/parse.ts';
 
-/** One proposal in a message to Chris, with a boost button when a boost makes sense. */
-export interface ProposalNotice {
+/** One piece of news about a submitted proposal. */
+export interface ProposalNews {
   application: ApplicationRow;
-  /** The last look at it, when there was one. */
-  state: ProposalState | null;
-  text: string;
-  /** Connects for the button: a fixed number, or null to decide from live bids. Absent means no button. */
-  boost?: number | null;
+  purpose: Purpose;
+  /** What happened, with the number that matters. */
+  headline: string;
+  /** A reminder of what the job is. */
+  about: string;
+  reason: string;
+  /** Connects that Chris named for a boost; null decides from the live bids. */
+  connects?: number | null;
 }
 
 /** How the workflows reach Chris. They know nothing about Slack. */
 export interface Notifier {
   /** Posts the job card, or updates it when it exists. */
   card(jobId: string): Promise<void>;
-  /** Writes into the job's thread. */
-  note(jobId: string, text: string): Promise<void>;
+  /** The analysis of a job is done: posts its card, or updates it and says in its thread what is different now. */
+  ready(jobId: string): Promise<void>;
+  /** Posts the card again as a new message, and leaves a pointer in place of the old one. */
+  repost(jobId: string): Promise<void>;
+  /** Writes into the job's thread. `mention` is for what Chris waits for, because Slack is silent about replies in threads. */
+  note(jobId: string, text: string, options?: { mention?: boolean }): Promise<void>;
   say(text: string, thread?: string | null): Promise<void>;
-  /** A warning that is not repeated for a while. */
-  alert(key: string, text: string): Promise<void>;
-  proposals(title: string, notices: ProposalNotice[]): Promise<void>;
+  /** A problem. While it lasts, its message is updated in place and never sent again. */
+  alert(key: string, text: string, about?: { urgency?: Urgency; job_id?: string }): Promise<void>;
+  /** The problem behind an alert is over. */
+  resolve(key: string): Promise<void>;
+  /** News about one proposal. There is one current message for each, so the same news never comes twice. */
+  news(news: ProposalNews): Promise<void>;
+  /** The answer to a review that Chris asked for: all proposals in one message. */
+  review(items: ProposalNews[]): Promise<void>;
 }

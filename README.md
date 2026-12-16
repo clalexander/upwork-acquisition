@@ -9,12 +9,14 @@ Status: first version, under test. The plan is [docs/development/upwork-acquisit
 Three workflows run on their own and share only the database. Each can be paused without stopping the others.
 
 - **Discovery** reads whole categories of the marketplace, the personalized feed, title searches and invitations through Upwork's official MCP server.
-- **Analysis** takes each stored job, wherever it came from, through code rules, a quick screen, the full details, an assessment, and a draft that applies one strategy from the catalog. Qualified jobs arrive in Slack as a card, with the draft in its thread.
+- **Analysis** takes each stored job, wherever it came from, through code rules, a quick screen, the full details, an assessment, and a draft that applies one strategy from the catalog. Qualified jobs arrive in Slack as a card that asks one thing at a time.
 - **Proposals** follows what was submitted: status, whether the client opened it, and how active the client is. It suggests what to do, such as adding a boost.
 
-You steer them from Slack. Write to the app in plain words ("analyze <job link>", "how are my proposals doing?", "skip the Shopify job"), reply in a job's thread to ask or revise, or use the buttons. Claude turns messages into actions from a fixed list, and none of those actions can write to Upwork. Slack is for notifications, feedback and approvals; strategies, settings and the code are developed outside it, in the files.
+You steer them from Slack. Write to the app in plain words ("analyze <job link>", "how are my proposals doing?", "skip the Shopify job"), reply in the thread of any message to ask about its job or revise, or use the buttons. Claude turns messages into actions from a fixed list, and none of those actions can write to Upwork. Slack is for notifications, feedback and approvals; strategies, settings and the code are developed outside it, in the files.
 
-Writing to Upwork always takes two taps. **Prepare on Upwork** creates the official preview, and **Submit** confirms that exact preview, once. A boost for a submitted proposal works the same way.
+Writing to Upwork always takes two taps. **Yes, prepare it** creates the official preview, and **Submit and spend N Connects** confirms that exact preview, once. A boost for a submitted proposal works the same way: **Check boost price**, then **Boost with N Connects**.
+
+Every message starts with what it wants from you. 🚨 means that waiting costs something, 👉 that a decision waits for you in your own time, and anything else needs nothing. A button is replaced by what you did and what came of it, and the details go to the thread. The service never closes a job that you have seen: it changes its suggestion, and you decide.
 
 ## Setup
 
@@ -31,7 +33,8 @@ Writing to Upwork always takes two taps. **Prepare on Upwork** creates the offic
 | See whether it runs, and the jobs it found | The app's Home tab in Slack. It is written anew every five minutes and when opened, so an old time on it means that the service has stopped. Also `/upwork status`, `docker compose logs -f app`, or `http://localhost:8080/health`. The green dot next to the app is always on and proves nothing |
 | Pause and resume | `/upwork pause`, `/upwork resume`, or one workflow: `/upwork pause discovery`. Preparing and submitting still work while paused |
 | Analyze a job | `/upwork analyze <job link>`, or paste the link in a message |
-| Answer or change a suggestion | Open the parts of its card, fill in the fields and tap the save button below them, or reply in its thread |
+| Answer or change a suggestion | Use the buttons on its card, which open a window with the questions or the current values, or reply in its thread |
+| See what waits for you | The top of the Home tab, the summary at the hours in `slack.summary_hours`, or `/upwork summary` |
 | Review submitted proposals | `/upwork proposals` |
 | Review problems of the Claude steps | `docker compose exec app node src/issues.ts` lists them, `… <id>` shows the prompt, input and output; `… resolve <id> "what was done"` closes it |
 | Report a bad result | Say so in Slack, for example "log an issue: the score ignores the budget" |

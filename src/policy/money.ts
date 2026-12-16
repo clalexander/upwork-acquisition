@@ -41,6 +41,16 @@ export function boostPlan(
   return { timing, limit: Math.floor(boostCeiling(score, job.interest_level, balance, baseCost, boost) * share) };
 }
 
+/** The most Connects for a boost of a proposal that is already submitted, whatever was planned when it was sent. */
+export function lateBoostLimit(
+  job: { score: number | null; interest_level: number },
+  application: { strategy: Pick<Strategy, 'bidding'> | null },
+  balance: number | null,
+  settings: Pick<Settings, 'boost'>,
+): number {
+  return boostPlan({ ...job, boost_timing: 'when_client_active' }, application.strategy?.bidding ?? null, balance, 0, settings).limit;
+}
+
 export interface LiveBoost {
   available: boolean;
   recommendation?: string;

@@ -12,7 +12,7 @@ features:
   slash_commands:
     - command: /upwork
       description: Control the Upwork agent
-      usage_hint: "status | digest | analyze <job link> | proposals | exclude <keyword> | pause | resume | help"
+      usage_hint: "status | summary | analyze <job link> | proposals | exclude <keyword> | pause | resume | help"
       should_escape: false
 oauth_config:
   scopes:

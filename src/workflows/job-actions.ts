@@ -92,26 +92,57 @@ export class JobActions {
         ...(edited ? [`Chris set this in the last draft, so keep it: ${JSON.stringify(edit)}`] : []),
         ...(instruction ? [`Chris asks for the next draft: ${instruction}`] : []),
       ];
-      const patch = { facts: [...job.facts, ...told], priority: REQUESTED_PRIORITY, ...(strategy_id ? { fixed_strategy_id: strategy_id } : {}) };
-      const done = await this.requeue(jobId, answered ? 'assess_queued' : 'draft_queued', patch, answered ? 'Thanks. Assessing the job again with your answers.' : 'Redrafting with that strategy.');
-      await this.refresh(jobId);
-      return done;
+      const patch = {
+        facts: [...job.facts, ...told],
+        priority: REQUESTED_PRIORITY,
+        ...(answers.length > 0 ? { answered: true } : {}),
+        ...(strategy_id ? { fixed_strategy_id: strategy_id } : {}),
+      };
+      return this.requeue(
+        jobId,
+        answered ? 'assess_queued' : 'draft_queued',
+        patch,
+        answered ? 'Thanks. I assess the job again with that and tell you here what I would do now. The decision stays with you.' : 'I write a new draft with that strategy and tell you here when it is ready.',
+      );
     }
-    if (instruction) {
-      const done = await this.discuss(jobId, instruction);
-      await this.refresh(jobId);
-      return done;
-    }
+    if (instruction) return this.discuss(jobId, instruction);
     return this.requeue(jobId, 'notify_queued', {}, 'Saved.');
   }
 
-  /** Saves a change to the draft that needs no new writing. */
-  async edit(jobId: string, edit: DraftEdit): Promise<string> {
+  /**
+   * Brings a closed job back as it was: to the decision when it was assessed in full, with its draft if there is one.
+   * Nothing is judged again, because that closed some jobs for a second time.
+   */
+  async reopen(jobId: string): Promise<string> {
+    const job = await this.existing(jobId);
+    if (job.stage !== 'closed') return `"${job.title}" is open already.`;
+    const applied = await this.store.applicationForJob(jobId);
+    if (applied) return `You already applied to "${applied.job_title}" (${applied.status}).`;
+    await this.store.recordAction(this.userId, 'reopen', jobId);
+    await this.store.sql`delete from exclusion where type = 'job' and value = ${jobId}`;
+    const [assessment, draft] = await Promise.all([this.store.assessment(jobId), this.store.draft(jobId)]);
+    const patch = { priority: REQUESTED_PRIORITY, closed_reason: null };
+    if (assessment?.step !== 'assess') {
+      await this.store.advance(jobId, 'closed', 'detail_queued', patch);
+      return 'Reopened. It never had a full assessment, so I do that now and tell you here what I would do.';
+    }
+    await this.store.advance(jobId, 'closed', 'awaiting_user', { ...patch, disposition: assessment.disposition, score: assessment.score });
+    return draft ? `Reopened, with draft ${draft.version}.` : 'Reopened. There is no draft yet.';
+  }
+
+  /** Writes a proposal although the suggestion is to skip the job. */
+  async writeAnyway(jobId: string): Promise<string> {
+    await this.store.recordAction(this.userId, 'write_anyway', jobId);
+    return this.requeue(jobId, 'draft_queued', { priority: REQUESTED_PRIORITY }, 'I write the proposal and tell you here when it is ready.');
+  }
+
+  /** Goes on with the draft that is there, although a new assessment suggests to skip the job. */
+  async keepDraft(jobId: string): Promise<string> {
     const job = await this.existing(jobId);
     if (!EDITABLE.includes(job.stage)) throw this.notEditable(job);
-    await this.store.recordAction(this.userId, 'edit_draft', jobId);
-    await this.drafts.saveEdit(job, (draft) => applyEdit(draft, edit));
-    return this.requeue(jobId, 'notify_queued', {}, 'Saved.');
+    await this.store.recordAction(this.userId, 'keep_draft', jobId);
+    await this.drafts.saveEdit(job, (draft) => draft);
+    return 'The draft stays as it is.';
   }
 
   /** Shows that the job is being worked on. The change itself is already saved, so a failure here only costs the label. */
@@ -150,20 +181,20 @@ export class JobActions {
   async addFact(jobId: string, fact: string): Promise<string> {
     const job = await this.existing(jobId);
     await this.store.recordAction(this.userId, 'provide_fact', jobId, { fact });
-    return this.requeue(jobId, 'assess_queued', { facts: [...job.facts, fact], priority: REQUESTED_PRIORITY }, 'Reassessing with that fact.');
+    return this.requeue(jobId, 'assess_queued', { facts: [...job.facts, fact], priority: REQUESTED_PRIORITY }, 'I assess the job again with that fact and tell you in its thread what I would do now.');
   }
 
   async redraft(jobId: string, strategyId: string | null): Promise<string> {
     await this.existing(jobId);
     await this.store.recordAction(this.userId, 'switch_strategy', jobId, { strategy_id: strategyId });
-    return this.requeue(jobId, 'draft_queued', strategyId ? { fixed_strategy_id: strategyId } : {}, strategyId ? 'Redrafting with that strategy.' : 'Writing a new draft.');
+    return this.requeue(jobId, 'draft_queued', { priority: REQUESTED_PRIORITY, ...(strategyId ? { fixed_strategy_id: strategyId } : {}) }, 'I write a new draft and tell you in the thread when it is ready.');
   }
 
   /** Passes Chris's words to the step that answers questions about a draft, or changes it. */
   async discuss(jobId: string, text: string): Promise<string> {
     if (!(await this.store.draft(jobId))) throw new Error('This job has no draft yet.');
     await this.store.recordAction(this.userId, 'thread_reply', jobId);
-    const queued = await this.requeue(jobId, 'revise_queued', {}, 'Working on the draft.');
+    const queued = await this.requeue(jobId, 'revise_queued', {}, 'I work on the draft and answer here.');
     await this.store.sql`insert into thread_message (job_id, author, text) values (${jobId}, 'chris', ${text})`;
     return queued;
   }
@@ -194,8 +225,9 @@ export class JobActions {
   /** Sends a job back to an earlier step, cancelling any open preview first (LOOP-010). */
   async requeue(jobId: string, to: 'draft_queued' | 'assess_queued' | 'revise_queued' | 'notify_queued', patch: Partial<JobRow>, done: string): Promise<string> {
     await this.store.cancelPreviews(jobId);
-    if (await this.store.advance(jobId, EDITABLE, to, patch)) return done;
-    throw this.notEditable(await this.existing(jobId));
+    if (!(await this.store.advance(jobId, EDITABLE, to, patch))) throw this.notEditable(await this.existing(jobId));
+    await this.refresh(jobId);
+    return done;
   }
 
   private notEditable({ stage }: JobRow): Error {

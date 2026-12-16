@@ -2,9 +2,10 @@ import { DURATIONS, type Question } from '../claude/schemas.ts';
 import type { Evidence } from '../policy/library.ts';
 import { BOOST_TIMINGS, type BoostTiming, type Strategy } from '../policy/strategy.ts';
 import type { AssessmentRow, DraftRow, JobRow } from '../store.ts';
+import { cut } from '../text.ts';
 import type { DraftEdit, JobChanges } from '../workflows/job-actions.ts';
 import {
-  actions, button, chooseMany, chooseOne, cut, fold, numberInput, readMany, readOne, select, textInput, words, type Block, type FormState, type Option,
+  chooseMany, chooseOne, context, escape, heading, MAX_INPUT, modal, numberInput, readMany, readOne, select, textInput, words, type Block, type FormState, type Option,
 } from './kit.ts';
 
 export const TIMING_LABELS: Record<BoostTiming, string> = {
@@ -56,57 +57,66 @@ function highlights({ evidence, draft }: FormData): Option[] {
 
 const milestoneText = (draft: DraftRow) => draft.output.terms.milestones.map((m) => `${m.amount} | ${m.description}`).join('\n');
 
-/** The parts of the card that Chris fills in. Each save button sends all of them. */
-export function formBlocks(data: FormData): Block[] {
+const questionInputs = (data: FormData): Block[] => questionsOf(data).map((q, i) => questionInput(formId(data, `q${i}`), q));
+
+/** The questions that come before the proposal. Sent empty, the proposal goes on as it is. */
+export const answersModal = (data: FormData): Block =>
+  modal('answer', 'Questions for you', data.job.id, [
+    context(`*${escape(cut(data.job.title, 150))}*\nWith answers I assess the job again and write a new draft, which takes a few minutes. Leave everything empty to go on with the proposal as it is.`),
+    ...questionInputs(data),
+    textInput(formId(data, 'facts'), 'Anything else I should know', '', { multiline: true }),
+  ], 'Continue');
+
+/** Everything about a proposal that can be changed, in one window. */
+export function changeModal(data: FormData): Block {
   const { job, draft, strategies } = data;
   const id = (name: string) => formId(data, name);
-  const save = (place: string, text: string) => actions(`save:${place}:${job.id}`, [button('save_card', text, job.id, 'primary')]);
-  const { terms, boost_connects } = draft.output;
+  const { terms, boost_connects, cover_letter, screening_answers } = draft.output;
   const hourly = terms.contract_type === 'hourly';
-  const questions = questionsOf(data);
+  const questions = questionInputs(data);
   const attachable = highlights(data);
-  return [
-    fold(
-      'raised_hand',
-      questions.length > 0 ? 'Questions for you' : 'Add a fact',
-      questions.length > 0 ? [[String(questions.length), 'orange']] : [],
+  return modal('change', 'Change the proposal', job.id, [
+    textInput(id('instruction'), 'What should be different? Or what do you want to ask?', '', { multiline: true, hint: 'In your own words; I rewrite the draft. For small changes, edit the fields below instead.' }),
+    heading('Letter and answers'),
+    ...(cover_letter.length > MAX_INPUT
+      ? [context('The letter is too long for this window. Say above what should change.')]
+      : [textInput(id('letter'), 'Cover letter', cover_letter, { multiline: true })]),
+    ...screening_answers.flatMap((a, i) => (a.answer.length > MAX_INPUT ? [] : [textInput(id(`answer${i}`), a.question, a.answer, { multiline: true })])),
+    heading('Terms'),
+    numberInput(id('amount'), hourly ? 'Hourly rate (USD)' : 'Total price (USD)', terms.amount, { decimals: true }),
+    numberInput(id('hours'), 'Realistic total hours', terms.hours.base),
+    select(id('duration'), 'Duration', DURATIONS.map((value) => ({ value, text: words(value) })), terms.duration),
+    ...(hourly ? [] : [textInput(id('milestones'), 'Milestones, one per line: amount | description', milestoneText(draft), { multiline: true })]),
+    heading('Boost'),
+    chooseOne(
+      id('timing'),
+      'When',
       [
-        ...questions.map((q, i) => questionInput(id(`q${i}`), q)),
-        textInput(id('facts'), questions.length > 0 ? 'Anything else the assessment should know' : 'What should the assessment know?', '', {
-          multiline: true, hint: 'Answers start a new assessment and a new draft.',
-        }),
-        save('answers', 'Send answers'),
+        { value: BY_STRATEGY, text: `As the strategy says: ${TIMING_LABELS[draft.strategy_snapshot.bidding.boost].toLowerCase()}` },
+        ...BOOST_TIMINGS.map((value) => ({ value, text: TIMING_LABELS[value] })),
       ],
-      questions.length > 0,
+      job.boost_timing ?? BY_STRATEGY,
     ),
-    fold('dollar', 'Change the terms', [], [
-      numberInput(id('amount'), hourly ? 'Hourly rate (USD)' : 'Total price (USD)', terms.amount, { decimals: true }),
-      numberInput(id('hours'), 'Realistic total hours', terms.hours.base),
-      select(id('duration'), 'Duration', DURATIONS.map((value) => ({ value, text: words(value) })), terms.duration),
-      ...(hourly ? [] : [textInput(id('milestones'), 'Milestones, one per line: amount | description', milestoneText(draft), { multiline: true })]),
-      chooseOne(
-        id('timing'),
-        'Boost',
-        [
-          { value: BY_STRATEGY, text: `As the strategy says: ${TIMING_LABELS[draft.strategy_snapshot.bidding.boost].toLowerCase()}` },
-          ...BOOST_TIMINGS.map((value) => ({ value, text: TIMING_LABELS[value] })),
-        ],
-        job.boost_timing ?? BY_STRATEGY,
-      ),
-      numberInput(id('boost'), 'Boost Connects', boost_connects, { hint: 'Empty uses the live bids, within the limit.' }),
-      save('terms', 'Save terms'),
-    ]),
-    fold('pencil2', 'Change the approach', [], [
-      ...(strategies.length > 0
-        ? [select(id('strategy'), 'Strategy', strategies.map((s) => ({ value: s.id, text: draft.applicable_strategy_ids.includes(s.id) ? s.name : `${s.name} (not matched)` })), draft.strategy_id)]
-        : []),
-      ...(attachable.length > 0 ? [chooseMany(id('highlights'), `Highlights to attach, at most ${MAX_HIGHLIGHTS}`, attachable, draft.output.highlight_evidence_ids)] : []),
-      select(id('interest'), 'How much do you want this job?', INTEREST.map((text, i) => ({ value: String(i + 1), text })), String(job.interest_level)),
-      textInput(id('instruction'), 'What should change in the draft, or what do you want to ask?', '', { multiline: true, hint: 'A reply in the thread does the same.' }),
-      save('approach', 'Save changes'),
-    ]),
-  ];
+    numberInput(id('boost'), 'Connects', boost_connects, { hint: 'Empty uses the live bids, within the limit.' }),
+    heading('Approach'),
+    ...(strategies.length > 0
+      ? [select(id('strategy'), 'Strategy', strategies.map((s) => ({ value: s.id, text: draft.applicable_strategy_ids.includes(s.id) ? s.name : `${s.name} (not matched)` })), draft.strategy_id)]
+      : []),
+    ...(attachable.length > 0 ? [chooseMany(id('highlights'), `Highlights to attach, at most ${MAX_HIGHLIGHTS}`, attachable, draft.output.highlight_evidence_ids)] : []),
+    select(id('interest'), 'How much do you want this job?', INTEREST.map((text, i) => ({ value: String(i + 1), text })), String(job.interest_level)),
+    heading('Facts'),
+    textInput(id('facts'), 'What should I know about you or the job?', '', { multiline: true, hint: 'Facts and answers start a new assessment and a new draft.' }),
+    ...questions,
+  ]);
 }
+
+const EXCLUDE = ['nothing_else', 'this_client', 'a_keyword'];
+export const skipModal = (job: JobRow): Block =>
+  modal('skip', 'Skip this job', job.id, [
+    textInput('reason', 'Why? (helps tune the strategy)'),
+    select('exclude', 'Also never show again', EXCLUDE.filter((x) => x !== 'this_client' || job.client_id).map((value) => ({ value, text: words(value) })), 'nothing_else'),
+    textInput('keyword', 'Keyword'),
+  ], 'Skip');
 
 function readMilestones(text: string): NonNullable<DraftEdit['milestones']> {
   const milestones = text.split('\n').filter((line) => line.trim()).map((line) => {
@@ -127,9 +137,15 @@ const sameSet = (a: string[], b: string[]) => [...a].sort().join() === [...b].so
 /** Only what Slack sent and what differs from the stored draft. An input that was not sent counts as unchanged. */
 function readEdit(state: FormState, data: FormData): DraftEdit {
   const { draft } = data;
-  const { terms, boost_connects, highlight_evidence_ids } = draft.output;
+  const { terms, boost_connects, highlight_evidence_ids, cover_letter, screening_answers } = draft.output;
   const read = (name: string) => readOne(state, formId(data, name));
   const edit: DraftEdit = {};
+
+  const letter = read('letter');
+  if (letter === '') throw new Error('The cover letter must not be empty.');
+  if (letter !== undefined && letter !== cover_letter.trim()) edit.cover_letter = letter;
+  const answers = screening_answers.map((a, i) => ({ ...a, answer: read(`answer${i}`) || a.answer }));
+  if (answers.some((a, i) => a.answer !== screening_answers[i].answer.trim())) edit.screening_answers = answers;
 
   const amount = read('amount');
   if (amount !== undefined && Number(amount) !== terms.amount) edit.amount = aboveZero(amount, 'price');
@@ -154,7 +170,7 @@ export function readForm(state: FormState, data: FormData): JobChanges {
   const { job, draft } = data;
   const read = (name: string) => readOne(state, formId(data, name));
   if (!Object.keys(state).some((key) => key.startsWith(formId(data, '')))) {
-    throw new Error('This card has been updated since. Use the newest version of it.');
+    throw new Error('The proposal has been updated since you opened this window. Close it and open it again from the card.');
   }
   const strategy = read('strategy');
   const interest = Number(read('interest') || job.interest_level);

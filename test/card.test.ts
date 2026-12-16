@@ -1,10 +1,13 @@
 // TST-006: what Chris fills in on a card is read as meant, and a card keeps to Slack's limits.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readForm } from '../src/slack/card-form.ts';
-import { jobCard, type CardData } from '../src/slack/job-card.ts';
+import { jobUrgency } from '../src/policy/attention.ts';
+import { answersModal, changeModal, readForm } from '../src/slack/card-form.ts';
+import { cardTitle, jobCard, type CardData } from '../src/slack/job-card.ts';
 import type { Block, FormState } from '../src/slack/kit.ts';
 import { sampleCard } from '../src/slack/sample.ts';
+import type { JobRow } from '../src/store.ts';
+import { Analysis } from '../src/workflows/analysis.ts';
 import { applyEdit, JobActions, type JobChanges } from '../src/workflows/job-actions.ts';
 import { settings } from './fixtures.ts';
 
@@ -14,7 +17,7 @@ const messages = (d: CardData): Block[][] => {
   return [main, ...more];
 };
 const inside = (b: Block): Block[] => [b, ...(b.child_blocks ?? []).flatMap(inside)];
-const inputs = messages(data).flat().flatMap(inside).filter((b) => b.type === 'input');
+const inputs = (changeModal(data).blocks as Block[]).filter((b) => b.type === 'input');
 
 /** What Slack sends back when nothing was touched: every input with its initial value. */
 function untouched(): FormState {
@@ -28,8 +31,45 @@ function untouched(): FormState {
 const idOf = (name: string) => inputs.find((b) => b.block_id.endsWith(`:${name}`))!.block_id as string;
 const NOTHING: JobChanges = { answers: [], facts: '', instruction: '', edit: {} };
 
-test('an untouched card changes nothing', () => {
+test('an untouched window changes nothing', () => {
   assert.deepEqual(readForm(untouched(), data), NOTHING);
+});
+
+const rows = (d: CardData) => jobCard(d).main.filter((b) => b.type === 'actions').map((b) => b.elements.map((e: Block) => e.action_id).filter((id: string) => id !== 'open_link'));
+const at = (patch: Partial<CardData['job']>, rest: Partial<CardData> = {}): CardData => ({ ...data, ...rest, job: { ...data.job, ...patch } });
+
+test('a card asks one thing at a time, with one row of buttons and no form (LOOP-015)', () => {
+  assert.deepEqual(rows(data), [['answer', 'change', 'skip']]);
+  assert.deepEqual(rows(at({ answered: true })), [['prepare', 'change', 'skip']]);
+  const worse = { ...data.assessment, version: 2, score: 64 };
+  assert.deepEqual(rows(at({ answered: true, disposition: 'skip' }, { assessment: worse, previous: data.assessment })), [['skip', 'write_anyway', 'keep_draft']]);
+  assert.deepEqual(rows(at({ disposition: 'skip' }, { draft: undefined })), [['skip', 'write_anyway']]);
+  assert.deepEqual(rows(at({ stage: 'closed', disposition: 'skip' })), [['reopen']]);
+  for (const stage of ['assess_queued', 'draft_queued', 'revise_queued', 'preview_pending'] as const) assert.deepEqual(rows(at({ stage })), []);
+  assert.deepEqual(rows({ ...data, busy: 'You chose *Skip*' }), []);
+  assert.equal(messages(data).flat().flatMap(inside).filter((b) => b.type === 'input').length, 0);
+});
+
+test('only what cannot wait is marked as urgent', () => {
+  const now = Date.now();
+  const hours = (n: number) => new Date(now - n * 3_600_000);
+  const job = { ...data.job, invitation_uid: null, score: 75 };
+  const few = { ...job, summary: { ...job.summary, proposals_count: 3 } };
+  assert.equal(jobUrgency({ ...few, published_at: hours(0.5) }, settings.policy, now), 'now');
+  assert.equal(jobUrgency({ ...few, published_at: hours(2) }, settings.policy, now), 'decide');
+  assert.equal(jobUrgency({ ...job, score: 85, published_at: hours(2) }, settings.policy, now), 'now');
+  assert.equal(jobUrgency({ ...job, invitation_uid: 'i', published_at: hours(30) }, settings.policy, now), 'now');
+  assert.equal(jobUrgency({ ...few, disposition: 'skip', published_at: hours(0.5) }, settings.policy, now), 'decide');
+  assert.match(cardTitle(at({ published_at: hours(30) })), /^👉 /);
+});
+
+test('the windows keep to what Slack accepts', () => {
+  for (const view of [answersModal(data), changeModal(data)]) {
+    assert.ok(view.title.text.length <= 24);
+    assert.ok(view.blocks.length <= 100);
+    const ids = view.blocks.map((b: Block) => b.block_id).filter(Boolean);
+    assert.equal(new Set(ids).size, ids.length);
+  }
 });
 
 test('every kind of input is read: text, radio buttons, checkboxes, menus and numbers', () => {
@@ -44,15 +84,21 @@ test('every kind of input is read: text, radio buttons, checkboxes, menus and nu
   pick('highlights', { selected_options: [{ value: 'E1' }, { value: 'E2' }] });
   pick('interest', { selected_option: { value: '5' } });
   pick('instruction', { value: 'Shorter' });
+  pick('letter', { value: 'A new letter' });
+  pick('answer0', { value: 'A new answer' });
   const changes = readForm(state, data);
   assert.deepEqual(changes.answers.map((a) => a.answer), ['Yes', 'A before and after chart, A written case study', 'The order platform']);
-  assert.deepEqual(changes.edit, { amount: 140, boost_connects: 25, highlight_evidence_ids: ['E1', 'E2'] });
+  assert.deepEqual(changes.edit, {
+    cover_letter: 'A new letter',
+    screening_answers: [{ question: 'Describe a similar system you made faster.', answer: 'A new answer' }],
+    amount: 140, boost_connects: 25, highlight_evidence_ids: ['E1', 'E2'],
+  });
   assert.equal(changes.boost_timing, 'when_client_active');
   assert.equal(changes.interest_level, 5);
   assert.equal(changes.instruction, 'Shorter');
 });
 
-test('a form from an older version of the card, or a price of zero, is refused', () => {
+test('a window opened on an older version of the proposal, or a price of zero, is refused', () => {
   assert.throws(() => readForm(untouched(), { ...data, draft: { ...data.draft, version: 2 } }), /updated since/);
   const state = untouched();
   state[idOf('amount')].value.value = '0';
@@ -113,5 +159,45 @@ test('however long the job is, no message breaks a limit that makes Slack refuse
     assert.equal(new Set(ids).size, ids.length);
   }
   const [main] = all;
-  assert.ok(main.flatMap((b) => b.elements ?? []).some((e: Block) => e.action_id === 'prepare'));
+  assert.ok(main.flatMap((b) => b.elements ?? []).some((e: Block) => e.action_id === 'answer'));
+});
+
+test('once Chris knows a job, a new assessment may suggest to skip it but never closes it (LOOP-016)', async () => {
+  const assess = async (known: Partial<JobRow>) => {
+    const job = { ...data.job, stage: 'assess_queued', priority: 5, ...known } as JobRow;
+    const low = { ...data.assessment.output, ratings: { ...data.assessment.output.ratings, evidence: { rating: 1, why: 'none' } } };
+    let stage = '';
+    const store = {
+      waiting: async () => [job],
+      assessment: async () => data.assessment,
+      saveAssessment: async () => {},
+      advance: async (_: string, __: string, to: string) => void (stage = to),
+    };
+    const claude = { ask: async () => ({ value: low, trace: {} }) };
+    await new Analysis(store as never, null as never, claude as never, { assess: '' } as never, { current: settings, version: 1 } as never, null as never).assess();
+    return stage;
+  };
+  assert.equal(await assess({}), 'closed');
+  assert.equal(await assess({ notified_at: new Date() }), 'notify_queued');
+  assert.equal(await assess({ priority: 100 }), 'notify_queued');
+});
+
+test('reopening brings a job back as it was, with its draft and without another assessment (LOOP-007)', async () => {
+  const reopen = async (assessment: unknown, draft: unknown) => {
+    const job = { ...data.job, stage: 'closed', closed_reason: 'score below the threshold', disposition: 'skip' } as JobRow;
+    const store = {
+      job: async () => job,
+      applicationForJob: async () => undefined,
+      recordAction: async () => {},
+      sql: async () => [],
+      assessment: async () => assessment,
+      draft: async () => draft,
+      advance: async (_: string, __: unknown, to: JobRow['stage'], patch: Partial<JobRow>) => Boolean(Object.assign(job, patch, { stage: to })),
+    };
+    await new JobActions(store as never, { card: async () => {} } as never, 'U', null as never).reopen('1');
+    return job;
+  };
+  const back = await reopen(data.assessment, data.draft);
+  assert.deepEqual([back.stage, back.disposition, back.closed_reason], ['awaiting_user', 'conditional_apply', null]);
+  assert.equal((await reopen(undefined, undefined)).stage, 'detail_queued');
 });

@@ -1,8 +1,9 @@
 import { nearLimit, type Spending } from '../claude/budget.ts';
-import { JOB_LISTS, type Funnel, type JobList, type Period, type ServiceState, type SourceState } from '../report.ts';
+import { JOB_LISTS, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
 import type { ApplicationRow, JobRow, Stage } from '../store.ts';
 import type { ProposalState } from '../upwork/parse.ts';
 import { SOURCES, type Source } from '../workflows/runner.ts';
+import { outstandingTable } from './summary.ts';
 import { competition, proposalUrl, range, VERDICTS } from './job-card.ts';
 import {
   actions, ago, alert, barChart, beside, button, buttonCell, context, escape, fold, heading, linkCell, numberCell, plain, section, slackTime, sortableTable, table, tags, tiles,
@@ -15,8 +16,8 @@ export interface HomeData {
   state: ServiceState;
   funnel: Funnel;
   periods: Period[];
-  /** Jobs that need an answer, each with the link to its card. */
-  waiting: { job: JobRow; url: string }[];
+  /** Everything that needs an answer, each with the link to its message. */
+  waiting: (Outstanding & { url: string })[];
   list: JobList;
   jobs: JobRow[];
   total: number;
@@ -118,15 +119,6 @@ function jobRow(job: JobRow): Cell[] {
   ];
 }
 
-function waitingFold(waiting: HomeData['waiting']): Block[] {
-  if (waiting.length === 0) return [];
-  return [
-    fold('point_right', 'Waiting for you', [[String(waiting.length), 'orange']], [
-      table([['Job, opens its card', 'Next step', 'Score', 'Pay', 'Posted'], ...waiting.map(({ job, url }): Cell[] => [linkCell(job.title, url), STAGES[job.stage]!, scoreCell(job.score), payCell(job), postedCell(job)])]),
-    ], true),
-  ];
-}
-
 function lastDay({ found, assessed, sent, closed }: Funnel, periods: Period[], timezone: string): Block {
   const hour = new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'short', hour: 'numeric' });
   return beside(
@@ -167,14 +159,16 @@ function proposalsFold(proposals: HomeData['proposals'], followed: number): Bloc
 export function homeBlocks(data: HomeData): Block[] {
   const { at, state, waiting, list, jobs, total } = data;
   const paused = state.paused.length > 0;
+  const urgent = waiting.filter((w) => w.urgency === 'now').length;
   const working = state.stages.filter((s) => !['awaiting_user', 'preview_ready', 'submitted'].includes(s.stage)).reduce((sum, s) => sum + s.n, 0);
   const option = (value: JobList) => ({ text: plain(LISTS[value]), value });
   const shown = sortableTable(`home_jobs:${list}`, LISTS[list], ['Job', 'Result', 'Score', 'Pay', 'Proposals', 'Posted', 'Why', 'Again'], jobs.map(jobRow));
   return [
     tags([
       paused ? ['Paused', 'yellow'] : ['Running', 'green'],
-      waiting.length > 0 ? [`${waiting.length} waiting for you`, 'orange'] : ['Nothing waits for you', 'gray'],
+      waiting.length === 0 ? ['Nothing waits for you', 'gray'] : urgent > 0 ? [`${urgent} urgent`, 'red'] : [`${waiting.length} waiting for you`, 'orange'],
     ]),
+    ...(waiting.length > 0 ? [heading(`${urgent > 0 ? '🚨' : '👉'} Waiting for you: ${waiting.length}`), outstandingTable(waiting)] : []),
     context(`As of ${slackTime(at)}. The page is written anew every five minutes and when you open it, so an old time here means that the service has stopped.`),
     ...problems(state),
     actions('home_controls', [
@@ -193,7 +187,6 @@ export function homeBlocks(data: HomeData): Block[] {
         ['Open AI issues', String(state.open_issues), state.open_issues > 0 ? 'orange' : 'green'],
       ],
     ]),
-    ...waitingFold(waiting),
     sourcesFold(state, data.titles),
     heading('Jobs it found'),
     actions('home_list', [{ type: 'static_select', action_id: 'home_list', options: JOB_LISTS.map(option), initial_option: option(list) }]),

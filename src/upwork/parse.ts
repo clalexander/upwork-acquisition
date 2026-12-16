@@ -38,6 +38,8 @@ export function stripTags(text: unknown): string {
     .trim();
 }
 
+export const jobUrl = (id: string): string => `https://www.upwork.com/jobs/~02${id}`;
+
 export function cleanUrl(url: string): string {
   return url.split('?')[0];
 }
@@ -76,7 +78,7 @@ export function parseRow(row: Json): JobSummary {
   const client = row.client ?? {};
   return {
     id: String(row.id),
-    url: cleanUrl(row.url ?? `https://www.upwork.com/jobs/~02${row.id}`),
+    url: cleanUrl(row.url ?? jobUrl(row.id)),
     title: stripTags(row.title),
     description: stripTags(row.description ?? row.description_snippet),
     published_at: row.published_date ?? row.created_date ?? null,
@@ -258,4 +260,17 @@ export function parseProposal(response: Json, job: JobDetail | null): ProposalSt
     job_open: job?.open ?? null,
     computed_at: insights.computed_at ?? null,
   };
+}
+
+/** Upwork's numbers for jobs and proposals count milliseconds since this moment in their upper bits. */
+const ID_EPOCH = 1_288_834_974_657;
+
+/**
+ * When a job was created, read from its number; null when that gives no sensible date. Checked against 592 jobs with a known
+ * posting time: half of them went online within seconds, nearly all within three hours.
+ */
+export function createdAt(id: string, now = Date.now()): Date | null {
+  if (!/^\d{18,20}$/.test(id)) return null;
+  const at = Number(BigInt(id) >> 22n) + ID_EPOCH;
+  return at > Date.UTC(2020, 0) && at <= now ? new Date(at) : null;
 }

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import { loadStrategies, type Strategy } from './strategy.ts';
+import { UPWORK_RULES } from './upwork-rules.ts';
 
 const EvidenceSchema = z.array(
   z.strictObject({
@@ -67,7 +68,7 @@ export class PolicyLibrary {
       triage: [read('profile.md'), read('triage.md')].join('\n\n'),
       assess: [...shared, read('qualification.md'), read('commercial.md')].join('\n\n'),
       write: [...shared, read('commercial.md'), read('writing.md'), ...this.documents('voice').map((d) => `# Voice: ${d.id}\n\n${d.text}`)].join('\n\n'),
-      advise: [read('profile.md'), read('monitoring.md')].join('\n\n'),
+      advise: [read('profile.md'), read('monitoring.md'), UPWORK_RULES].join('\n\n'),
       evidence,
       evidenceIds,
     };

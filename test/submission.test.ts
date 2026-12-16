@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SubmissionService, type SubmissionStore } from '../src/submission.ts';
+import type { BoostRefusal } from '../src/policy/proposals.ts';
 import type { ApplicationRow, DraftRow, JobRow, PreviewRow, Stage } from '../src/store.ts';
 import { isAllowed } from '../src/upwork/access.ts';
 import { UpworkError } from '../src/upwork/gateway.ts';
@@ -12,9 +13,9 @@ const JOB = '1';
 const PROPOSAL = '7';
 type Json = Record<string, any>;
 
-function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; boost?: number | null; cooldown?: number; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing'] } = {}) {
+function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; boost?: number | null; score?: number; cooldown?: number; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing'] } = {}) {
   const clock = { now: Date.parse('2026-01-10T12:00:00Z') };
-  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: 90, interest_level: 3, boost_timing: options.timing ?? null } as JobRow;
+  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, interest_level: 3, boost_timing: options.timing ?? null } as JobRow;
   const draft = {
     job_id: JOB, version: 1,
     strategy_snapshot: { bidding: { boost: 'when_eligible', share_of_ceiling: 1 } },
@@ -28,6 +29,8 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
   const calls: { name: string; params: Json }[] = [];
   const listed: Json[] = [];
   let cancelled = 0;
+  let refusal: BoostRefusal | null = null;
+  let boosted: number | null = null;
 
   const store: SubmissionStore = {
     job: async () => job,
@@ -35,6 +38,10 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     application: async (id) =>
       id === PROPOSAL ? ({ proposal_id: id, job_id: JOB, status: 'Submitted', boosted: false, strategy: null, submitted_at: new Date(clock.now - 7_200_000), ...options.application } as ApplicationRow) : undefined,
     connectsBalance: async () => 500,
+    boostCase: async (a) => ({ boosted: a.boosted, posted_at: new Date(clock.now - 10_800_000), refusal, balance: 500 }),
+    proposalStates: async () => [],
+    saveBoostRefusal: async (_, r) => void (refusal = r),
+    markBoosted: async (_, connects) => void (boosted = connects),
     advance: async (_, from, to) => {
       if (![from].flat().includes(job.stage)) return false;
       job.stage = to;
@@ -93,7 +100,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     assert.equal(result.type, 'ready');
     return (result as Extract<typeof result, { type: 'ready' }>).preview;
   };
-  return { service, job, previews, calls, count, clock, ready, store, cancellations: () => cancelled };
+  return { service, job, previews, calls, count, clock, ready, store, cancellations: () => cancelled, refusal: () => refusal, boosted: () => boosted };
 }
 
 const WRITES: [string, string, Json?][] = [
@@ -175,7 +182,7 @@ test('an expired, changed, cancelled or unknown preview is never confirmed (SUB-
   const expired = setup();
   const p = await expired.ready();
   expired.clock.now += 21 * 60_000;
-  assert.match(((await expired.service.confirm(CHRIS, p.preview_id, p.terms_hash)) as { reason: string }).reason, /expired/);
+  assert.match(((await expired.service.confirm(CHRIS, p.preview_id, p.terms_hash)) as { reason: string }).reason, /run out/);
   assert.equal(expired.count('confirm_preview confirm'), 0);
 
   const other = setup();
@@ -291,6 +298,30 @@ test('a boost for a submitted proposal takes two taps and bids what a top slot n
   assert.deepEqual(t.calls.filter((c) => c.name === 'confirm_preview confirm').map((c) => c.params.type), ['proposal_edit_terms']);
   assert.equal((await t.service.confirm(CHRIS, preview.preview_id, preview.terms_hash)).type, 'blocked');
   assert.equal(t.job.stage, 'monitoring');
+  assert.equal(t.boosted(), 30);
+});
+
+const REFUSED = 'Boosting is not available for this job, so boost_connects was not submitted. The 4 paid slots on this job are held by bids of [61 60 58 55] connects, so taking one needs at least 56. You can bid 492 at most.';
+const refuse = () => {
+  throw new Error(REFUSED);
+};
+
+test('a bid that Upwork refuses is explained with the price of a slot, and remembered (SUB-017)', async () => {
+  const t = setup({ responses: { 'manage_proposals edit': refuse } });
+  const result = await t.service.prepareBoost(CHRIS, PROPOSAL, 40);
+  assert.match((result as { reason: string }).reason, /at least 56 Connects right now, and you named 40/);
+  assert.equal(t.refusal()?.needed, 56);
+  assert.equal(t.previews.size, 0);
+});
+
+test("a boost of Chris's that takes no slot does not hold up the proposal (SUB-018)", async () => {
+  const t = setup({
+    boost: 40,
+    responses: { 'manage_proposals create': ({ boost_connects }) => (boost_connects ? refuse() : { preview_id: 'p', connects_cost: 8, connects_balance: 500 }) },
+  });
+  const preview = await t.ready();
+  assert.equal(preview.connects_boost, 0);
+  assert.match(preview.details!.notes.join(), /at least 56/);
 });
 
 test('a boost never goes over the limit unless Chris names the amount (SUB-016)', async () => {
@@ -298,12 +329,15 @@ test('a boost never goes over the limit unless Chris names the amount (SUB-016)'
   const limited = setup({ responses: pricey });
   assert.equal((await limited.service.prepareBoost(CHRIS, PROPOSAL)).type, 'blocked');
   assert.equal(limited.previews.size, 0);
+  const without = setup({ responses: pricey, score: 10 });
+  assert.match(((await without.service.prepareBoost(CHRIS, PROPOSAL)) as { reason: string }).reason, /at least 81 .* limit for this job is 0/);
+  assert.equal(without.refusal()?.needed, 81);
   const named = await setup({ responses: pricey }).service.prepareBoost(CHRIS, PROPOSAL, 90);
   assert.equal(named.type === 'ready' && named.preview.connects_boost, 90);
 });
 
 test('nothing is asked of Upwork for a proposal that cannot be boosted, or by anyone but Chris', async () => {
-  for (const application of [{ boosted: true }, { status: 'Declined' }]) {
+  for (const application of [{ boosted: true }, { status: 'Declined' }] as Partial<ApplicationRow>[]) {
     const t = setup({ application });
     assert.equal((await t.service.prepareBoost(CHRIS, PROPOSAL)).type, 'unavailable');
     assert.equal(t.calls.length, 0);

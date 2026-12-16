@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PURPOSES } from '../policy/attention.ts';
 import { CATEGORIES } from '../policy/strategy.ts';
 
 export const TriageSchema = z.object({
@@ -118,8 +119,10 @@ export const AdviceSchema = z.object({
   proposals: z.array(
     z.object({
       proposal_id: z.string(),
-      action: z.enum(['wait', 'boost', 'prepare_for_call', 'answer_client', 'consider_withdrawing', 'stop_following']),
-      reason: z.string().describe('One or two sentences for Chris: what happened, what it means, and what to do'),
+      action: z.enum(PURPOSES),
+      headline: z.string().describe('What happened, as a headline of at most 70 characters, with the number that matters'),
+      about: z.string().describe('A reminder of what this job is, at most 140 characters: who the client is and what they want done. Chris has many proposals out and does not remember titles'),
+      reason: z.string().describe('One or two sentences for Chris: what it means, and why to do what you suggest'),
       worth_telling: z.boolean().describe('For "wait" only: true if Chris would want to know about the change anyway'),
     }),
   ),

@@ -47,6 +47,8 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     slack_channel: null,
     slack_ts: null,
     notified_at: null,
+    last_result: null,
+    answered: false,
   };
   const rating = (value: number, why: string) => ({ rating: value, why });
   const assessment: AssessmentRow = {
@@ -97,6 +99,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
   const draft: DraftRow = {
     job_id: SAMPLE_ID,
     version: 1,
+    assessment_version: 1,
     author: 'claude',
     strategy_id: strategy.id,
     strategy_snapshot: strategy,
@@ -123,7 +126,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     },
   };
   return {
-    job, assessment, draft, application: undefined, state: null, bids: null, balance: 200, strategies: [],
+    job, assessment, previous: undefined, draft, application: undefined, state: null, bids: null, preview: undefined, boost: null, balance: 200, strategies: [],
     evidence: [
       { id: 'E1', title: 'Sample highlight: platform rescue', supports: '', portfolio_project_id: '1' },
       { id: 'E2', title: 'Sample highlight: team handover', supports: '', portfolio_project_id: '2' },

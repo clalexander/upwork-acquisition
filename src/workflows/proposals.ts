@@ -4,13 +4,15 @@ import { LoggedError } from '../claude/issues.ts';
 import { trusted, untrusted } from '../claude/prompt.ts';
 import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
-import { boostPlan } from '../policy/money.ts';
-import { boostClosed, clientIsActive, detectEvents, LIVE, nextLook } from '../policy/proposals.ts';
+import type { Purpose } from '../policy/attention.ts';
+import { boostPlan, lateBoostLimit } from '../policy/money.ts';
+import { boostState, clientIsActive, detectEvents, LIVE, nextLook } from '../policy/proposals.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
 import type { ApplicationRow, JobRow, ProposalEventRow, Store } from '../store.ts';
+import { capitalized, cut } from '../text.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
 import { parseDetail, parseProposal, type ProposalState } from '../upwork/parse.ts';
-import type { Notifier, ProposalNotice } from './notifier.ts';
+import type { Notifier, ProposalNews } from './notifier.ts';
 
 const LISTED_STATUSES = ['Accepted', 'Activated', 'Offered', 'Hired', 'Declined'];
 const PAGE = 25;
@@ -66,10 +68,10 @@ export class Proposals {
     if (!job.applied) await this.store.patch(job.id, { applied: true });
     // A confirm in progress belongs to the submission service, and a closed job only matters while its proposal is live.
     const busy = job.stage === 'preview_pending' || job.stage === 'preview_ready';
-    if (job.stage !== 'monitoring' && !busy && (job.stage !== 'closed' || LIVE.includes(application.status))) {
-      await this.store.advance(job.id, job.stage, 'monitoring');
-      if (job.slack_ts) await this.notifier.card(job.id);
-    }
+    const moves = job.stage !== 'monitoring' && !busy && (job.stage !== 'closed' || LIVE.includes(application.status));
+    if (moves) await this.store.advance(job.id, job.stage, 'monitoring');
+    const changed = moves || (before !== null && before !== application.status);
+    if (changed && job.slack_ts) await this.notifier.card(job.id);
   }
 
   /** Looks at one proposal that is due and records what changed. */
@@ -96,7 +98,7 @@ export class Proposals {
       const offered = clientIsActive(events) && (await this.offerPlannedBoost((await this.store.application(proposal_id))!, job, state, events.map((e) => e.detail)));
       await this.store.addEvents(proposal_id, events, offered);
     } catch (error) {
-      if (error instanceof UpworkError && error.type === 'auth') await this.notifier.alert('upwork_auth', error.message);
+      if (error instanceof UpworkError && error.type === 'auth') await this.notifier.alert('upwork_auth', error.message, { urgency: 'now' });
       const minutes = error instanceof UpworkError && error.type !== 'rejected' ? Math.max(2, Math.ceil(error.retryAfterMs / 60_000)) : 60;
       log('watch_failed', { proposal_id, error: errorText(error).slice(0, 300) });
       await this.setNextLook(proposal_id, new Date(Date.now() + minutes * 60_000));
@@ -130,13 +132,26 @@ export class Proposals {
    * so the first sign of activity goes straight to Chris without waiting for advice.
    */
   private async offerPlannedBoost(application: ApplicationRow, job: JobRow, state: ProposalState, signs: string[]): Promise<boolean> {
-    const plan = boostPlan(job, application.strategy?.bidding ?? null, await this.store.connectsBalance(), 0, this.settings.current);
+    const facts = await this.store.boostCase(application, job);
+    const plan = boostPlan(job, application.strategy?.bidding ?? null, facts.balance, 0, this.settings.current);
     if (plan.timing !== 'when_client_active' || plan.limit <= 0) return false;
-    if (boostClosed({ boosted: application.boosted, posted_at: job.published_at ?? application.submitted_at }, state)) return false;
-    await this.notifier.proposals(':zap: The client is active: time for the planned boost', [
-      { application, state, text: `${signs.join(', ')}. ${standing(state)} Limit: ${plan.limit} Connects.`, boost: null },
-    ]);
+    const { closed, too_dear } = boostState(facts, state, plan.limit);
+    if (closed || too_dear) return false;
+    await this.notifier.news({
+      application,
+      purpose: 'boost',
+      headline: 'The client is going through the proposals now',
+      about: await this.reminder(job),
+      reason: `You planned a boost for this moment. ${capitalized(signs.join(', '))}. ${standing(state)} The limit for this job is ${plan.limit} Connects.`,
+    });
     return true;
+  }
+
+  /** What the job is, in the words of its assessment, or else the first words of the posting. */
+  async reminder(job: JobRow): Promise<string> {
+    const assessment = await this.store.assessment(job.id);
+    const text = assessment?.output.summary.outcome ?? (job.detail?.description || job.summary.description);
+    return cut(text.replace(/\s+/g, ' ').trim(), 200);
   }
 
   /** Asks Claude what the collected changes mean, and tells Chris what is worth knowing. */
@@ -152,25 +167,29 @@ export class Proposals {
     const content = cases.map((c) => [trusted('proposal', c.facts), untrusted('job', c.job)].join('\n')).join('\n\n');
     try {
       const { value, trace } = await this.claude.ask('advise', null, AdviceSchema, this.policy.advise, content);
-      const notices: ProposalNotice[] = [];
+      const news: ProposalNews[] = [];
       for (const c of cases) {
         const advice = value.proposals.find((p) => p.proposal_id === c.application.proposal_id);
         if (!advice) {
           await this.claude.issues.record('incomplete_output', 'The advice left out a proposal', trace, { proposal_id: c.application.proposal_id });
           continue;
         }
-        if (advice.action === 'wait' && !advice.worth_telling && !requested) continue;
-        const boost = advice.action === 'boost' && c.facts.boost_not_possible_because === null && c.facts.boost_limit_connects > 0;
-        if (advice.action === 'boost' && !boost) {
+        let purpose: Purpose = advice.action;
+        let { reason } = advice;
+        const impossible = c.facts.boost_not_possible_because ?? (c.facts.boost_limit_connects > 0 ? null : 'no Connects are set aside for it');
+        if (purpose === 'boost' && impossible) {
           await this.claude.issues.record('failed_checks', 'The advice suggests a boost that is not possible', trace, { proposal_id: c.application.proposal_id, facts: c.facts });
+          purpose = 'wait';
+          reason += ` A boost is not possible: ${impossible}.`;
         }
-        const action = advice.action === 'wait' || (advice.action === 'boost' && !boost) ? '' : `*${advice.action.replaceAll('_', ' ')}:* `;
-        notices.push({ application: c.application, state: c.state, text: `${action}${advice.reason}`, ...(boost ? { boost: null } : {}) });
+        if (purpose === 'wait' && !advice.worth_telling && !requested) continue;
+        news.push({ application: c.application, purpose, headline: advice.headline, about: advice.about, reason });
       }
-      if (notices.length > 0) await this.notifier.proposals(requested ? 'Your active proposals' : 'News on your proposals', notices);
+      if (requested) await this.notifier.review(news);
+      else for (const item of news) await this.notifier.news(item);
     } catch (error) {
       if (error instanceof ClaudeUnavailableError) {
-        await this.notifier.alert(`claude:${error.type}`, error.message);
+        await this.notifier.alert(`claude:${error.type}`, error.message, { urgency: 'info' });
         this.adviseAfter = Date.now() + error.retryMinutes * 60_000;
         return false;
       }
@@ -189,7 +208,8 @@ export class Proposals {
     const job = await this.store.ensureMonitored(application.job_id, application.job_title);
     const states = await this.store.proposalStates(proposalId, 6);
     const state = states[0]?.state ?? null;
-    const plan = boostPlan({ ...job, boost_timing: 'when_client_active' }, application.strategy?.bidding ?? null, balance, 0, this.settings.current);
+    const limit = lateBoostLimit(job, application, balance, this.settings.current);
+    const boost = boostState(await this.store.boostCase(application, job), state, limit);
     const [{ payload }] = await this.sql`select payload from application where proposal_id = ${proposalId}`;
     return {
       application,
@@ -205,8 +225,9 @@ export class Proposals {
         changes_since_last_advice: events.map((e) => ({ type: e.type, detail: e.detail, at: e.created_at })),
         latest_looks_newest_first: states.map((s) => ({ at: s.observed_at, ...s.state })),
         boosted: application.boosted,
-        boost_not_possible_because: state ? boostClosed({ boosted: application.boosted, posted_at: job.published_at ?? application.submitted_at }, state) : 'it was not looked at yet',
-        boost_limit_connects: plan.limit,
+        boost_not_possible_because: state ? (boost.closed ?? boost.too_dear) : 'it was not looked at yet',
+        boosting_ends_at: boost.ends_at,
+        boost_limit_connects: limit,
         connects_balance: balance,
       },
       job: { title: job.title, description: (job.detail?.description || job.summary.description).slice(0, 2500) },
