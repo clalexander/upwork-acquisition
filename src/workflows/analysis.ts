@@ -3,6 +3,7 @@ import { LoggedError, type CallTrace } from '../claude/issues.ts';
 import { trusted, untrusted } from '../claude/prompt.ts';
 import { AssessmentSchema, ReviewSchema, ReviseSchema, TriageSchema, WriteSchema, type Assessment, type Draft, type Review } from '../claude/schemas.ts';
 import { errorText, log } from '../db.ts';
+import { heldRating, proposalsOnArrival, rateCompetition, type CompetitionRating } from '../policy/competition.ts';
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { boostPlan, termProblems } from '../policy/money.ts';
@@ -171,12 +172,17 @@ export class Analysis implements DraftEditor {
         ({ verdict } = await this.rate(job, 'assess'));
       }
       const patch = { disposition: verdict.disposition, score: verdict.score };
-      if (verdict.disposition !== 'skip') await this.store.advance(job.id, 'assess_queued', 'draft_queued', patch);
+      if (verdict.disposition !== 'skip') await this.finish(job, 'draft_queued', patch);
       // What Chris has worked on, only Chris closes. The card then suggests to skip it, and no new draft is paid for until they say so.
-      else if (await this.store.chrisDecides(job)) await this.store.advance(job.id, 'assess_queued', 'notify_queued', patch);
+      else if (await this.store.chrisDecides(job)) await this.finish(job, 'notify_queued', patch);
       else await this.skip(job, patch, verdict.reason);
     });
   };
+
+  /** Ends a step. When Chris told something about the job while it ran, the job stays where it is and the step runs again with that. */
+  private async finish(job: JobRow, to: Stage, patch: Partial<JobRow>): Promise<void> {
+    if (!(await this.store.advance(job.id, job.stage, to, patch, job.facts))) log('step_repeats', { job_id: job.id, stage: job.stage });
+  }
 
   /** Closes a job without asking. A card that Chris has seen then shows the reason and "Reopen", without a notification. */
   private async skip(job: JobRow, patch: Pick<JobRow, 'disposition' | 'score'>, reason: string | null): Promise<void> {
@@ -194,11 +200,18 @@ export class Analysis implements DraftEditor {
   }
 
   private async rate(job: JobRow, step: AssessmentStep): Promise<{ ratings: AssessmentInput['ratings']; verdict: ScoredVerdict }> {
-    const { value: output } = await this.claude.ask(step, job.id, AssessmentSchema, this.policy.assess, this.describe(job));
+    const { value: judged } = await this.claude.ask(step, job.id, AssessmentSchema, this.policy.assess, this.describe(job));
+    const output: Assessment = { ...judged, ratings: { ...judged.ratings, timing_competition: await this.competition(job) } };
     const input = scoreInput(job, output);
     const verdict = decide(input, this.settings.current.policy);
     await this.store.saveAssessment(job.id, step, output, verdict, this.settings.version);
     return { ratings: input.ratings, verdict };
+  }
+
+  /** Rates competition and timing from the latest numbers. A job that Chris already has a card for keeps at least the rating it was suggested with. */
+  private async competition({ id }: JobRow): Promise<CompetitionRating> {
+    const job = (await this.store.job(id))!;
+    return heldRating(rateCompetition(job, this.settings.current.policy.competition), await this.store.suggestedCompetition(job));
   }
 
   draft = async (): Promise<boolean> => {
@@ -235,7 +248,7 @@ export class Analysis implements DraftEditor {
       }
       const strategy = allowed.find((s) => s.id === output.strategy_id) ?? allowed.find((s) => s.default) ?? allowed[0];
       await this.saveDraft(job, 'claude', strategy, fixed ? 'chris' : 'claude', strategies, output, problems, review);
-      await this.store.advance(job.id, 'draft_queued', 'notify_queued', { last_result: job.notified_at ? `It follows the strategy "${strategy.name}".` : null });
+      await this.finish(job, 'notify_queued', { last_result: job.notified_at ? `It follows the strategy "${strategy.name}".` : null });
     });
   };
 
@@ -307,7 +320,7 @@ export class Analysis implements DraftEditor {
     const result = { opened: 0, changed: 0, skipped: 0 };
     for (const job of jobs) {
       const { output, step } = (await this.store.assessment(job.id))!;
-      const verdict = decide(scoreInput(job, output), policy);
+      const verdict = decide(scoreInput(job, { ...output, ratings: { ...output.ratings, timing_competition: await this.competition(job) } }), policy);
       const patch = { disposition: verdict.disposition, score: verdict.score };
       if (job.stage === 'awaiting_user' && verdict.disposition === 'skip' && !(await this.store.chrisDecides(job))) {
         await this.skip(job, patch, verdict.reason);
@@ -412,6 +425,7 @@ export class Analysis implements DraftEditor {
       effective_hourly_at_budget: assessment.output.facts.effective_hourly_at_budget || null,
       expected_hours: assessment.output.facts.expected_hours || null,
       proposals: job.summary.proposals_count ?? job.summary.proposals_tier,
+      proposals_expected_when_ours_arrives: proposalsOnArrival(job, policy.competition),
       connects_cost: base,
       connects_balance: balance,
       later_boost_ceiling_connects: boostPlan({ ...job, boost_timing: null }, best, balance, base ?? boost.average_base_connects, this.settings.current).limit,

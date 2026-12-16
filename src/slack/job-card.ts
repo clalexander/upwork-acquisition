@@ -3,11 +3,12 @@ import { boostPlan, effectiveRate, grossRevenue } from '../policy/money.ts';
 import type { Strategy } from '../policy/strategy.ts';
 import { headlineOf, jobAsk, jobStep, jobUrgency, openQuestions, type Ask, type JobAsk } from '../policy/attention.ts';
 import type { BoostState } from '../policy/proposals.ts';
+import { proposalsOnArrival } from '../policy/competition.ts';
 import { changedRatings, weakRatings } from '../policy/score.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
 import { RETRY_AFTER_MS, termsOf } from '../submission.ts';
-import { PROPOSALS_URL, stripTags, type ProposalState, type ProposalsTier } from '../upwork/parse.ts';
+import { PROPOSALS_URL, stripTags, TIER_FLOORS, type ProposalState } from '../upwork/parse.ts';
 import { TIMING_LABELS } from './card-form.ts';
 import {
   actions, ago, bullets, busyLine, button, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, slackTime, table, usd, verbatim, words,
@@ -53,7 +54,6 @@ export const VERDICTS: Record<string, Tag> = {
 const UNDECIDED = ['notify_queued', 'awaiting_user', 'preview_ready'];
 const SUPPORT: Record<string, Tag> = { met: ['met', 'green'], partial: ['partly', 'yellow'], gap: ['gap', 'red'], unknown: ['unknown', 'gray'] };
 const ratingColor = (n: number): Color => (n >= 4 ? 'green' : n >= 3 ? 'yellow' : 'red');
-const TIER_FLOORS: Record<ProposalsTier, number> = { fewer_than_5: 0, '5_to_10': 5, '10_to_15': 10, '15_to_20': 15, '20_to_50': 20, '50_plus': 50 };
 
 const count = (n: number | null | undefined) => (n === null || n === undefined ? 'unknown' : String(n));
 export const range = (min: number | null | undefined, max: number | null | undefined) =>
@@ -233,7 +233,7 @@ function bidAmounts({ detail }: JobRow): string {
 }
 
 function competitionFold(data: CardData): Block {
-  const { job, draft, bids } = data;
+  const { job, draft, bids, settings } = data;
   const { text, color } = competition(job);
   const seen = job.detail?.activity;
   const boost = draft && boostOf({ ...data, draft });
@@ -243,6 +243,7 @@ function competitionFold(data: CardData): Block {
     table([
       ['Activity on the job', 'Now'],
       ['Proposals', text],
+      ...(UNDECIDED.includes(job.stage) ? [['When yours could arrive', `about ${proposalsOnArrival(job, settings.policy.competition)} proposals`]] : []),
       ['Bid amounts', bidAmounts(job)],
       ['Interviewing', count(seen?.interviewing)],
       ['Invitations sent', count(seen?.invites_sent)],
@@ -390,6 +391,8 @@ export function matchText(assessment: AssessmentRow, previous: AssessmentRow | u
   const weak = assessment.disposition === 'skip' ? weakRatings(assessment.output.ratings) : [];
   const was = previous && Math.round(previous.score) !== Math.round(assessment.score) ? `, it was ${Math.round(previous.score)}` : '';
   const lines = changes.length > 0 ? changes.map((c) => `${words(c.factor)} ${c.before} to ${c.after}: ${c.why}`) : weak.map((r) => `${words(r.factor)} ${r.rating}: ${r.why}`);
+  const [then, now] = [previous?.output.ratings.timing_competition.proposals, assessment.output.ratings.timing_competition.proposals];
+  if (typeof then === 'number' && typeof now === 'number' && now > then) lines.push(`Proposals went from ${then} to ${now} meanwhile. That alone changes nothing in what I suggest.`);
   return `The match is ${Math.round(assessment.score)}${was}${assessment.reason ? ` (${escape(assessment.reason)})` : ''}.${lines.length > 0 ? `\n${bullets(lines)}` : ''}`;
 }
 

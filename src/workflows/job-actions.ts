@@ -8,11 +8,18 @@ import type { Notifier } from './notifier.ts';
 /** Stages in which Chris may change a job. */
 export const EDITABLE: Stage[] = ['awaiting_user', 'preview_ready'];
 const WAITING: Stage[] = ['new', 'triage_queued', 'detail_queued', 'assess_queued', 'draft_queued', 'revise_queued', 'notify_queued'];
+/** Stages before the assessment, which then reads everything that Chris has told by itself. */
+const NOT_ASSESSED: Stage[] = ['new', 'triage_queued', 'detail_queued'];
+/** Stages in which the assessment or the draft may miss what Chris says now, so the work starts over. */
+const IN_WORK: Stage[] = ['assess_queued', 'draft_queued', 'notify_queued'];
+const STARTS_OVER = 'I was still working on this job, so I start over with that. The result comes in its thread.';
 
 /** The job ID in an Upwork link, or the ID itself. */
 export function jobIdIn(text: string): string | null {
   return /~02(\d{15,})/.exec(text)?.[1] ?? /\b(\d{15,})\b/.exec(text)?.[1] ?? null;
 }
+
+const askForDraft = (wish: string): string => `Chris asks for the next draft: ${wish}`;
 
 type Terms = Draft['terms'];
 
@@ -90,7 +97,7 @@ export class JobActions {
         ...(facts ? [facts] : []),
         // The next draft is written from scratch, so what Chris set or asked for goes along.
         ...(edited ? [`Chris set this in the last draft, so keep it: ${JSON.stringify(edit)}`] : []),
-        ...(instruction ? [`Chris asks for the next draft: ${instruction}`] : []),
+        ...(instruction ? [askForDraft(instruction)] : []),
       ];
       const patch = {
         facts: [...job.facts, ...told],
@@ -181,7 +188,13 @@ export class JobActions {
   async addFact(jobId: string, fact: string): Promise<string> {
     const job = await this.existing(jobId);
     await this.store.recordAction(this.userId, 'provide_fact', jobId, { fact });
-    return this.requeue(jobId, 'assess_queued', { facts: [...job.facts, fact], priority: REQUESTED_PRIORITY }, 'I assess the job again with that fact and tell you in its thread what I would do now.');
+    const patch = { facts: [...job.facts, fact], priority: REQUESTED_PRIORITY };
+    if (NOT_ASSESSED.includes(job.stage)) {
+      await this.store.patch(jobId, patch);
+      return 'Noted. The assessment of this job is still to come and takes that in.';
+    }
+    if (await this.store.advance(jobId, IN_WORK, 'assess_queued', patch)) return STARTS_OVER;
+    return this.requeue(jobId, 'assess_queued', patch, 'I assess the job again with that fact and tell you in its thread what I would do now.');
   }
 
   async redraft(jobId: string, strategyId: string | null): Promise<string> {
@@ -192,8 +205,16 @@ export class JobActions {
 
   /** Passes Chris's words to the step that answers questions about a draft, or changes it. */
   async discuss(jobId: string, text: string): Promise<string> {
-    if (!(await this.store.draft(jobId))) throw new Error('This job has no draft yet.');
+    const job = await this.existing(jobId);
     await this.store.recordAction(this.userId, 'thread_reply', jobId);
+    if ([...NOT_ASSESSED, ...IN_WORK].includes(job.stage)) {
+      // The draft is not written yet, or is being replaced, so the wish goes into the next one.
+      const patch = { facts: [...job.facts, askForDraft(text)], priority: REQUESTED_PRIORITY };
+      if (await this.store.advance(jobId, ['draft_queued', 'notify_queued'], 'draft_queued', patch)) return STARTS_OVER;
+      await this.store.patch(jobId, patch);
+      return 'Noted. The next draft of this job takes that in.';
+    }
+    if (!(await this.store.draft(jobId))) throw new Error('This job has no draft yet.');
     const queued = await this.requeue(jobId, 'revise_queued', {}, 'I work on the draft and answer here.');
     await this.store.sql`insert into thread_message (job_id, author, text) values (${jobId}, 'chris', ${text})`;
     return queued;

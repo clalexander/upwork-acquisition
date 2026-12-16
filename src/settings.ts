@@ -25,6 +25,23 @@ export const SettingsSchema = z.object({
       value_stability: z.number(),
       arrangement: z.number(),
     }),
+    /** The inverted logistic curve that rates competition and timing (`src/policy/competition.ts`). */
+    competition: z.object({
+      /** So many expected proposals alone, or so much age alone, halve the rating. */
+      half_at_proposals: z.number().positive(),
+      half_at_hours: z.number().positive(),
+      steepness: z.number().positive(),
+      /** How long Chris usually needs from the message to a submitted proposal. */
+      reply_minutes: z.number().min(0),
+      /** How the number of proposals of an ordinary job grows, measured on the collected jobs. */
+      growth: z.object({
+        half_after_minutes: z.number().positive(),
+        steepness: z.number().positive(),
+        typical_proposals: z.number().positive(),
+        /** How much the typical number counts against what was seen, as a share of the final number. */
+        typical_weight: z.number().positive(),
+      }),
+    }),
     minimum_rating: z.number().min(0).max(5),
     apply_threshold: z.number(),
     /** What the cheap first pass must find before the full assessment is worth its cost. */

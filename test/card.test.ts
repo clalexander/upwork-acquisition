@@ -198,6 +198,8 @@ test('a weak job is skipped without asking, unless Chris did something with it (
     const store = {
       sql: async () => (acted ? [{}] : []),
       chrisDecides: Store.prototype.chrisDecides,
+      job: async () => job,
+      suggestedCompetition: async () => null,
       waiting: async () => [job],
       assessment: async () => data.assessment,
       saveAssessment: async () => {},

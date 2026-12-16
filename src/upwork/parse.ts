@@ -2,6 +2,7 @@
 
 export const PROPOSALS_TIERS = ['fewer_than_5', '5_to_10', '10_to_15', '15_to_20', '20_to_50', '50_plus'] as const;
 export type ProposalsTier = (typeof PROPOSALS_TIERS)[number];
+export const TIER_FLOORS: Record<ProposalsTier, number> = { fewer_than_5: 0, '5_to_10': 5, '10_to_15': 10, '15_to_20': 15, '20_to_50': 20, '50_plus': 50 };
 
 export interface JobSummary {
   id: string;

@@ -9,7 +9,7 @@ import type { BoostTiming, Strategy } from './policy/strategy.ts';
 import { lateBoostLimit, type LiveBoost } from './policy/money.ts';
 import type { Disposition, ScoredVerdict } from './policy/score.ts';
 import type { Settings } from './settings.ts';
-import { createdAt, parseRow, proposalStatus, stripTags, type JobDetail, type JobSummary, type ProposalState } from './upwork/parse.ts';
+import { createdAt, parseRow, proposalStatus, stripTags, TIER_FLOORS, tierOf, type JobDetail, type JobSummary, type ProposalState } from './upwork/parse.ts';
 
 export type Stage =
   | 'new' | 'triage_queued' | 'detail_queued' | 'assess_queued' | 'draft_queued' | 'notify_queued' | 'awaiting_user'
@@ -30,6 +30,8 @@ export interface JobRow {
   title: string;
   published_at: Date | null;
   first_seen_at: Date;
+  /** When a search or the feed last showed it, with its number of proposals. */
+  last_seen_at: Date;
   contract_type: 'hourly' | 'fixed' | null;
   client_id: string | null;
   applied: boolean | null;
@@ -234,11 +236,15 @@ export class Store {
       order by priority desc, published_at desc nulls last limit ${limit}`;
   }
 
-  /** Moves a job only if it is still in the expected stage, so no step runs twice. */
-  async advance(id: string, from: Stage | Stage[], to: Stage, patch: Partial<JobRow> = {}): Promise<boolean> {
+  /**
+   * Moves a job only if it is still in the expected stage, so no step runs twice. With `facts`, also only if Chris has
+   * told nothing new about the job since they were read.
+   */
+  async advance(id: string, from: Stage | Stage[], to: Stage, patch: Partial<JobRow> = {}, facts?: string[]): Promise<boolean> {
     const values: Record<string, unknown> = { ...patch, stage: to, attempts: 0, retry_at: null, last_error: null, updated_at: new Date() };
     for (const key of JOB_JSON) if (key in values) values[key] = json(this.sql, values[key]);
-    const rows = await this.sql`update job set ${this.sql(values)} where id = ${id} and stage in ${this.sql([from].flat())} returning id`;
+    const rows = await this.sql`update job set ${this.sql(values)} where id = ${id} and stage in ${this.sql([from].flat())}
+      ${facts ? this.sql`and jsonb_array_length(facts) = ${facts.length}` : this.sql``} returning id`;
     return rows.length > 0;
   }
 
@@ -321,6 +327,15 @@ export class Store {
   async assessment(jobId: string): Promise<AssessmentRow | undefined> {
     const [row] = await this.sql<AssessmentRow[]>`select * from assessment where job_id = ${jobId} order by version desc limit 1`;
     return row;
+  }
+
+  /** How competition was rated when Chris got the card of this job, or null when they have none. */
+  async suggestedCompetition(job: Pick<JobRow, 'id' | 'notified_at'>): Promise<number | null> {
+    if (!job.notified_at) return null;
+    const [row] = await this.sql<{ rating: number | null }[]>`
+      select (output->'ratings'->'timing_competition'->>'rating')::float as rating from assessment
+      where job_id = ${job.id} and created_at <= ${job.notified_at} order by version desc limit 1`;
+    return row?.rating ?? null;
   }
 
   /** Saves a new current draft and cancels any preview made from an older one (SUB-007). */
@@ -510,11 +525,16 @@ export class Store {
 }
 
 /** New values win, but a known value is never replaced by null and a full description never by a snippet. */
-function mergeSummary(old: JobSummary, next: JobSummary): JobSummary {
+export function mergeSummary(old: JobSummary, next: JobSummary): JobSummary {
   const known = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== null)) as Partial<JobSummary>;
+  // The feed gives only a range. One that starts above the known count makes that count outdated; any other says less than it.
+  const count = next.proposals_count ?? old.proposals_count;
+  const outdated = next.proposals_count === null && next.proposals_tier !== null && count !== null && TIER_FLOORS[next.proposals_tier] > count;
   return {
     ...old,
     ...known,
+    proposals_count: outdated ? null : count,
+    proposals_tier: outdated || count === null ? (next.proposals_tier ?? old.proposals_tier) : tierOf(null, count),
     published_at: old.published_at ?? next.published_at,
     description: next.description.length > old.description.length ? next.description : old.description,
     client: { ...old.client, ...(Object.fromEntries(Object.entries(next.client).filter(([, v]) => v !== null)) as Partial<JobSummary['client']>) },

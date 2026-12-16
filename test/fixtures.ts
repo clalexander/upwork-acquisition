@@ -10,6 +10,7 @@ export const settings = {
     minimum_hours: 10,
     minimum_hours_at_public_rate: 4,
     weights: { evidence: 25, commercial: 25, credibility: 15, timing_competition: 15, value_stability: 10, arrangement: 10 },
+    competition: { half_at_proposals: 100, half_at_hours: 50, steepness: 1.5, reply_minutes: 30, growth: { half_after_minutes: 20, steepness: 1.5, typical_proposals: 40, typical_weight: 0.1 } },
     minimum_rating: 3,
     apply_threshold: 70,
     full_assessment_from: { score: 45, rating: 2 },

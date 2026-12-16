@@ -55,11 +55,11 @@ export const AssessmentSchema = z.object({
       evidence_ids: z.array(z.string()),
     }),
   ),
+  // Code adds `timing_competition`, which follows from numbers.
   ratings: z.object({
     evidence: rating,
     commercial: rating,
     credibility: rating,
-    timing_competition: rating,
     value_stability: rating,
     arrangement: rating,
   }),
@@ -73,7 +73,9 @@ export const AssessmentSchema = z.object({
   soft_downsides: z.array(z.string()).describe('Real drawbacks, each one short sentence'),
   risks: z.array(z.string()).describe('Up to four other risks of the project, the client or a proposal that Chris should know but that are no drawback of the job itself. Do not repeat soft_downsides'),
 });
-export type Assessment = z.infer<typeof AssessmentSchema>;
+type Judged = z.infer<typeof AssessmentSchema>;
+/** What Claude judged, with the rating that code adds. Assessments from before 2026-12-17 lack the number of proposals. */
+export type Assessment = Omit<Judged, 'ratings'> & { ratings: Judged['ratings'] & { timing_competition: z.infer<typeof rating> & { proposals?: number | null } } };
 
 export const DURATIONS = ['less_than_1_month', '1_to_3_months', '3_to_6_months', 'more_than_6_months'] as const;
 
