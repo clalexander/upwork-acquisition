@@ -15,7 +15,7 @@ type Json = Record<string, any>;
 
 function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; cooldown?: number; unread?: boolean; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing']; letter?: string } = {}) {
   const clock = { now: Date.parse('2026-01-10T12:00:00Z') };
-  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, interest_level: 3, boost_timing: options.timing ?? null, submit_failure: null, detail: options.unread ? null : { screening_questions: ['Why you?'] } } as unknown as JobRow;
+  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, turn: 0, interest_level: 3, boost_timing: options.timing ?? null, submit_failure: null, detail: options.unread ? null : { screening_questions: ['Why you?'] } } as unknown as JobRow;
   const draft = {
     job_id: JOB, version: 1,
     strategy_snapshot: { bidding: { boost: 'when_client_active', share_of_ceiling: 1 } },
@@ -42,11 +42,12 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     proposalStates: async () => [],
     saveBoostRefusal: async (_, r) => void (refusal = r),
     markBoosted: async (_, connects) => void (boosted = connects),
-    advance: async (_, from, to, patch = {}) => {
-      if (![from].flat().includes(job.stage)) return false;
+    advance: async (_, from, to, patch = {}, { turn } = {}) => {
+      if (![from].flat().includes(job.stage) || (turn !== undefined && turn !== job.turn)) return false;
       Object.assign(job, patch, { stage: to });
       return true;
     },
+    isCurrent: async ({ stage, turn }) => job.stage === stage && job.turn === turn,
     savePreview: async (p) => void previews.set(p.preview_id, p),
     preview: async (id) => previews.get(id),
     claimPreview: async (id, hash) => {
@@ -128,6 +129,15 @@ test('background lanes can only read, and the interactive lane can only propose,
     assert.equal(isAllowed('interactive', 'confirm_preview', 'confirm', { type }), false, type);
   }
   assert.equal(isAllowed('interactive', 'send_message', 'send'), false);
+});
+
+test('a preview does not count once Chris has asked for something else (SUB-025)', async () => {
+  for (const late of ['list_freelancer_proposals invitations', 'manage_proposals create']) {
+    const t = setup({ responses: { [late]: () => (Object.assign(t.job, { stage: 'revise_queued', turn: t.job.turn + 1 }), { data: { invitations: [] }, preview_id: 'p1', connects_cost: 8 }) } });
+    assert.deepEqual(await t.service.prepare(CHRIS, JOB), { type: 'superseded' });
+    assert.equal(t.job.stage, 'revise_queued');
+    assert.equal([...t.previews.values()].filter((p) => p.status === 'ready').length, 0);
+  }
 });
 
 test('the first tap makes a preview and submits nothing (SUB-001)', async () => {

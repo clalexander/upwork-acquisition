@@ -327,6 +327,27 @@ const WORKING: Partial<Record<Stage, string>> = {
 
 const CLOSED: Partial<Record<string, string>> = { skip: 'You skipped this job', already_applied: 'You already applied to this job', closed: 'This job is closed', expired: 'This job is too old now', invitation_only: 'Set aside until you are invited' };
 
+/** What is being done for a job, or why it waits. The stage is newer than what Chris last chose, except while that is being done. */
+function workingOn({ job, busy }: CardData): string {
+  if (job.retry_at && job.retry_at.getTime() > Date.now()) {
+    return `This waits. ${job.attempts > 0 ? 'The last try did not work.' : escape(job.last_error ?? '')} I try again by myself at ${slackTime(job.retry_at)}.`;
+  }
+  const working = WORKING[job.stage];
+  return (job.stage === 'preview_pending' ? (busy ?? working) : (working ?? busy)) ?? words(job.stage);
+}
+
+/** Chris does not have to wait for the service: they can stop it, or write something that takes the place of what it does. */
+function whileWorking(data: CardData): Block[] {
+  const { job, draft } = data;
+  const line = busyLine(workingOn(data));
+  if (!WORKING[job.stage]) return [line];
+  return [
+    line,
+    actions(`job:${job.id}`, [button('stop', draft ? `Stop, go back to draft ${draft.version}` : 'Stop', job.id), button('skip', 'Skip', job.id)]),
+    context('Write in the thread to add or change something. I then start over with that.'),
+  ];
+}
+
 function cardAsk(data: CardData): { ask: Ask; step: JobAsk | null } {
   const { job, assessment, draft, settings } = data;
   const info = (title: string, icon: string) => ({ ask: { title, icon, urgency: 'info' } as const, step: null });
@@ -462,13 +483,12 @@ export function jobCard(data: CardData): Pages {
   const { ask, step } = cardAsk(data);
   if (job.stage === 'closed') return closedCard(data, ask);
   if (job.stage === 'submitted' || job.stage === 'monitoring') return submittedCard(data, ask);
-  const working = busy ?? WORKING[job.stage];
   const top = [
     ...opening(ask, facts(data), step && !busy ? undefined : ['Wait for me', 'blue']),
     about(data),
     ...resultLine(job.last_result),
   ];
-  if (!assessment) return { main: [...top, busyLine(working ?? words(job.stage))], more: [] };
+  if (!assessment) return { main: [...top, busyLine(workingOn(data))], more: [] };
 
   // Drafts from before this was asked do not have it.
   const missing = draft?.output.missing_for_client ?? [];
@@ -482,7 +502,7 @@ export function jobCard(data: CardData): Pages {
       ...(draft && step !== 'submit' ? [overview({ ...data, draft })] : []),
       ...(draft && draft.problems.length > 0 && step !== 'skip' ? [section(`*🚧 Fix before sending*\n${bullets(draft.problems)}`)] : []),
       ...(missing.length > 0 && step !== 'skip' ? [section(`*🧩 The client also asks for this, and the proposal leaves it out*\n${bullets(missing)}\n_Tell me with *Change something*, or send it without._`)] : []),
-      ...(busy || !step ? [busyLine(working ?? words(job.stage))] : decision({ ...data, assessment }, step)),
+      ...(busy || !step ? whileWorking(data) : decision({ ...data, assessment }, step)),
       divider,
     ],
     [

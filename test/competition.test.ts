@@ -5,7 +5,8 @@ import { heldRating, proposalsOnArrival, rateCompetition } from '../src/policy/c
 import { sampleCard } from '../src/slack/sample.ts';
 import { mergeSummary, type JobRow, type Stage } from '../src/store.ts';
 import { JobActions } from '../src/workflows/job-actions.ts';
-import { settings } from './fixtures.ts';
+import { JobWork } from '../src/workflows/job-work.ts';
+import { jobStore, settings } from './fixtures.ts';
 
 const rules = settings.policy.competition;
 const now = Date.parse('2026-01-10T12:00:00Z');
@@ -64,20 +65,8 @@ test('a range from the feed replaces a count only when it shows that the count i
 
 test('what Chris says while a job is being worked on is taken in, not refused (LOOP-019)', async () => {
   const run = async (stage: Stage, act: (jobs: JobActions) => Promise<string>) => {
-    const job = { ...sample, stage, facts: [] as string[] };
-    const store = {
-      job: async () => job,
-      draft: async () => undefined,
-      recordAction: async () => {},
-      cancelPreviews: async () => {},
-      patch: async (_: string, patch: Partial<JobRow>) => void Object.assign(job, patch),
-      advance: async (_: string, from: Stage | Stage[], to: Stage, patch: Partial<JobRow>) => {
-        if (![from].flat().includes(job.stage)) return false;
-        Object.assign(job, patch, { stage: to });
-        return true;
-      },
-    };
-    await act(new JobActions(store as never, { card: async () => {} } as never, 'U', null as never));
+    const { job, store } = jobStore({ stage });
+    await act(new JobActions({ ...store, draft: async () => undefined } as never, { card: async () => {} } as never, 'U', null as never, new JobWork()));
     return [job.stage, job.facts.length];
   };
   const fact = (jobs: JobActions) => jobs.addFact('1', 'The client asks five questions');

@@ -4,7 +4,7 @@
 >
 > Plan version: 0.5
 >
-> Revision: 22
+> Revision: 23
 >
 > Last updated: 2026-12-16
 >
@@ -167,6 +167,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-025 | Chris, 2026-12-16 (fourth message, and words in Slack) | Initiative | Record what was recommended next to what Chris did; show what is sent apart from everything else; find out why the first submission failed (it failed in ChatGPT as well); handle the development notes: weekly hours may be stated, no proposal with a gap, present work with confidence |
 | SRC-026 | Chris, 2026-12-16 (fifth message) | Initiative | The same proposal with the same terms failed here and in ChatGPT, and went through on upwork.com. Letters may link to Chris's public code and its documentation where it is relevant |
 | SRC-027 | Chris, 2026-12-16 (sixth message, and words in Slack) | Initiative | Timing weighs too much, or is calculated wrongly: a job suggested with no proposals minutes after its posting had 40 when Chris had answered, and was then advised against. Wanted: something like an inverted logistic curve over the number of proposals and the time since posting. The development notes are to be handled: Chris lives in Christiansburg, VA, and wants a brief mention when a client is close by |
+| SRC-028 | Chris, 2026-12-16 (seventh message) | Initiative | A job hung. The service must handle several messages at the same time, for different jobs and for the same one. A second action on a job may have to cancel the first and take its place, above all when both do the same work, such as preparing a proposal |
 
 ## Active Requirements
 
@@ -213,6 +214,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | FR-037 | A letter links to public code of Chris where it proves a point for that client. Only links that stand in the evidence register, or that Chris or the client wrote for that job, may appear | SRC-026 | TST-001 (draft checks) | ACTIVE |
 | FR-038 | Code rates competition and timing in one smooth number from the proposals to expect when Chris's could arrive and the age of the job. More proposals since the card never turn a suggestion into a skip; the card and the thread show how many came | SRC-027 | TST-009; replay of all stored assessments | ACTIVE |
 | FR-039 | What Chris says about a job is taken in at any time, also while a step works on it | SRC-027 (issue log) | TST-009 | ACTIVE |
+| FR-040 | Several messages and actions of Chris are handled at the same time. On the same job the newest one wins: it stops what runs for the job and takes its place, and what Chris wrote before is taken in as well. The card says what runs or why it waits and until when, and has a button to stop it. Only a proposal that is being submitted cannot be stopped | SRC-028 | TST-010; TST-003 (SUB-025); queries run on temporary tables | ACTIVE |
 
 ### Domain and Data Requirements
 
@@ -260,7 +262,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | OR-002 | Work is triggered per job as data arrives, not as whole-pipeline runs | SRC-002 | Architecture review | ACTIVE |
 | OR-003 | Target: strong jobs notified within ~10 minutes of appearing in the feed during the day, p50 (confirm after Phase 1) | SRC-002 | Latency metric in the summary | ACTIVE |
 | OR-004 | Upwork calls stay within a configured global budget, honor `JOB_BROWSE_COOLDOWN`, never retry in bursts, and stop a lane on persistent throttling. Background calls also stop at a number per day, counted from midnight UTC (setting `upwork.background_calls_per_day`), so that Chris's own actions always have room. A refused job page (`PERMISSION` on `find_jobs get`) counts as throttling and never as a failure of the job | SRC-004 | Call audit; 48 h run | ACTIVE |
-| OR-005 | Claude stays within a monthly budget (setting `claude.monthly_budget_usd`). A day may use up to twice an even share of what is left of the month; at 80% of that Chris is told, at 100% background steps wait until the next day while discovery continues. Steps that answer Chris may use the rest of the month, and so may all work on a day named in `claude.no_daily_limit_on`. Replaces the daily cap of 2026-12-14 (revision 13) | Goal 2, SRC-008, SRC-017 | TST-007 | ACTIVE |
+| OR-005 | Claude stays within a monthly budget (setting `claude.monthly_budget_usd`). A day may use up to twice an even share of what is left of the month; at 80% of that Chris is told, at 100% background steps wait until the next day while discovery continues. Work on a job that Chris asked for or answered about, answers to Chris, and work that has started may use the rest of the month (DEC-060), and so may all work on a day named in `claude.no_daily_limit_on`. Replaces the daily cap of 2026-12-14 (revision 13) | Goal 2, SRC-008, SRC-017 | TST-007 | ACTIVE |
 | OR-006 | Health alerts for expired Upwork auth, stalled pollers, persistent throttling, Claude errors and budget cap | SRC-002 | Simulated failures | ACTIVE |
 | OR-007 | After downtime or a restart, discovery resumes from the last high-water mark (capped at 36 hours) | SRC-003 | Restart test | ACTIVE |
 | OR-008 | Background Upwork use never blocks Chris's actions: an interactive lane has priority and reserved headroom, background lanes pause while an interactive action runs, and background detail fetches stay far below the browse throttle | SRC-007 | TST-004; audit shows no throttled interactive call | ACTIVE |
@@ -290,7 +292,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | --- | --- | --- | --- | --- |
 | TR-001 | Each phase's test scope is set by Chris before that phase starts | SRC-005 | Answered: minimal, necessary only (SRC-007) | ACTIVE |
 | TR-002 | Build, typecheck, lint and format run at phase gates even though V1 code is not reviewed closely | SRC-005 | Gate evidence | ACTIVE |
-| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation, TST-005 proposal monitoring rules (revision 8), TST-007 Claude budget (revision 13), TST-008 job pages (revision 15), TST-006 job card and form (revision 9). Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
+| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation, TST-005 proposal monitoring rules (revision 8), TST-007 Claude budget (revision 13), TST-008 job pages (revision 15), TST-006 job card and form (revision 9), TST-009 competition (revision 22), TST-010 newest word (revision 23). Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
 
 ### Process Requirements
 
@@ -528,6 +530,8 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 | DEC-057 | Job pages are kept for new jobs. A submitted proposal has its page opened only when its client becomes active, or once when it was never read | On 2026-12-16 most of the opened pages went to proposals that were already submitted, and Upwork then refused all of them | A page per proposal and look | Fewer numbers about quiet proposals | Upwork states a limit that leaves room |
 | DEC-058 | Code rates competition and timing (`src/policy/competition.ts`): `5 ÷ (1 + (expected proposals ÷ half_at_proposals + age ÷ half_at_hours) ^ steepness)`, an inverted logistic curve on a logarithmic scale. Expected are the proposals at the moment when Chris's could arrive, projected from the last count, its age and how the numbers of ordinary jobs grow. All numbers are settings (`policy.competition`). Invitations rate 5. Once Chris has a card, the rating stays at least at what the job was suggested with. The factor weighs less than before; the freed weight went to evidence, and the threshold moved so that the bar stays the same | The model rated "0 proposals after two minutes" as exceptional and "40 after twelve minutes" as weak, although the second is what usually becomes of the first: over 4,104 counts, half of all proposals arrive in about the first 15 minutes. This took two jobs on one day from a suggestion to a skip while Chris was answering, and Chris applied to one of them anyway. Clients opened Chris's own proposals about as often in large crowds as in small ones, so the curve is gentle | A lower weight alone, which keeps the jump; a better prompt, which still leaves arithmetic to a model; counting only what is there now, which overrates the first minutes | A job that has become hopeless while Chris was away keeps its score, so the number of proposals is shown next to it | Enough outcomes exist to fit the curve to opened proposals and interviews (P5-T011) |
 | DEC-059 | What Chris says while a job is being assessed or drafted starts that work over with it. A step only moves a job on when nothing was added since it began | On 2026-12-16 the questions of a client, pasted 25 seconds after Chris's answers, were refused with "try again in a minute", which cost eight minutes on a job that got 40 proposals in that time | Queueing the words until the draft is done, which pays for a draft that is thrown away as well and takes longer | A started step is sometimes paid for in vain | — |
+| DEC-060 | The daily share of the Claude budget only stops background work. A job that Chris asked for or answered about, and a step that is already paid for in part, go on until the monthly budget is used | On 2026-12-16 the share ran out between the first and the second request of a draft that Chris waited for. The paid request was thrown away, and the job was tried again every 30 minutes, which could not work before midnight | A higher share, which only moves the moment | A day with many answers from Chris can cost more than its share; new jobs then wait earlier | The monthly budget runs out before the month does |
+| DEC-061 | Every job has a turn (`job.turn`), which goes up with each new word of Chris. A step moves a job on only in the turn it began in, and a running Claude request is stopped at once. Messages are sorted into lanes: one per job or thread, handled side by side, and one for messages that start a thread, which keep their order because they can refer to each other. Messages that wait in the same lane are answered together | Chris should never wait for, or be refused because of, work that is no longer wanted. A number that only goes up is easy to check in the same statement that moves the job | Queueing actions behind the running step; locks, which keep Chris waiting; counting the facts, as DEC-059 did, which misses other actions | A stopped request is paid for up to that moment. Its cost is an estimate, because the API reports it only at the end | More than one app instance: stopping a request works within one process only |
 | DEC-030 | The service commits accepted strategy changes to the private clone | — | — | — | SUPERSEDED by DEC-041 (revision 10): working sessions edit and commit the files |
 
 ## Domain Model
@@ -641,7 +645,8 @@ Seeded from the v9 commercial policy; evidence and sample sizes are added as out
 | `draft_queued` | Applicability filter (code); draft with strategy selection and application (Claude); validation and checks (code); client-lens review if score ≥ 80; at most one revise | `notify_queued` | Retry max 2 |
 | `notify_queued` | Post or update the Slack card | `awaiting_user` | Retry with backoff; never blocks other jobs |
 | `awaiting_user` | Chris acts (LOOP cases) | `revise_queued`, `draft_queued`, `assess_queued`, `preview_pending`, `closed` | — |
-| `revise_queued` | Revise step (Claude) | `awaiting_user` | Retry max 2 |
+| `revise_queued` | Revise step (Claude) | `notify_queued` with a new draft, `awaiting_user` with an answer | Retry max 2 |
+| `assess_queued`, `draft_queued`, `revise_queued`, `preview_pending` | A new word or action of Chris (DEC-061) | The stage that it asks for, in a new turn; `awaiting_user` after "Stop" | — |
 | `preview_pending` | Interactive lane: refresh, `manage_proposals create`, `get_preview` | `preview_ready`, or `awaiting_user` with the reason | SUB cases |
 | `preview_ready` | Chris confirms, cancels or revises | `submitted`, or `awaiting_user` | SUB cases |
 | `submitted` | Proposal sync links the application | `monitoring` | — |
@@ -759,6 +764,7 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | SUB-022 | Chris was invited to the job | No preview, because Upwork only takes an answer to the invitation. The card links to that page and keeps the draft to copy from |
 | SUB-023 | Upwork took the confirmation and did not submit | The card says that nothing was sent, links to the job, keeps the text to copy, and gives what Upwork Support needs (job, error, time, trace ID). Another try counts only after an hour |
 | SUB-024 | The letter or an answer has a gap, such as a placeholder | No preview; the gap is named |
+| SUB-025 | Chris asks for something else while a preview is being made | The preview does not count and is cancelled. Nothing is sent. Once Chris has confirmed, nothing can stop the submission, and the other action is refused with that reason |
 
 ### Proposal Monitoring Rules (proposals workflow)
 
@@ -798,6 +804,7 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | LOOP-017 | Does nothing with a card for `policy.max_age_hours` | The job closes by itself as expired; the card shows the reason and Reopen |
 | LOOP-018 | Sets a job aside until an invitation, with the button or in words, also after skipping it | Closed as `invitation_only`, without an exclusion and without a mark. When the invitation comes, a job with an accepted assessment and a draft returns at once as a new message, marked as urgent (SUB-022); any other is analyzed first |
 | LOOP-019 | Says something about a job while it is being worked on | A fact before the assessment is noted and read by it. During or after the assessment, the job is assessed again with it. A wish for the draft goes into the one being written, which starts over (DEC-059) |
+| LOOP-020 | Sends a second message or taps another button on the same job before the first is done | The first is stopped and the second takes its place (DEC-061). A message about the draft is kept, so the answer covers both, and the later one counts where they contradict each other. "Stop" gives the job back with the draft it had |
 
 ## Upwork Access
 
@@ -905,6 +912,7 @@ Without the first pass the full assessments alone would cost about $4.50 per wee
 | N-010 | Strategy drafts raised | — | SUPERSEDED (revision 10, DEC-041) |
 | N-011 | Time for a planned boost (MON-005) | High | Immediate |
 | N-012 | A new suggestion or draft after Chris answered or asked for something | High | Card update, and a reply with a mention |
+| N-013 | A job that Chris waits for has to wait, or has not moved for 15 minutes | High | Once, in its thread, with the reason; without a known reason also an entry in the issue log |
 
 ## Hosting and Uptime
 
@@ -928,7 +936,8 @@ The PC is configured not to sleep (Chris, 2026-12-14). Remaining recommendations
 
 ## Concurrency and Idempotency
 
-- Single app instance. Stage transitions use conditional updates (`WHERE stage = <expected>`), so a step never runs twice for a job.
+- Single app instance. Stage transitions use conditional updates (`WHERE stage = <expected> AND turn = <expected>`), so a step never runs twice for a job and an outdated one changes nothing (DEC-061). New facts and messages of Chris are added in the same statement.
+- New jobs go through assessment and drafting one after the other, which reuses the prompt cache. Two more places in each step only take jobs that Chris waits for. Four messages of Chris are handled at the same time.
 - Unique constraints: `job.id`; `observation(job_id, type, payload_hash)`; `preview.preview_id`.
 - Confirm locks the preview row and checks status before calling Upwork (SUB-005).
 - The service only reads the private files. A file caught half-written fails to load, keeps the last good version and is read again when it changes.
@@ -956,6 +965,7 @@ Test scope (answered by Chris: minimal, necessary only):
 | TST-007 | Claude budget: share of a day, whole month never above the budget | 3 | A mistake costs money or stops the service for days |
 | TST-008 | Job pages: a refusal is a limit, jobs go on or wait, and none counts as failed | 2 | Good jobs were lost without anyone noticing |
 | TST-009 | The competition curve: smooth, projected from early counts, held once a card is out; old counts; what Chris says during a step (LOOP-019) | 3 | A jump in this number took back suggestions while Chris was answering them |
+| TST-010 | The newest word wins: a second action stops the first, both messages are kept, a late answer does not count, no job is worked on twice at once | 3 | Chris was refused or kept waiting while the service worked on a job |
 
 No other unit tests in V1. Phase 5 builds an evaluation set for the Claude steps.
 
@@ -1062,6 +1072,7 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T029 | First failed submission and the development notes: SUB-023, SUB-024, DEC-056, DEC-057, calls per day, what is sent apart from the rest (FR-035), advice next to actions (FR-036), standing requests of Chris go to the issue log | SRC-025 | BUILT AND SIMULATED; NO SUBMISSION THROUGH THE SERVICE HAS WORKED YET |
 | P3-T030 | Links from the evidence register (FR-037); a proposal sent by hand keeps the strategy of its draft, and its thread says when the service has seen it | SRC-026 | BUILT |
 | P3-T031 | Competition rated by code (FR-038, DEC-058), input at any time (FR-039, DEC-059), a place near the client in the letter, a larger share of the daily searches for background work | SRC-027 | BUILT; REPLAYED ON ALL STORED ASSESSMENTS |
+| P3-T032 | Work for Chris does not stop at the daily share (DEC-060), several messages at once and the newest word wins (FR-040, DEC-061, LOOP-020, SUB-025), reasons for waiting and a button to stop on the card, notice of a standstill (N-013) | SRC-028 | BUILT; STOPPING A RUNNING REQUEST NOT YET SEEN LIVE |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
 
@@ -1161,3 +1172,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 20 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-025: the first submission failed at Upwork, in this service and in ChatGPT. Only jobs whose page was read are submitted here (DEC-056), job pages are kept for new jobs (DEC-057), background calls have a limit per day (OR-004), a failed submission leads to sending by hand (SUB-023). What is sent stands apart on the card (FR-035), advice is stored next to actions (FR-036), availability is resolved (Q-006) | Claude, with Chris |
 | 21 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-026: the failed proposal went through on upwork.com unchanged, so the fault lies in Upwork's MCP path (DEC-056 updated). Links to public code in letters (FR-037). Proposals sent by hand keep their strategy (P3-T030) | Claude, with Chris |
 | 22 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-027: competition and timing rated by a curve in code and held once a card is out (FR-038, DEC-058, which reverses a rejected alternative of DEC-051), and what Chris says is taken in while a job is worked on (FR-039, DEC-059, LOOP-019). TST-009, P3-T031. Weights and the threshold removed from this public document | Claude, with Chris |
+| 23 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-028: a draft that Chris waited for hung, because the daily share of the Claude budget was used (DEC-060, OR-005). Several messages at the same time, and the newest action on a job replaces the one that runs (FR-040, DEC-061 extends DEC-059, LOOP-020, SUB-025, N-013). TST-010, P3-T032 | Claude, with Chris |

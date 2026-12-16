@@ -16,6 +16,8 @@ export type IssueType =
   | 'failed_checks'
   /** Code after the answer failed. */
   | 'step_failed'
+  /** A job that Chris waits for did not move for a while. */
+  | 'step_stuck'
   /** An action Claude chose from Chris's message failed. */
   | 'action_failed'
   /** Chris asked for something no action can do. */
@@ -69,7 +71,7 @@ export class IssueLog {
   async record(
     type: IssueType,
     message: string,
-    about: Partial<Omit<CallTrace, 'step'>> & { step: StepName | 'submit'; job_id: string | null },
+    about: Partial<Omit<CallTrace, 'step'>> & { step: StepName | 'detail' | 'submit'; job_id: string | null },
     extra: Record<string, unknown> = {},
   ): Promise<void> {
     const { step, job_id, ...trace } = about;

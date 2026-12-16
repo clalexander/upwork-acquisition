@@ -67,6 +67,8 @@ export class SlackInterface implements Notifier {
   private readonly outbox: Outbox;
   /** Messages whose button is being handled. A second tap meanwhile does nothing. */
   private readonly handling = new Set<string>();
+  /** What Chris chose last for a job, while that is being done. A newer choice takes its place. */
+  private readonly busy = new Map<string, string>();
   /** Cards that say "Needs you now", to take that back when it is no longer true. */
   private readonly urgentCards = new Set<string>();
   private homeList: JobList = 'newest';
@@ -165,12 +167,12 @@ export class SlackInterface implements Notifier {
     };
   }
 
-  /** Posts the card of a job, or updates it. While a tap is handled, `busy` stands in for its buttons. */
-  async card(jobId: string, busy?: string): Promise<void> {
+  /** Posts the card of a job, or updates it. While a tap is handled, what was chosen stands in for its buttons. */
+  async card(jobId: string): Promise<void> {
     await this.outbox.inTurn(`card:${jobId}`, async () => {
       const { store } = this.services;
       const job = (await store.job(jobId))!;
-      const data: CardData = { ...(await this.cardData(job)), busy };
+      const data: CardData = { ...(await this.cardData(job)), busy: this.busy.get(jobId) };
       const { main, more } = jobCard(data);
       const text = cardTitle(data);
       let thread = job.slack_ts;
@@ -314,12 +316,26 @@ export class SlackInterface implements Notifier {
 
   /** Handles something Chris chose for a job: the buttons go at once, then the result is on the card and in the thread. */
   private async onJob(jobId: string, thread: string | null, choice: string, run: () => Promise<Outcome>): Promise<void> {
-    const { store } = this.services;
-    await this.card(jobId, chose(choice));
-    const { result, detail } = await outcomeOf(run);
-    await store.patch(jobId, { last_result: cut(result, 600) });
-    await this.card(jobId);
+    const { result, detail } = await this.whileBusy(jobId, chose(choice), () => this.card(jobId), run);
     await this.outbox.reply(thread, detail ? `${result}\n${detail}` : result);
+  }
+
+  /** Shows on the card of a job what Chris chose, until that is done. When they chose something else meanwhile, the card belongs to that. */
+  private async whileBusy(jobId: string, busy: string, draw: () => Promise<void>, run: () => Promise<Outcome>): Promise<Outcome> {
+    this.busy.set(jobId, busy);
+    const newest = () => this.busy.get(jobId) === busy;
+    try {
+      await draw();
+      const outcome = await outcomeOf(run);
+      if (newest()) {
+        this.busy.delete(jobId);
+        await this.services.store.patch(jobId, { last_result: cut(outcome.result, 600) });
+        await draw();
+      }
+      return outcome;
+    } finally {
+      if (newest()) this.busy.delete(jobId);
+    }
   }
 
   /**
@@ -336,16 +352,17 @@ export class SlackInterface implements Notifier {
       const current = await messages.current(newsKey(proposalId));
       return type === 'news' || current?.purpose === 'boost' ? current : undefined;
     };
-    const draw = async (busy?: string) => {
-      if (job?.slack_ts) await this.card(job.id, busy);
+    const busy = chose(choice);
+    const drawCard = async () => void (job?.slack_ts && (await this.card(job.id)));
+    const act = async (): Promise<Outcome> => {
       if (await news()) await this.drawNews(proposalId, busy);
+      const done = await outcomeOf(run);
+      const current = await news();
+      if (current) await messages.change(current, { content: { ...current.content, result: done.result, outcome: done.outcome ?? null }, status: done.outcome ? 'done' : 'open' });
+      return done;
     };
-    await draw(chose(choice));
-    const { result, outcome, detail } = await outcomeOf(run);
-    if (job) await store.patch(job.id, { last_result: cut(result, 600) });
-    const current = await news();
-    if (current) await messages.change(current, { content: { ...current.content, result, outcome: outcome ?? null }, status: outcome ? 'done' : 'open' });
-    await draw();
+    const { result, detail } = job ? await this.whileBusy(job.id, busy, drawCard, act) : await act();
+    if (await news()) await this.drawNews(proposalId);
     await this.outbox.reply(thread, detail ? `${result}\n${detail}` : result);
   }
 
@@ -359,13 +376,14 @@ export class SlackInterface implements Notifier {
           ...(result.preview.details?.notes.length ? { detail: escape(result.preview.details.notes.join('\n')) } : {}),
         };
       case 'questions': {
-        const facts = [...(await store.job(jobId))!.facts, `The client's formal screening questions, which the draft must answer: ${JSON.stringify(result.questions)}`];
-        await jobs.requeue(jobId, 'draft_queued', { facts }, '');
+        await jobs.answerScreening(jobId, result.questions);
         return {
           result: `The client asks ${result.questions.length} screening questions. I am writing the answers and tell you when the new draft is ready.`,
           detail: result.questions.map((q) => `• ${escape(q)}`).join('\n'),
         };
       }
+      case 'superseded':
+        return { result: 'I stopped preparing the preview, because you asked for something else. Nothing was sent.' };
       case 'unavailable':
         await store.advance(jobId, 'awaiting_user', 'closed', { closed_reason: result.reason, disposition: 'closed' });
         return { result: `You cannot apply any more: ${escape(result.reason)}` };
@@ -380,10 +398,11 @@ export class SlackInterface implements Notifier {
       return { result: `${result.preview.connects_boost} Connects take a top slot right now. Nothing is spent until you confirm.`, detail: bidsLine(result.preview.details?.boost ?? null) };
     }
     if (result.type === 'unavailable') return { result: escape(result.reason), outcome: 'No boost possible' };
+    if (result.type !== 'blocked') return { result: '⚠️ Upwork did not give a price for the boost. Nothing was spent.' };
     const refusal = (await this.services.store.application(proposalId))?.boost_refusal;
     const beyondBalance = Boolean(refusal?.needed && refusal.affordable !== null && refusal.needed > refusal.affordable);
     return {
-      result: `⚠️ ${escape(result.type === 'questions' ? 'Upwork asks questions first.' : result.reason)}`,
+      result: `⚠️ ${escape(result.reason)}`,
       ...(beyondBalance ? { outcome: 'A boost costs more than you have' } : {}),
     };
   }
@@ -487,7 +506,7 @@ export class SlackInterface implements Notifier {
       const m = message as Record<string, any>;
       if (m.subtype || m.bot_id || !m.text) return;
       const { job, about } = m.thread_ts ? await this.subjectOf(m.thread_ts) : { job: undefined, about: null };
-      await this.services.commands.receive(m.text, m.thread_ts ?? m.ts, job?.id ?? null, about);
+      await this.services.commands.receive(m.text, { thread: m.thread_ts ?? m.ts, starts_thread: !m.thread_ts, job_id: job?.id ?? null, about });
     });
 
     this.app.command('/upwork', async ({ ack, command, respond }) => {
@@ -553,15 +572,18 @@ export class SlackInterface implements Notifier {
       trigger: string;
       thread: string | null;
     }
-    /** Errors go to the message's thread. Only a button that opens a window stays, because nothing has happened yet. */
-    const on = (id: string, run: (tap: Tap) => Promise<unknown>, { opens = false } = {}) =>
+    /**
+     * Errors go to the message's thread. A button that opens a window stays, because nothing has happened yet. One that
+     * `interrupts` works while another tap on the same message is still being handled.
+     */
+    const on = (id: string, run: (tap: Tap) => Promise<unknown>, { opens = false, interrupts = false } = {}) =>
       this.app.action(id, async ({ ack, body, action }) => {
         await ack();
         const b = body as Record<string, any>;
         const a = action as Record<string, any>;
         const value: string = a.value ?? a.selected_option?.value;
         const thread: string | null = b.message?.thread_ts ?? b.message?.ts ?? null;
-        const message: string | undefined = opens ? undefined : b.message?.ts;
+        const message: string | undefined = opens || interrupts ? undefined : b.message?.ts;
         if (message && this.handling.has(message)) return;
         if (message) this.handling.add(message);
         try {
@@ -583,6 +605,7 @@ export class SlackInterface implements Notifier {
     on('skip', async ({ value, trigger }) => open(trigger, skipModal(isSample(value) ? this.sample().job : (await store.job(value))!)), { opens: true });
     on('prepare', ({ value, thread }) => this.onJob(value, thread, 'Yes, prepare it', () => this.prepare(value)));
     on('write_anyway', ({ value, thread }) => this.onJob(value, thread, 'write the proposal', async () => ({ result: await jobs.writeAnyway(value) })));
+    on('stop', ({ value, thread }) => this.onJob(value, thread, 'Stop', async () => ({ result: await jobs.stop(value) })), { interrupts: true });
     on('keep_draft', ({ value, thread }) => this.onJob(value, thread, 'go on with the draft', async () => ({ result: await jobs.keepDraft(value) })));
     on('set_aside', ({ value, thread }) => this.onJob(value, thread, 'wait for an invitation', async () => ({ result: await jobs.setAside(value) })));
     on('reopen', ({ value, thread }) => this.onJob(value, thread, 'Reopen', async () => ({ result: await jobs.reopen(value) })));
@@ -734,7 +757,7 @@ export class SlackInterface implements Notifier {
         return `New jobs containing "${argument}" will be skipped.`;
       default:
         // Anything else is a message in plain words.
-        await commands.receive(text, null, null, null);
+        await commands.receive(text, { thread: null, starts_thread: true, job_id: null, about: null });
         return 'On it.';
     }
   }

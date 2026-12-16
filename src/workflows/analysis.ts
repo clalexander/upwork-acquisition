@@ -1,4 +1,5 @@
-import { ClaudeUnavailableError, type ClaudeGateway, type StepName } from '../claude/gateway.ts';
+import type { z } from 'zod';
+import { ClaudeUnavailableError, SupersededError, type Answer, type ClaudeGateway, type StepName } from '../claude/gateway.ts';
 import { LoggedError, type CallTrace } from '../claude/issues.ts';
 import { trusted, untrusted } from '../claude/prompt.ts';
 import { AssessmentSchema, ReviewSchema, ReviseSchema, TriageSchema, WriteSchema, type Assessment, type Draft, type Review } from '../claude/schemas.ts';
@@ -10,15 +11,21 @@ import { boostPlan, termProblems } from '../policy/money.ts';
 import { decide, prefilter, underpaid, worthFullAssessment, type AssessmentInput, type Factor, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
-import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Stage, type Store } from '../store.ts';
+import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
 import { parseDetail, tierOf, withoutText } from '../upwork/parse.ts';
 import type { DraftEditor } from './job-actions.ts';
+import type { JobWork } from './job-work.ts';
 import type { Notifier } from './notifier.ts';
+import { pausedWorkflows } from './runner.ts';
 
 const DETAIL_FRESH_MS = 6 * 3_600_000;
 const TRIAGE_BATCH = 10;
+/** How many waiting jobs a step looks at to find one that no other step has. */
+const CANDIDATES = 10;
+/** A step takes a few minutes at most, so a job that Chris waits for has a problem after this time. */
+const STUCK_MINUTES = 15;
 /** Upwork's limits can last for hours, but a search may bring the whole text of a waiting job at any time. Looking again costs no call. */
 const MAX_WAIT_MINUTES = 10;
 const PRIORITY = { strong: 10, plausible: 5 } as const;
@@ -51,14 +58,44 @@ export class Analysis implements DraftEditor {
   private readonly policy: PolicyLibrary;
   private readonly settings: SettingsStore;
   private readonly notifier: Notifier;
+  private readonly running: JobWork;
+  /** Standstills that Chris knows about. */
+  private readonly reported = new Set<string>();
 
-  constructor(store: Store, upwork: UpworkGateway, claude: ClaudeGateway, policy: PolicyLibrary, settings: SettingsStore, notifier: Notifier) {
+  constructor(store: Store, upwork: UpworkGateway, claude: ClaudeGateway, policy: PolicyLibrary, settings: SettingsStore, notifier: Notifier, running: JobWork) {
     this.store = store;
     this.upwork = upwork;
     this.claude = claude;
     this.policy = policy;
     this.settings = settings;
     this.notifier = notifier;
+    this.running = running;
+  }
+
+  /**
+   * Runs one step for the next job in a stage that no other step has. Several of these run at the same time, and all but
+   * one are only `forChris`, so that no job that Chris works on waits for another.
+   */
+  private async next(stage: (typeof WORK_STAGES)[number], forChris: boolean, step: (job: JobRow) => Promise<void>): Promise<boolean> {
+    const found = (await this.store.waiting(stage, CANDIDATES)).find((job) => (!forChris || isRequested(job)) && this.running.start(job.id));
+    if (!found) return false;
+    try {
+      // It may have moved on since it was listed.
+      const job = (await this.store.job(found.id))!;
+      if (job.stage !== stage || (job.retry_at && job.retry_at.getTime() > Date.now())) return true;
+      // The card says which step runs. It is only a label, so a failure here must not hold up the step.
+      if (job.notified_at) await this.notifier.card(job.id).catch((error) => log('card_failed', { job_id: job.id, error: errorText(error) }));
+      return await this.attempt([job], () => step(job));
+    } finally {
+      this.running.end(found.id);
+    }
+  }
+
+  /** Asks Claude about one job. Once Chris has said something new about it, the answer no longer counts. */
+  private async ask<T>(step: StepName, job: JobRow, schema: z.ZodType<T>, policy: string, content: string[], started = false): Promise<Answer<T>> {
+    const answer = await this.claude.ask(step, job.id, schema, policy, content.join('\n\n'), { urgent: started || isRequested(job), signal: this.running.signal(job.id) });
+    if (!(await this.store.isCurrent(job))) throw new SupersededError(`${step} is outdated`);
+    return answer;
   }
 
   /** Code-only rules for new jobs, plus expiry of jobs that waited too long. */
@@ -115,10 +152,8 @@ export class Analysis implements DraftEditor {
    * Opens the job page. Upwork only lets an account open a limited number, so this happens late and for few jobs,
    * and while Upwork refuses, a job whose whole text is known goes on without it.
    */
-  detail = async (): Promise<boolean> => {
-    const [job] = await this.store.waiting('detail_queued');
-    if (!job) return false;
-    return this.attempt([job], async () => {
+  detail = (forChris = false): Promise<boolean> =>
+    this.next('detail_queued', forChris, async (job) => {
       if (!job.detail_at || Date.now() - job.detail_at.getTime() > DETAIL_FRESH_MS) {
         const response = await this.open(job);
         if (!response) return void (await this.store.advance(job.id, 'detail_queued', 'assess_queued'));
@@ -142,7 +177,6 @@ export class Analysis implements DraftEditor {
       }
       await this.store.advance(job.id, 'detail_queued', 'assess_queued');
     });
-  };
 
   /** The response for the job page, or null when Upwork refuses and the search result is enough to go on. */
   private async open(job: JobRow): Promise<Json | null> {
@@ -165,10 +199,8 @@ export class Analysis implements DraftEditor {
    * A cheap model rates every job first, from the search result where that has the whole text. Only a job that could pass
    * is opened at Upwork and gets the full assessment, which costs thirty times as much.
    */
-  assess = async (): Promise<boolean> => {
-    const [job] = await this.store.waiting('assess_queued');
-    if (!job) return false;
-    return this.attempt([job], async () => {
+  assess = (forChris = false): Promise<boolean> =>
+    this.next('assess_queued', forChris, async (job) => {
       const rated = (await this.store.assessment(job.id)) !== undefined;
       const certain = rated || job.priority >= REQUESTED_PRIORITY || job.invitation_uid !== null;
       let { ratings, verdict } = await this.rate(job, certain ? 'assess' : 'quick_assess');
@@ -182,17 +214,16 @@ export class Analysis implements DraftEditor {
       else if (await this.store.chrisDecides(job)) await this.finish(job, 'notify_queued', patch);
       else await this.skip(job, patch, verdict.reason);
     });
-  };
 
-  /** Ends a step. When Chris told something about the job while it ran, the job stays where it is and the step runs again with that. */
-  private async finish(job: JobRow, to: Stage, patch: Partial<JobRow>): Promise<void> {
-    if (!(await this.store.advance(job.id, job.stage, to, patch, job.facts))) log('step_repeats', { job_id: job.id, stage: job.stage });
+  /** Ends a step, unless Chris has said something new about the job while it ran. */
+  private async finish(job: JobRow, to: Stage, patch: Partial<JobRow>, said?: Move['said']): Promise<void> {
+    if (!(await this.store.advance(job.id, job.stage, to, patch, { turn: job.turn, said }))) throw new SupersededError(`${job.stage} is outdated`);
   }
 
   /** Closes a job without asking. A card that Chris has seen then shows the reason and "Reopen", without a notification. */
   private async skip(job: JobRow, patch: Pick<JobRow, 'disposition' | 'score'>, reason: string | null): Promise<void> {
-    await this.store.advance(job.id, job.stage, 'closed', { ...patch, closed_reason: reason });
-    if (job.notified_at) await this.notifier.card(job.id);
+    const closed = await this.store.advance(job.id, job.stage, 'closed', { ...patch, closed_reason: reason }, { turn: job.turn });
+    if (closed && job.notified_at) await this.notifier.card(job.id);
   }
 
   /** Jobs that Chris left alone need no answer: they close by themselves after a while. */
@@ -205,7 +236,7 @@ export class Analysis implements DraftEditor {
   }
 
   private async rate(job: JobRow, step: AssessmentStep): Promise<{ ratings: AssessmentInput['ratings']; verdict: ScoredVerdict }> {
-    const { value: judged } = await this.claude.ask(step, job.id, AssessmentSchema, this.policy.assess, this.describe(job), { urgent: isRequested(job) });
+    const { value: judged } = await this.ask(step, job, AssessmentSchema, this.policy.assess, [this.describe(job)]);
     const output: Assessment = { ...judged, ratings: { ...judged.ratings, timing_competition: await this.competition(job) } };
     const input = scoreInput(job, output);
     const verdict = decide(input, this.settings.current.policy);
@@ -219,18 +250,19 @@ export class Analysis implements DraftEditor {
     return heldRating(rateCompetition(job, this.settings.current.policy.competition), await this.store.suggestedCompetition(job));
   }
 
-  draft = async (): Promise<boolean> => {
-    const [job] = await this.store.waiting('draft_queued');
-    if (!job) return false;
-    return this.attempt([job], async () => {
+  draft = (forChris = false): Promise<boolean> =>
+    this.next('draft_queued', forChris, async (job) => {
       const assessment = (await this.store.assessment(job.id))!;
       const strategies = this.strategiesFor(job, assessment);
       const fixed = this.policy.strategies.find((s) => s.id === job.fixed_strategy_id);
       const allowed = fixed ? [fixed] : strategies;
-      const context = [this.describe(job), await this.strategyFacts(job, assessment), trusted('assessment', assessment.output), trusted('applicable_strategies', allowed), await this.alreadyNoted(job)];
+      const conversation = await this.store.conversation(job.id);
+      const context = [
+        this.describe(job), await this.strategyFacts(job, assessment), trusted('assessment', assessment.output), trusted('applicable_strategies', allowed), await this.alreadyNoted(job),
+        ...(conversation.length > 0 ? [trusted('conversation_about_earlier_drafts', conversation), EARLIER_WISHES] : []),
+      ];
       const ask = async (extra: string[]) => {
-        const urgent = isRequested(job) || extra.length > 0;
-        const { value: { standing_requests, ...output }, trace } = await this.claude.ask('draft', job.id, WriteSchema, this.policy.write, [...context, ...extra].join('\n\n'), { urgent });
+        const { value: { standing_requests, ...output }, trace } = await this.ask('draft', job, WriteSchema, this.policy.write, [...context, ...extra], extra.length > 0);
         return { output, standing_requests, trace };
       };
 
@@ -245,7 +277,7 @@ export class Analysis implements DraftEditor {
       }
       let review: Review | null = null;
       if (assessment.score >= this.settings.current.policy.review_threshold) {
-        ({ value: review } = await this.claude.ask('review', job.id, ReviewSchema, REVIEW_PROMPT, [untrusted('job', job.detail?.description ?? job.summary.description), trusted('proposal', output.cover_letter)].join('\n\n'), { urgent: true }));
+        ({ value: review } = await this.ask('review', job, ReviewSchema, REVIEW_PROMPT, [untrusted('job', job.detail?.description ?? job.summary.description), trusted('proposal', output.cover_letter)], true));
         if (review.verdict === 'revise') {
           const { output: better } = await ask([trusted('previous_draft', output), trusted('client_view_of_previous_draft', review)]);
           const left = this.problems(job, better, allowed, assessment);
@@ -254,30 +286,27 @@ export class Analysis implements DraftEditor {
       }
       const strategy = allowed.find((s) => s.id === output.strategy_id) ?? allowed.find((s) => s.default) ?? allowed[0];
       await this.saveDraft(job, 'claude', strategy, fixed ? 'chris' : 'claude', strategies, output, problems, review);
-      await this.finish(job, 'notify_queued', { last_result: job.notified_at ? `It follows the strategy "${strategy.name}".` : null });
+      const open = conversation.at(-1)?.author === 'chris';
+      await this.finish(job, 'notify_queued', { last_result: job.notified_at ? `It follows the strategy "${strategy.name}".` : null }, open ? { author: 'claude', text: 'I wrote a new draft from scratch, with what you asked for.' } : null);
     });
-  };
 
-  /** Answers Chris's latest thread message, or revises the draft as asked (LOOP-001). */
-  revise = async (): Promise<boolean> => {
-    const [job] = await this.store.waiting('revise_queued');
-    if (!job) return false;
-    return this.attempt([job], async () => {
+  /** Answers what Chris wrote in the thread since the last answer, or revises the draft as asked (LOOP-001). */
+  revise = (forChris = false): Promise<boolean> =>
+    this.next('revise_queued', forChris, async (job) => {
       const current = (await this.store.draft(job.id))!;
       const assessment = (await this.store.assessment(job.id))!;
       const strategy = this.policy.strategies.find((s) => s.id === current.strategy_id);
-      const thread = await this.store.sql`select author, text from thread_message where job_id = ${job.id} order by id desc limit 20`;
       const content = [
         this.describe(job),
         await this.strategyFacts(job, assessment),
         trusted('assessment', assessment.output),
         trusted('applied_strategy', strategy ?? current.strategy_snapshot),
         trusted('current_draft', current.output),
-        trusted('conversation', [...thread].reverse()),
+        trusted('conversation', await this.store.conversation(job.id)),
         await this.alreadyNoted(job),
-        'Respond to the last message from Chris. Answer if it is a question; return a revision if it asks for a change. Keep the same strategy_id.',
+        'Respond to everything that Chris wrote since your last message, in one go. Where two of those messages contradict each other, the later one counts. Answer if it is a question; return a revision if it asks for a change. Keep the same strategy_id.',
       ];
-      let { value: reply, trace } = await this.claude.ask('revise', job.id, ReviseSchema, this.policy.write, content.join('\n\n'), { urgent: true });
+      let { value: reply, trace } = await this.ask('revise', job, ReviseSchema, this.policy.write, content, true);
       await this.noteRequests(job, reply.standing_requests, trace);
       const allowed = strategy ? [strategy] : [];
       if (reply.type === 'revision' && !reply.draft) await this.claude.issues.record('incomplete_output', 'A revision came back without a draft', trace);
@@ -285,22 +314,21 @@ export class Analysis implements DraftEditor {
         let problems = this.problems(job, reply.draft, allowed, assessment);
         if (problems.length > 0) {
           const first = problems;
-          const { value: fixed, trace: second } = await this.claude.ask('revise', job.id, ReviseSchema, this.policy.write, [...content, trusted('your_revision', reply.draft), trusted('fix_these_problems_unless_chris_asked_for_them', problems)].join('\n\n'), { urgent: true });
+          const { value: fixed, trace: second } = await this.ask('revise', job, ReviseSchema, this.policy.write, [...content, trusted('your_revision', reply.draft), trusted('fix_these_problems_unless_chris_asked_for_them', problems)], true);
           if (fixed.draft) [reply, problems] = [fixed, this.problems(job, fixed.draft, allowed, assessment)];
           await this.checksFailed(trace, first, problems, second.output);
         }
         await this.saveDraft(job, 'claude', current.strategy_snapshot, current.strategy_chosen_by, this.strategiesFor(job, assessment), reply.draft!, problems, null);
       }
-      await this.store.sql`insert into thread_message (job_id, author, text) values (${job.id}, 'claude', ${reply.message})`;
+      const said = { author: 'claude', text: reply.message } as const;
       if (reply.type === 'revision' && reply.draft) {
-        await this.store.advance(job.id, 'revise_queued', 'notify_queued', { last_result: reply.message });
+        await this.finish(job, 'notify_queued', { last_result: reply.message }, said);
       } else {
-        await this.store.advance(job.id, 'revise_queued', 'awaiting_user', { last_result: 'The answer to your question is in the thread.' });
+        await this.finish(job, 'awaiting_user', { last_result: 'The answer to your question is in the thread.' }, said);
         await this.notifier.card(job.id);
         await this.notifier.note(job.id, reply.message, { mention: true });
       }
     });
-  };
 
   notify = async (): Promise<boolean> => {
     const quiet = isQuiet(this.settings.current);
@@ -312,7 +340,7 @@ export class Analysis implements DraftEditor {
     if (!job) return false;
     return this.attempt([job], async () => {
       await this.notifier.ready(job.id);
-      await this.store.advance(job.id, 'notify_queued', 'awaiting_user', { notified_at: job.notified_at ?? new Date() });
+      await this.finish(job, 'awaiting_user', { notified_at: job.notified_at ?? new Date() });
     });
   };
 
@@ -461,23 +489,53 @@ export class Analysis implements DraftEditor {
     await this.claude.issues.record('failed_checks', first.join(' '), trace, { fixed: left.length === 0, problems_left: left, second_output: secondOutput });
   }
 
+  /** Lets jobs wait, and says so on the card and in the thread of one that Chris knows. */
+  private async wait(jobs: JobRow[], minutes: number, reason: string): Promise<void> {
+    for (const job of jobs) {
+      await this.store.defer(job, minutes, reason);
+      if (!job.notified_at) continue;
+      await this.notifier.card(job.id);
+      if (!job.retry_at) await this.notifier.note(job.id, `⏳ This has to wait, and goes on by itself: ${reason}`, { mention: isRequested(job) });
+    }
+  }
+
+  /** Says once when a job that Chris waits for does not move, and keeps that for the next development session. */
+  async watch(): Promise<void> {
+    for (const job of await this.store.stuck(STUCK_MINUTES)) {
+      const standstill = `${job.id}:${job.turn}:${job.stage}`;
+      if (this.reported.has(standstill)) continue;
+      this.reported.add(standstill);
+      const paused = (await pausedWorkflows(this.store.sql)).includes('analysis');
+      const where = job.stage.replaceAll('_', ' ');
+      if (!paused) {
+        await this.claude.issues.record('step_stuck', `No progress for ${STUCK_MINUTES} minutes at "${where}"`, { step: AI_STEPS[job.stage] ?? 'detail', job_id: job.id }, { since: job.updated_at, attempts: job.attempts, last_error: job.last_error });
+      }
+      const why = paused ? 'The analysis is paused. `/upwork resume analysis` lets it go on.' : 'It takes longer than it should, and I do not know why. I have noted it for the next development session.';
+      await this.notifier.note(job.id, `⏳ *${job.title}* is standing still at "${where}". ${why}`, { mention: true });
+    }
+  }
+
   /** Runs one step. Temporary limits make the jobs wait; real failures count against them. */
   private async attempt(jobs: JobRow[], step: () => Promise<void>): Promise<boolean> {
     try {
       await step();
     } catch (error) {
+      if (error instanceof SupersededError) {
+        log('step_superseded', { stage: jobs[0].stage, job_ids: jobs.map((j) => j.id) });
+        return true;
+      }
       const text = errorText(error);
       log('step_failed', { stage: jobs[0].stage, job_ids: jobs.map((j) => j.id), error: text.slice(0, 500) });
       const step = AI_STEPS[jobs[0].stage];
       if (error instanceof ClaudeUnavailableError) {
         await this.notifier.alert(`claude:${error.type}`, error.message, { urgency: 'info' });
-        for (const job of jobs) await this.store.defer(job.id, error.retryMinutes);
+        await this.wait(jobs, error.retryMinutes, error.message);
       } else if (error instanceof WaitError) {
         await this.notifier.alert('no_strategies', 'Qualified jobs are waiting because no strategy is active. Check the files in `private/strategies`.');
-        for (const job of jobs) await this.store.defer(job.id, 2);
+        await this.wait(jobs, 2, 'No strategy is active.');
       } else if (error instanceof UpworkError && error.type !== 'rejected') {
         if (error.type === 'auth') await this.notifier.alert('upwork_auth', error.message, { urgency: 'now' });
-        for (const job of jobs) await this.store.defer(job.id, Math.min(MAX_WAIT_MINUTES, Math.max(1, Math.ceil(error.retryAfterMs / 60_000))));
+        await this.wait(jobs, Math.min(MAX_WAIT_MINUTES, Math.max(1, Math.ceil(error.retryAfterMs / 60_000))), error.message);
       } else {
         if (step && !(error instanceof LoggedError)) {
           const job_id = jobs.length === 1 ? jobs[0].id : null;
@@ -502,6 +560,8 @@ export class Analysis implements DraftEditor {
 
 const NOT_OPENED = `The job page was not opened, so this comes from the search result. The client's hires and reviews, the bids, the
 screening questions, the Connects cost and how many people are wanted are unknown. That says nothing against the job or the client.`;
+
+const EARLIER_WISHES = `What Chris asked for in that conversation applies to this draft as well, unless they said something else later or chose another strategy since.`;
 
 const REVIEW_PROMPT = `You are the client who posted this Upwork job. You have many proposals open and read only the first lines of most of them.
 Judge this one as that client: what makes it stand out, which parts could have been sent to anyone, and what is missing that would make you reply.

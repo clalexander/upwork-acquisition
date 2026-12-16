@@ -14,7 +14,15 @@ export type UnavailableType = 'not_configured' | 'budget' | 'api_down';
 export interface AskOptions {
   /** Chris waits for it, or it finishes work that is already paid for. It may use what is left of the month, not only today's share. */
   urgent?: boolean;
+  /** Stops the request when its answer is no longer wanted. */
+  signal?: AbortSignal | undefined;
 }
+
+/** Chris has asked for something else meanwhile, so this work no longer counts. Nothing failed. */
+export class SupersededError extends Error {}
+
+/** Output tokens per second, for the cost of a request that was stopped before it said what it used. */
+const TYPICAL_SPEED = 110;
 
 /** Claude cannot be used for now. Work waits instead of failing. */
 export class ClaudeUnavailableError extends Error {
@@ -84,21 +92,27 @@ export class ClaudeGateway {
   }
 
   /** One structured answer to one request, without tools. */
-  async ask<T>(step: StepName, jobId: string | null, schema: z.ZodType<T>, policy: string, content: string, { urgent = false }: AskOptions = {}): Promise<Answer<T>> {
+  async ask<T>(step: StepName, jobId: string | null, schema: z.ZodType<T>, policy: string, content: string, { urgent = false, signal }: AskOptions = {}): Promise<Answer<T>> {
     const { client, trace, request } = await this.begin(step, jobId, policy, content, urgent);
     const started = Date.now();
+    const stream = client.beta.messages.stream(
+      {
+        ...request,
+        max_tokens: 32_000,
+        messages: [{ role: 'user', content }],
+        output_config: { effort: request.output_config.effort, format: { type: 'json_schema', schema: zodOutputFormat(schema).schema } },
+      },
+      { signal },
+    );
     let message: Message;
     try {
-      message = await client.beta.messages
-        .stream({
-          ...request,
-          max_tokens: 32_000,
-          messages: [{ role: 'user', content }],
-          output_config: { effort: request.output_config.effort, format: { type: 'json_schema', schema: zodOutputFormat(schema).schema } },
-        })
-        .finalMessage();
+      message = await stream.finalMessage();
     } catch (error) {
-      throw await this.requestFailed(error, trace);
+      if (!signal?.aborted) throw await this.requestFailed(error, trace);
+      const begun = stream.currentMessage;
+      // What was written until then is paid for as well.
+      if (begun) await this.recordCall({ ...begun, stop_reason: null, usage: { ...begun.usage, output_tokens: Math.round(((Date.now() - started) / 1000) * TYPICAL_SPEED) } }, trace, started, 'stopped');
+      throw new SupersededError(`${step} was stopped`);
     }
     await this.received(message, trace, started);
     let problem: string;
@@ -114,16 +128,17 @@ export class ClaudeGateway {
   }
 
   /** Lets Claude choose from a fixed set of actions until it has a reply for Chris. */
-  async act(jobId: string | null, policy: string, messages: Anthropic.Beta.Messages.BetaMessageParam[], tools: BetaRunnableTool<any>[]): Promise<Answer<string>> {
+  async act(jobId: string | null, policy: string, messages: Anthropic.Beta.Messages.BetaMessageParam[], tools: BetaRunnableTool<any>[], signal?: AbortSignal): Promise<Answer<string>> {
     const { client, trace, request } = await this.begin('command', jobId, policy, messages, true);
     let started = Date.now();
     try {
-      const runner = client.beta.messages.toolRunner({ ...request, max_tokens: 16_000, max_iterations: MAX_ACTION_ROUNDS, messages, tools });
+      const runner = client.beta.messages.toolRunner({ ...request, max_tokens: 16_000, max_iterations: MAX_ACTION_ROUNDS, messages, tools }, { signal });
       for await (const message of runner) {
         await this.received(message, trace, started, ['end_turn', 'tool_use']);
         started = Date.now();
       }
     } catch (error) {
+      if (signal?.aborted) throw new SupersededError('command was stopped');
       if (error instanceof LoggedError) throw error;
       throw await this.requestFailed(error, trace);
     }
@@ -164,8 +179,7 @@ export class ClaudeGateway {
     return { client: this.client, trace, request };
   }
 
-  /** Records cost and the raw answer, and stops on anything but a normal ending. */
-  private async received(message: Message, trace: CallTrace, started: number, normal: string[] = ['end_turn']): Promise<void> {
+  private async recordCall(message: Message, trace: CallTrace, started: number, stop: string | null = message.stop_reason): Promise<void> {
     const price = PRICES[message.model] ?? OTHER_MODEL;
     const u = message.usage;
     const read = u.cache_read_input_tokens ?? 0;
@@ -174,8 +188,13 @@ export class ClaudeGateway {
     const ms = Date.now() - started;
     await this.sql`
       insert into llm_call (step, job_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, stop_reason)
-      values (${trace.step}, ${trace.job_id}, ${message.model}, ${u.input_tokens}, ${u.output_tokens}, ${read}, ${write}, ${cost}, ${ms}, ${message.stop_reason})`;
-    log('claude_call', { step: trace.step, job_id: trace.job_id, model: message.model, cost_usd: cost, ms, stop: message.stop_reason });
+      values (${trace.step}, ${trace.job_id}, ${message.model}, ${u.input_tokens}, ${u.output_tokens}, ${read}, ${write}, ${cost}, ${ms}, ${stop})`;
+    log('claude_call', { step: trace.step, job_id: trace.job_id, model: message.model, cost_usd: cost, ms, stop });
+  }
+
+  /** Records cost and the raw answer, and stops on anything but a normal ending. */
+  private async received(message: Message, trace: CallTrace, started: number, normal: string[] = ['end_turn']): Promise<void> {
+    await this.recordCall(message, trace, started);
 
     trace.output = message.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
     trace.request_id = message.id;

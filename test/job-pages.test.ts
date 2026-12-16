@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type { JobRow } from '../src/store.ts';
 import { parseResult, UpworkError } from '../src/upwork/gateway.ts';
 import { Analysis } from '../src/workflows/analysis.ts';
+import { JobWork } from '../src/workflows/job-work.ts';
 
 const refusal = {
   content: [{ text: JSON.stringify({ error_code: 'PERMISSION', status: 'error', reason: "This job can't be opened right now. It may be private or invite-only, or jobs are being opened too quickly." }) }],
@@ -24,10 +25,12 @@ test('a refused job page is a limit, and any other missing permission is a real 
 
 async function detail(job: Partial<JobRow>, cooldown: number) {
   const seen = { calls: 0, stage: 'detail_queued', deferred: 0, alerts: 0 };
+  const row = { id: '1', url: '', title: '', stage: 'detail_queued', detail: null, detail_at: null, priority: 5, ...job };
   const store = {
-    waiting: async () => [{ id: '1', url: '', title: '', stage: 'detail_queued', detail: null, detail_at: null, priority: 5, ...job }],
+    waiting: async () => [row],
+    job: async () => row,
     advance: async (_id: string, _from: string, to: string) => void (seen.stage = to),
-    defer: async (_id: string, minutes: number) => void (seen.deferred = minutes),
+    defer: async (_job: JobRow, minutes: number) => void (seen.deferred = minutes),
   };
   const upwork = {
     gate: { cooldownLeft: () => cooldown },
@@ -37,7 +40,7 @@ async function detail(job: Partial<JobRow>, cooldown: number) {
     },
   };
   const notifier = { alert: async () => void seen.alerts++ };
-  await new Analysis(store as never, upwork as never, null as never, null as never, null as never, notifier as never).detail();
+  await new Analysis(store as never, upwork as never, null as never, null as never, null as never, notifier as never, new JobWork()).detail();
   return seen;
 }
 

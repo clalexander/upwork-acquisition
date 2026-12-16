@@ -1,4 +1,6 @@
 import type { Settings } from '../src/settings.ts';
+import { sampleCard } from '../src/slack/sample.ts';
+import type { JobRow, Move, Stage } from '../src/store.ts';
 
 /** Made-up numbers: the real ones live in the private settings. */
 export const settings = {
@@ -32,3 +34,30 @@ export const settings = {
     usd_per_connect: 0.15,
   },
 } as unknown as Settings;
+
+/** One job with the rules of the real store about stages and turns. `moves` are the stages it went to. */
+export function jobStore(known: Partial<JobRow> = {}) {
+  const job: JobRow = { ...sampleCard(settings).job, id: '1', facts: [], ...known };
+  const moves: Stage[] = [];
+  const messages: { author: string; text: string }[] = [];
+  const store = {
+    job: async () => ({ ...job }),
+    waiting: async (stage: Stage) => (job.stage === stage ? [{ ...job }] : []),
+    advance: async (_: string, from: Stage | Stage[], to: Stage, patch: Partial<JobRow> = {}, { turn, told = [], said }: Move = {}) => {
+      if (![from].flat().includes(job.stage) || (turn !== undefined && turn !== job.turn)) return false;
+      Object.assign(job, patch, { stage: to, facts: [...job.facts, ...told] });
+      moves.push(to);
+      if (said) messages.push(said);
+      return true;
+    },
+    isCurrent: async ({ stage, turn }: JobRow) => job.stage === stage && job.turn === turn,
+    conversation: async () => [...messages],
+    patch: async (_: string, patch: Partial<JobRow>) => void Object.assign(job, patch),
+    recordAction: async () => {},
+    cancelPreviews: async () => {},
+    isSubmitting: async () => false,
+    allowAgain: async () => {},
+    exclude: async () => {},
+  };
+  return { job, moves, messages, store };
+}

@@ -14,6 +14,7 @@ import { Analysis } from './workflows/analysis.ts';
 import { Commands } from './workflows/commands.ts';
 import { Discovery } from './workflows/discovery.ts';
 import { JobActions } from './workflows/job-actions.ts';
+import { JobWork } from './workflows/job-work.ts';
 import { Proposals } from './workflows/proposals.ts';
 import { pausedWorkflows, Runner, type Source } from './workflows/runner.ts';
 
@@ -47,8 +48,9 @@ await upwork.restore();
 const claude = new ClaudeGateway(sql, settings, new IssueLog(sql), config.anthropicKey);
 const slack = new SlackInterface(config.slack, sql);
 const discovery = new Discovery(store, upwork, settings);
-const analysis = new Analysis(store, upwork, claude, policy, settings, slack);
-const jobs = new JobActions(store, slack, config.slack.userId, analysis);
+const work = new JobWork();
+const analysis = new Analysis(store, upwork, claude, policy, settings, slack, work);
+const jobs = new JobActions(store, slack, config.slack.userId, analysis, work);
 const proposals = new Proposals(store, upwork, claude, policy, settings, slack);
 const commands = new Commands({ store, settings, policy, claude, upwork, discovery, proposals, jobs, notifier: slack });
 const submission = new SubmissionService({
@@ -65,9 +67,11 @@ await sql`update preview set status = 'failed' where status = 'confirming'`;
 await sql`
   update job set stage = 'awaiting_user' where stage = 'preview_pending'
     or (stage = 'preview_ready' and not exists (select 1 from preview p where p.job_id = job.id and p.status = 'ready'))`;
-await sql`update command set status = 'failed', reply = 'interrupted by a restart', finished_at = now() where status = 'running'`;
+const interrupted = await sql<{ thread_ts: string | null }[]>`
+  update command set status = 'failed', reply = 'interrupted by a restart', finished_at = now() where status = 'running' returning thread_ts`;
 
 await slack.start({ store, policy, settings, claude, proposals, jobs, commands, submission });
+for (const { thread_ts } of interrupted) await slack.say('⚠️ I was restarted while I worked on your message. Please send it again if it is not done.', thread_ts);
 // The service only starts with files that it could read.
 await slack.resolve('private_files');
 if (!claude.configured) {
@@ -117,6 +121,9 @@ async function housekeeping(): Promise<boolean> {
   return false;
 }
 
+/** How many of Chris's messages are handled at the same time. Those about the same job still go one after the other. */
+const MESSAGES_AT_ONCE = 4;
+
 const SWEEP_MS = 60_000;
 let sweptAt = 0;
 
@@ -125,6 +132,7 @@ async function sweep(): Promise<boolean> {
   if (Date.now() - sweptAt < SWEEP_MS) return false;
   sweptAt = Date.now();
   await slack.sweep();
+  await analysis.watch();
   return false;
 }
 
@@ -189,13 +197,16 @@ const running = Promise.all([
   poll('search', () => discovery.search()),
   poll('account', () => discovery.account()),
   // Analysis: works on whatever is stored, wherever it came from.
-  ...(['screen', 'triage', 'detail', 'assess', 'draft', 'revise', 'notify'] as const).map((name) => runner.work('analysis', name, analysis[name])),
+  ...(['screen', 'triage', 'notify'] as const).map((name) => runner.work('analysis', name, analysis[name])),
+  // New jobs go one after the other, which is cheaper. The other places only take what Chris waits for, several jobs at the same time.
+  ...Object.entries({ detail: 2, assess: 3, draft: 3, revise: 3 } as const).flatMap(([name, places]) =>
+    Array.from({ length: places }, (_, place) => runner.work('analysis', name, () => analysis[name as 'detail' | 'assess' | 'draft' | 'revise'](place > 0)))),
   // Proposals: follows what was submitted.
   poll('proposals', proposals.sync),
   runner.work('proposals', 'watch', proposals.watch),
   runner.work('proposals', 'advise', proposals.advise),
   // Chris's messages, which no pause stops.
-  runner.work(null, 'command', commands.step),
+  ...Array.from({ length: MESSAGES_AT_ONCE }, () => runner.work(null, 'command', commands.step)),
   runner.work(null, 'housekeeping', housekeeping),
   runner.work(null, 'sweep', sweep),
   runner.work(null, 'home', home),

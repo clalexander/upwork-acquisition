@@ -10,7 +10,8 @@ import { Store, type JobRow } from '../src/store.ts';
 import { Analysis } from '../src/workflows/analysis.ts';
 import { Discovery } from '../src/workflows/discovery.ts';
 import { applyEdit, JobActions, type JobChanges } from '../src/workflows/job-actions.ts';
-import { settings } from './fixtures.ts';
+import { JobWork } from '../src/workflows/job-work.ts';
+import { jobStore, settings } from './fixtures.ts';
 
 const data = sampleCard(settings);
 const messages = (d: CardData): Block[][] => {
@@ -46,7 +47,7 @@ test('a card asks one thing at a time, with one row of buttons and no form (LOOP
   assert.deepEqual(rows(at({ answered: true, disposition: 'skip' }, { assessment: worse, previous: data.assessment })), [['skip', 'write_anyway', 'keep_draft']]);
   assert.deepEqual(rows(at({ disposition: 'skip' }, { draft: undefined })), [['skip', 'write_anyway']]);
   assert.deepEqual(rows(at({ stage: 'closed', disposition: 'skip' })), [['reopen']]);
-  for (const stage of ['assess_queued', 'draft_queued', 'revise_queued', 'preview_pending'] as const) assert.deepEqual(rows(at({ stage })), []);
+  for (const stage of ['assess_queued', 'draft_queued', 'revise_queued', 'preview_pending'] as const) assert.deepEqual(rows(at({ stage })), [['stop', 'skip']]);
   assert.deepEqual(rows({ ...data, busy: 'You chose *Skip*' }), []);
   assert.equal(messages(data).flat().flatMap(inside).filter((b) => b.type === 'input').length, 0);
 });
@@ -141,28 +142,14 @@ test('an edit changes only what it names', () => {
 
 test('answers, an instruction and plain edits each go to the earliest step that needs them', async () => {
   const run = async (changes: Partial<JobChanges>) => {
-    const log: string[] = [];
-    const job = { ...data.job };
-    const store = {
-      job: async () => job,
-      draft: async () => data.draft,
-      recordAction: async () => {},
-      cancelPreviews: async () => {},
-      patch: async () => void log.push('patch'),
-      advance: async (_: string, __: unknown, to: typeof job.stage, patch: { facts?: string[] }) => {
-        log.push(to);
-        Object.assign(job, patch, { stage: to });
-        return true;
-      },
-      sql: async () => void log.push('message'),
-    };
-    const drafts = { saveEdit: async () => void log.push('edit') };
-    const actions = new JobActions(store as never, { card: async () => {} } as never, 'U', drafts);
-    await actions.respond('sample', { ...NOTHING, ...changes });
-    return { log, facts: job.facts };
+    const { job, moves, messages, store } = jobStore();
+    let edits = 0;
+    const actions = new JobActions({ ...store, draft: async () => data.draft } as never, { card: async () => {} } as never, 'U', { saveEdit: async () => void edits++ }, new JobWork());
+    await actions.respond('1', { ...NOTHING, ...changes });
+    return { log: [...(edits ? ['edit'] : []), ...moves, ...messages.map((m) => m.author)], facts: job.facts };
   };
   assert.deepEqual((await run({ edit: { amount: 140 } })).log, ['edit', 'notify_queued']);
-  assert.deepEqual((await run({ instruction: 'Shorter', edit: { amount: 140 } })).log, ['edit', 'revise_queued', 'message']);
+  assert.deepEqual((await run({ instruction: 'Shorter', edit: { amount: 140 } })).log, ['edit', 'revise_queued', 'chris']);
   assert.deepEqual((await run({ strategy_id: 'x' })).log, ['draft_queued']);
   const answered = await run({ answers: [{ question: 'Used it?', answer: 'Yes' }], edit: { amount: 140 }, instruction: 'Shorter' });
   assert.deepEqual(answered.log, ['edit', 'assess_queued']);
@@ -191,53 +178,41 @@ test('however long the job is, no message breaks a limit that makes Slack refuse
 
 test('a weak job is skipped without asking, unless Chris did something with it (LOOP-016)', async () => {
   const assess = async (known: Partial<JobRow>, acted = false) => {
-    const job = { ...data.job, stage: 'assess_queued', priority: 5, ...known } as JobRow;
+    const { job, store: known_job } = jobStore({ stage: 'assess_queued', priority: 5, ...known });
     const low = { ...data.assessment.output, ratings: { ...data.assessment.output.ratings, evidence: { rating: 1, why: 'none' } } };
-    let stage = '';
     let cards = 0;
     const store = {
+      ...known_job,
       sql: async () => (acted ? [{}] : []),
       chrisDecides: Store.prototype.chrisDecides,
-      job: async () => job,
       suggestedCompetition: async () => null,
-      waiting: async () => [job],
       assessment: async () => data.assessment,
       saveAssessment: async () => {},
-      advance: async (_: string, __: string, to: string) => void (stage = to),
     };
     const claude = { ask: async () => ({ value: low, trace: {} }) };
-    await new Analysis(store as never, null as never, claude as never, { assess: '' } as never, { current: settings, version: 1 } as never, { card: async () => void cards++ } as never).assess();
-    return [stage, cards];
+    await new Analysis(store as never, null as never, claude as never, { assess: '' } as never, { current: settings, version: 1 } as never, { card: async () => void cards++ } as never, new JobWork()).assess();
+    return [job.stage, cards];
   };
   assert.deepEqual(await assess({}), ['closed', 0]);
-  assert.deepEqual(await assess({ notified_at: new Date() }), ['closed', 1]);
-  assert.deepEqual(await assess({ notified_at: new Date() }, true), ['notify_queued', 0]);
+  // A job with a card shows there that it is being assessed, and then the result.
+  assert.deepEqual(await assess({ notified_at: new Date() }), ['closed', 2]);
+  assert.deepEqual(await assess({ notified_at: new Date() }, true), ['notify_queued', 1]);
   assert.deepEqual(await assess({ priority: 100 }), ['notify_queued', 0]);
 });
 
 test('what Chris confirmed about a job supports a claim, but only when they confirmed something', () => {
   const output = { ...data.draft.output, claim_audit: [{ claim: 'Built this before', evidence_id: 'facts_confirmed_by_chris', level: 'L0' }] };
-  const analysis = new Analysis(null as never, null as never, null as never, { evidenceIds: new Set(), weeklyHours: null, links: [] } as never, { current: settings, version: 1 } as never, null as never);
+  const analysis = new Analysis(null as never, null as never, null as never, { evidenceIds: new Set(), weeklyHours: null, links: [] } as never, { current: settings, version: 1 } as never, null as never, new JobWork());
   const unknown = (facts: string[]) => analysis['problems']({ ...data.job, facts }, output as never, [data.draft.strategy_snapshot], data.assessment).filter((p) => p.includes('evidence ID')).length;
   assert.deepEqual([unknown(['Built this before']), unknown([])], [0, 1]);
 });
 
 test('a job set aside comes back with its draft when the client invites Chris, and one without a draft is analyzed (LOOP-018)', async () => {
   const invite = async (draft: unknown) => {
-    const job = { ...data.job, stage: 'awaiting_user', is_private: true } as JobRow;
-    const store = {
-      job: async () => job,
-      assessment: async () => data.assessment,
-      draft: async () => draft,
-      recordAction: async () => {},
-      cancelPreviews: async () => {},
-      allowAgain: async () => {},
-      sql: async () => [],
-      patch: async (_: string, patch: Partial<JobRow>) => void Object.assign(job, patch),
-      advance: async (_: string, from: string[], to: JobRow['stage'], patch: Partial<JobRow>) => from.includes(job.stage) && Boolean(Object.assign(job, patch, { stage: to })),
-    };
+    const { job, store: known_job } = jobStore({ stage: 'awaiting_user', is_private: true });
+    const store = { ...known_job, assessment: async () => data.assessment, draft: async () => draft, sql: async () => [] };
     assert.equal(jobStep(job, data.assessment, data.draft), 'set_aside');
-    await new JobActions(store as never, null as never, 'U', null as never).setAside('1');
+    await new JobActions(store as never, { card: async () => {} } as never, 'U', null as never, new JobWork()).setAside('1');
     assert.deepEqual([job.stage, job.disposition], ['closed', 'invitation_only']);
     const answers: Record<string, unknown> = { check: { data: { invitations: { count: 1 } } }, invitations: { data: { invitations: [{ id: 'i', jobPosting: { id: '1' } }] } } };
     await new Discovery(store as never, { call: async (_: string, __: string, action: string) => answers[action] } as never, null as never).account();
@@ -251,17 +226,9 @@ test('a job set aside comes back with its draft when the client invites Chris, a
 
 test('reopening brings a job back as it was, with its draft and without another assessment (LOOP-007)', async () => {
   const reopen = async (assessment: unknown, draft: unknown) => {
-    const job = { ...data.job, stage: 'closed', closed_reason: 'score below the threshold', disposition: 'skip' } as JobRow;
-    const store = {
-      job: async () => job,
-      applicationForJob: async () => undefined,
-      recordAction: async () => {},
-      allowAgain: async () => {},
-      assessment: async () => assessment,
-      draft: async () => draft,
-      advance: async (_: string, __: unknown, to: JobRow['stage'], patch: Partial<JobRow>) => Boolean(Object.assign(job, patch, { stage: to })),
-    };
-    await new JobActions(store as never, { card: async () => {} } as never, 'U', null as never).reopen('1');
+    const { job, store: known_job } = jobStore({ stage: 'closed', closed_reason: 'score below the threshold', disposition: 'skip' });
+    const store = { ...known_job, applicationForJob: async () => undefined, assessment: async () => assessment, draft: async () => draft };
+    await new JobActions(store as never, { card: async () => {} } as never, 'U', null as never, new JobWork()).reopen('1');
     return job;
   };
   const back = await reopen(data.assessment, data.draft);

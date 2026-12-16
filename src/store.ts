@@ -15,6 +15,9 @@ export type Stage =
   | 'new' | 'triage_queued' | 'detail_queued' | 'assess_queued' | 'draft_queued' | 'notify_queued' | 'awaiting_user'
   | 'revise_queued' | 'preview_pending' | 'preview_ready' | 'submitted' | 'monitoring' | 'closed';
 
+/** Stages in which a step of the analysis works on a job, or is about to. */
+export const WORK_STAGES = ['detail_queued', 'assess_queued', 'draft_queued', 'revise_queued'] as const satisfies Stage[];
+
 /** Jobs Chris asked for, or was invited to, skip the age limit and go first. */
 export const REQUESTED_PRIORITY = 100;
 
@@ -49,20 +52,36 @@ export interface JobRow {
   invitation_uid: string | null;
   /** Upwork could not read it when Chris wanted to apply, so probably only invited freelancers can. */
   is_private: boolean;
+  /** What Chris told about the job. It only grows, with `told` in `advance`. */
   facts: string[];
+  /** Goes up with everything new that Chris says about the job, so that a step can tell whether its work still counts. */
+  turn: number;
   fixed_strategy_id: string | null;
   boost_timing: BoostTiming | null;
   attempts: number;
   retry_at: Date | null;
+  /** Why it waits until `retry_at`. */
+  last_error: string | null;
   slack_channel: string | null;
   slack_ts: string | null;
   notified_at: Date | null;
+  updated_at: Date;
   /** What came of Chris's last action, for the card. */
   last_result: string | null;
   /** Chris has seen the questions of the assessment. */
   answered: boolean;
   /** Upwork's last failure to submit a proposal that Chris had confirmed. */
   submit_failure: SubmitFailure | null;
+}
+
+/** What goes along when a job moves on. */
+export interface Move {
+  /** Only while this is still the turn of the job. */
+  turn?: number;
+  /** New facts from Chris. */
+  told?: string[];
+  /** A new message in the conversation about its draft. */
+  said?: { author: 'chris' | 'claude'; text: string } | null;
 }
 
 export interface SubmitFailure {
@@ -173,8 +192,8 @@ export interface ProposalEventRow extends ProposalEvent {
 /** More than one look every hour until the auction ends. */
 const AUCTION_LOOKS = 200;
 const json = (sql: Sql, value: unknown) => sql.json(value as never);
-/** Columns of a job that hold JSON. */
-const JOB_JSON: readonly (keyof JobRow)[] = ['summary', 'detail', 'facts', 'submit_failure'];
+/** Columns of a job that hold JSON. `facts` is left out, because it is never replaced. */
+const JOB_JSON: readonly (keyof JobRow)[] = ['summary', 'detail', 'submit_failure'];
 
 export class Store {
   readonly sql: Sql;
@@ -236,16 +255,28 @@ export class Store {
       order by priority desc, published_at desc nulls last limit ${limit}`;
   }
 
-  /**
-   * Moves a job only if it is still in the expected stage, so no step runs twice. With `facts`, also only if Chris has
-   * told nothing new about the job since they were read.
-   */
-  async advance(id: string, from: Stage | Stage[], to: Stage, patch: Partial<JobRow> = {}, facts?: string[]): Promise<boolean> {
+  /** Moves a job only if it is still in the expected stage and turn, so no step runs twice and no outdated one counts. */
+  async advance(id: string, from: Stage | Stage[], to: Stage, patch: Partial<JobRow> = {}, { turn, told = [], said }: Move = {}): Promise<boolean> {
+    const { sql } = this;
     const values: Record<string, unknown> = { ...patch, stage: to, attempts: 0, retry_at: null, last_error: null, updated_at: new Date() };
-    for (const key of JOB_JSON) if (key in values) values[key] = json(this.sql, values[key]);
-    const rows = await this.sql`update job set ${this.sql(values)} where id = ${id} and stage in ${this.sql([from].flat())}
-      ${facts ? this.sql`and jsonb_array_length(facts) = ${facts.length}` : this.sql``} returning id`;
+    for (const key of JOB_JSON) if (key in values) values[key] = json(sql, values[key]);
+    const move = sql`update job set ${sql(values)} ${told.length > 0 ? sql`, facts = facts || ${json(sql, told)}` : sql``}
+      where id = ${id} and stage in ${sql([from].flat())} ${turn === undefined ? sql`` : sql`and turn = ${turn}`} returning id`;
+    const rows = said
+      ? await sql`with moved as (${move}) insert into thread_message (job_id, author, text) select id, ${said.author}, ${said.text} from moved returning job_id`
+      : await move;
     return rows.length > 0;
+  }
+
+  /** Whether a job is still where a step found it, so that the result of the step counts. */
+  async isCurrent({ id, stage, turn }: Pick<JobRow, 'id' | 'stage' | 'turn'>): Promise<boolean> {
+    return (await this.sql`select 1 from job where id = ${id} and stage = ${stage} and turn = ${turn}`).length > 0;
+  }
+
+  /** What Chris and the drafting step wrote about the draft of a job, oldest first. */
+  async conversation(jobId: string, limit = 20): Promise<{ author: 'chris' | 'claude'; text: string }[]> {
+    return this.sql<{ author: 'chris' | 'claude'; text: string }[]>`
+      select author, text from (select id, author, text from thread_message where job_id = ${jobId} order by id desc limit ${limit}) m order by id`;
   }
 
   async close(job: Pick<JobRow, 'id' | 'stage'>, disposition: Disposition, reason: string | null, score: number | null = null): Promise<boolean> {
@@ -268,17 +299,26 @@ export class Store {
       const stage = job.notified_at ? 'awaiting_user' : 'closed';
       await this.sql`
         update job set stage = ${stage}, closed_reason = ${job.notified_at ? null : 'needs_manual_review'}, attempts = ${attempts}, last_error = ${error}, updated_at = now()
-        where id = ${job.id} and stage = ${job.stage}`;
+        where id = ${job.id} and stage = ${job.stage} and turn = ${job.turn}`;
       return stage;
     }
     await this.sql`
       update job set attempts = ${attempts}, last_error = ${error}, retry_at = now() + ${`${2 ** attempts} minutes`}::interval
-      where id = ${job.id} and stage = ${job.stage}`;
+      where id = ${job.id} and stage = ${job.stage} and turn = ${job.turn}`;
     return null;
   }
 
-  async defer(id: string, minutes: number): Promise<void> {
-    await this.sql`update job set retry_at = now() + ${`${minutes} minutes`}::interval where id = ${id}`;
+  /** Lets a job wait, without counting that as a failure. */
+  async defer({ id, stage, turn }: Pick<JobRow, 'id' | 'stage' | 'turn'>, minutes: number, reason: string): Promise<void> {
+    await this.sql`
+      update job set retry_at = now() + ${`${minutes} minutes`}::interval, last_error = ${reason} where id = ${id} and stage = ${stage} and turn = ${turn}`;
+  }
+
+  /** Jobs that Chris waits for and that have not moved for a while, without a known reason. */
+  async stuck(minutes: number): Promise<JobRow[]> {
+    return this.sql<JobRow[]>`
+      select * from job where stage in ${this.sql(WORK_STAGES)} and priority >= ${REQUESTED_PRIORITY}
+        and updated_at < now() - ${`${minutes} minutes`}::interval and (retry_at is null or retry_at < now() - ${`${minutes} minutes`}::interval)`;
   }
 
   async exclusionFor(summary: JobSummary, clientId: string | null): Promise<string | null> {
@@ -402,6 +442,11 @@ export class Store {
 
   async cancelPreviews(jobId: string): Promise<void> {
     await this.sql`update preview set status = 'cancelled' where job_id = ${jobId} and status = 'ready'`;
+  }
+
+  /** Whether Upwork is being told to submit right now, which nothing can stop. */
+  async isSubmitting(jobId: string): Promise<boolean> {
+    return (await this.sql`select 1 from preview where job_id = ${jobId} and status = 'confirming'`).length > 0;
   }
 
   /** Makes sure a submitted proposal has a job row to hang previews, details and messages on. */

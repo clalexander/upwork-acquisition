@@ -4,7 +4,7 @@ import { missingParts } from './policy/draft-checks.ts';
 import { boostPlan, lateBoostLimit, termProblems, type LiveBoost, type Terms } from './policy/money.ts';
 import { boostRefusal, boostState, type BoostCase, type BoostRefusal } from './policy/proposals.ts';
 import type { Settings } from './settings.ts';
-import type { ApplicationRow, DraftRow, JobRow, PreviewDetails, PreviewRow, PreviewStatus, Stage, SubmitFailure } from './store.ts';
+import type { ApplicationRow, DraftRow, JobRow, Move, PreviewDetails, PreviewRow, PreviewStatus, Stage, SubmitFailure } from './store.ts';
 import { UpworkError } from './upwork/gateway.ts';
 import { parseDetail, stripTags, type ProposalState } from './upwork/parse.ts';
 
@@ -33,7 +33,8 @@ export interface SubmissionStore {
   proposalStates(proposalId: string, limit: number): Promise<{ state: ProposalState }[]>;
   saveBoostRefusal(proposalId: string, refusal: BoostRefusal | null): Promise<void>;
   markBoosted(proposalId: string, connects: number): Promise<void>;
-  advance(id: string, from: Stage | Stage[], to: Stage, patch?: Partial<JobRow>): Promise<boolean>;
+  advance(id: string, from: Stage | Stage[], to: Stage, patch?: Partial<JobRow>, move?: Move): Promise<boolean>;
+  isCurrent(job: Pick<JobRow, 'id' | 'stage' | 'turn'>): Promise<boolean>;
   patch(id: string, patch: Partial<JobRow>): Promise<void>;
   savePreview(preview: PreviewRow): Promise<void>;
   preview(id: string): Promise<PreviewRow | undefined>;
@@ -62,6 +63,8 @@ export type PrepareResult =
   | { type: 'ready'; preview: PreviewRow }
   | { type: 'questions'; questions: string[] }
   | { type: 'unavailable'; reason: string }
+  /** Chris asked for something else meanwhile, so the preview does not count. */
+  | { type: 'superseded' }
   | { type: 'blocked'; reason: string };
 
 export type ConfirmResult =
@@ -87,6 +90,8 @@ export class SubmissionService {
     const { store, upwork } = this.deps;
     if (actorId !== this.deps.userId) return { type: 'blocked', reason: 'Only Chris can do this.' };
     await store.recordAction(actorId, 'prepare_preview', jobId);
+    // Read before the draft, so that a change of the draft after this shows in the turn.
+    const job = (await store.job(jobId))!;
     const draft = await store.draft(jobId);
     if (!draft) return { type: 'blocked', reason: 'There is no draft for this job yet.' };
     const problems = termProblems(termsOf(draft), this.deps.settings().policy);
@@ -94,26 +99,31 @@ export class SubmissionService {
     // A window or an older draft may still have left one.
     const missing = missingParts(draft.output);
     if (missing.length > 0) return { type: 'blocked', reason: `The proposal still has a gap: ${missing.join(', ')}. Fill it in or take it out with "Change something". Nothing was sent.` };
-    const failed = (await store.job(jobId))?.submit_failure;
+    const failed = job.submit_failure;
     if (failed && this.now() - Date.parse(failed.at) < RETRY_AFTER_MS) {
       const minutes = Math.ceil((Date.parse(failed.at) + RETRY_AFTER_MS - this.now()) / 60_000);
       return { type: 'blocked', reason: `Upwork failed to submit this a short time ago, and trying again at once does not help. You can submit it on Upwork now, or try here again in ${minutes} minutes. Nothing was sent.` };
     }
-    if (!(await store.advance(jobId, ['awaiting_user', 'preview_ready'], 'preview_pending'))) {
-      return { type: 'blocked', reason: 'This job is being worked on. Try again in a moment.' };
+    const turn = job.turn + 1;
+    if (!(await store.advance(jobId, ['awaiting_user', 'preview_ready'], 'preview_pending', { turn }, { turn: job.turn }))) {
+      return { type: 'blocked', reason: 'I am working on something else for this job. Wait for that, or stop it on the card first.' };
     }
-    let next: Stage = 'awaiting_user';
+    await store.cancelPreviews(jobId);
+    const result = await this.tryPreview(jobId, draft, turn);
+    const ready = result.type === 'ready';
+    if (await store.advance(jobId, 'preview_pending', ready ? 'preview_ready' : 'awaiting_user', ready ? { is_private: false } : {}, { turn })) return result;
+    if (ready) await store.finishPreview(result.preview.preview_id, 'cancelled', null);
+    return { type: 'superseded' };
+  }
+
+  private async tryPreview(jobId: string, draft: DraftRow, turn: number): Promise<PrepareResult> {
+    const { store, upwork } = this.deps;
     try {
-      await store.cancelPreviews(jobId);
-      const result = await upwork.gate.interactive(() => this.createPreview(jobId, draft));
-      if (result.type === 'ready') next = 'preview_ready';
-      return result;
+      return await upwork.gate.interactive(() => this.createPreview(jobId, draft, turn));
     } catch (error) {
       if (!UNREADABLE.test(message(error))) return { type: 'blocked', reason: `Upwork refused: ${message(error)}` };
       await store.patch(jobId, { is_private: true });
       return { type: 'blocked', reason: 'Upwork cannot read this job any more. The client has probably made it private, so that only invited freelancers can apply. Nothing was sent.' };
-    } finally {
-      await store.advance(jobId, 'preview_pending', next, next === 'preview_ready' ? { is_private: false } : {});
     }
   }
 
@@ -129,8 +139,9 @@ export class SubmissionService {
     }
   }
 
-  private async createPreview(jobId: string, draft: DraftRow): Promise<PrepareResult> {
+  private async createPreview(jobId: string, draft: DraftRow, turn: number): Promise<PrepareResult> {
     const { store, upwork } = this.deps;
+    const outdated = async () => !(await store.isCurrent({ id: jobId, stage: 'preview_pending', turn }));
     const job = (await store.job(jobId))!;
     const notes: string[] = [];
     const fresh = await this.openJob(jobId);
@@ -161,7 +172,9 @@ export class SubmissionService {
     if (unanswered(known)) return { type: 'questions', questions: known };
 
     const params = this.proposalParams(jobId, draft);
+    if (await outdated()) return { type: 'superseded' };
     const preview = await upwork.call('interactive', 'manage_proposals', 'create', params);
+    if (await outdated()) return { type: 'superseded' };
 
     const asked = pick(preview, 'screening_questions');
     const questions: string[] = (Array.isArray(asked) ? asked : []).map((q) => stripTags(typeof q === 'string' ? q : q.question));
