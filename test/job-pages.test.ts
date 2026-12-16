@@ -45,5 +45,6 @@ test('while Upwork refuses, a job with its whole text goes on and other jobs wai
   assert.deepEqual(await detail({ sources: ['feed', 'market:software'] }, 0), { calls: 1, stage: 'assess_queued', deferred: 0, alerts: 0 });
   assert.deepEqual(await detail({ sources: ['market:software'] }, 60_000), { calls: 0, stage: 'assess_queued', deferred: 0, alerts: 0 });
   assert.deepEqual(await detail({ sources: ['feed'] }, 0), { calls: 1, stage: 'detail_queued', deferred: 2, alerts: 0 });
+  assert.equal((await detail({ sources: ['feed'] }, 5 * 3_600_000)).deferred, 10, 'a search may bring the text meanwhile');
   assert.deepEqual(await detail({ sources: ['requested'], priority: 100 }, 180_000), { calls: 0, stage: 'detail_queued', deferred: 3, alerts: 1 });
 });

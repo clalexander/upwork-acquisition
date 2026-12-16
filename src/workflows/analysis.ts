@@ -19,6 +19,8 @@ import type { Notifier } from './notifier.ts';
 
 const DETAIL_FRESH_MS = 6 * 3_600_000;
 const TRIAGE_BATCH = 10;
+/** Upwork's limits can last for hours, but a search may bring the whole text of a waiting job at any time. Looking again costs no call. */
+const MAX_WAIT_MINUTES = 10;
 const PRIORITY = { strong: 10, plausible: 5 } as const;
 /** The block with Chris's own words about a job, which is also the evidence ID for claims that rest on them. */
 const CHRIS_FACTS = 'facts_confirmed_by_chris';
@@ -471,7 +473,7 @@ export class Analysis implements DraftEditor {
         for (const job of jobs) await this.store.defer(job.id, 2);
       } else if (error instanceof UpworkError && error.type !== 'rejected') {
         if (error.type === 'auth') await this.notifier.alert('upwork_auth', error.message, { urgency: 'now' });
-        for (const job of jobs) await this.store.defer(job.id, Math.max(1, Math.ceil(error.retryAfterMs / 60_000)));
+        for (const job of jobs) await this.store.defer(job.id, Math.min(MAX_WAIT_MINUTES, Math.max(1, Math.ceil(error.retryAfterMs / 60_000))));
       } else {
         if (step && !(error instanceof LoggedError)) {
           const job_id = jobs.length === 1 ? jobs[0].id : null;
