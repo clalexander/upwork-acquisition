@@ -16,7 +16,7 @@ You steer them from Slack. Write to the app in plain words ("analyze <job link>"
 
 Writing to Upwork always takes two taps. **Yes, prepare it** creates the official preview, and **Submit and spend N Connects** confirms that exact preview, once. A boost for a submitted proposal works the same way: **Check boost price**, then **Boost with N Connects**.
 
-Every message starts with what it wants from you. 🚨 means that waiting costs something, 👉 that a decision waits for you in your own time, and anything else needs nothing. A button is replaced by what you did and what came of it, and the details go to the thread. The service never closes a job that you have seen: it changes its suggestion, and you decide.
+Every message starts with what it wants from you. 🚨 means that waiting costs something, 👉 that a decision waits for you in your own time, and anything else needs nothing. A button is replaced by what you did and what came of it, and the details go to the thread. A job that you engaged with, for example by answering its questions, stays open until you decide: the service only changes its suggestion. Any other job it skips by itself when it stops fitting or when you leave it alone for long enough, and **Reopen** brings it back.
 
 ## Setup
 

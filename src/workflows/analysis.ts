@@ -22,9 +22,6 @@ const PRIORITY = { strong: 10, plausible: 5 } as const;
 /** The Claude step that runs in a stage, for the issue log. */
 const AI_STEPS: Partial<Record<Stage, StepName>> = { triage_queued: 'triage', assess_queued: 'assess', draft_queued: 'draft', revise_queued: 'revise' };
 
-/** Whether Chris knows this job: it was suggested to them, or they asked for it. */
-const inChrisHands = (job: Pick<JobRow, 'notified_at' | 'priority'>): boolean => job.notified_at !== null || job.priority >= REQUESTED_PRIORITY;
-
 /** Raised when no job can proceed for now; the worker waits instead of counting a failed attempt. */
 class WaitError extends Error {}
 
@@ -59,6 +56,7 @@ export class Analysis implements DraftEditor {
   /** Code-only rules for new jobs, plus expiry of jobs that waited too long. */
   screen = async (): Promise<boolean> => {
     const { policy } = this.settings.current;
+    await this.letGo(policy.max_age_hours);
     await this.store.sql`
       update job set stage = 'closed', disposition = 'expired', closed_reason = 'older than the recency window', updated_at = now()
       where stage in ('triage_queued', 'detail_queued', 'assess_queued', 'draft_queued') and priority < ${REQUESTED_PRIORITY} and notified_at is null
@@ -171,11 +169,26 @@ export class Analysis implements DraftEditor {
       }
       const patch = { disposition: verdict.disposition, score: verdict.score };
       if (verdict.disposition !== 'skip') await this.store.advance(job.id, 'assess_queued', 'draft_queued', patch);
-      // Once Chris knows the job, only Chris closes it. The card then suggests to skip it, and no new draft is paid for until they say so.
-      else if (inChrisHands(job)) await this.store.advance(job.id, 'assess_queued', 'notify_queued', patch);
-      else await this.store.advance(job.id, 'assess_queued', 'closed', { ...patch, closed_reason: verdict.reason });
+      // What Chris has worked on, only Chris closes. The card then suggests to skip it, and no new draft is paid for until they say so.
+      else if (await this.store.chrisDecides(job)) await this.store.advance(job.id, 'assess_queued', 'notify_queued', patch);
+      else await this.skip(job, patch, verdict.reason);
     });
   };
+
+  /** Closes a job without asking. A card that Chris has seen then shows the reason and "Reopen", without a notification. */
+  private async skip(job: JobRow, patch: Pick<JobRow, 'disposition' | 'score'>, reason: string | null): Promise<void> {
+    await this.store.advance(job.id, job.stage, 'closed', { ...patch, closed_reason: reason });
+    if (job.notified_at) await this.notifier.card(job.id);
+  }
+
+  /** Jobs that Chris left alone need no answer: they close by themselves after a while. */
+  private async letGo(hours: number): Promise<void> {
+    const ignored = await this.store.sql<JobRow[]>`
+      select * from job where stage = 'awaiting_user' and notified_at < now() - ${`${hours} hours`}::interval`;
+    for (const job of ignored) {
+      if (!(await this.store.chrisDecides(job))) await this.skip(job, { disposition: 'expired', score: job.score }, `no decision within ${hours} hours`);
+    }
+  }
 
   private async rate(job: JobRow, step: AssessmentStep): Promise<{ ratings: AssessmentInput['ratings']; verdict: ScoredVerdict }> {
     const { value: output } = await this.claude.ask(step, job.id, AssessmentSchema, this.policy.assess, this.describe(job));
@@ -279,18 +292,21 @@ export class Analysis implements DraftEditor {
   };
 
   /** Applies changed settings to open and recently skipped jobs without asking Claude again (LOOP-008). */
-  async reevaluate(): Promise<{ opened: number; changed: number }> {
+  async reevaluate(): Promise<{ opened: number; changed: number; skipped: number }> {
     const { policy } = this.settings.current;
     const jobs = await this.store.sql<JobRow[]>`
       select * from job where stage = 'awaiting_user'
         or (stage = 'closed' and disposition = 'skip' and score is not null and published_at > now() - ${`${policy.max_age_hours} hours`}::interval
           and not exists (select 1 from user_action a where a.job_id = job.id and a.type = 'skip'))`;
-    const result = { opened: 0, changed: 0 };
+    const result = { opened: 0, changed: 0, skipped: 0 };
     for (const job of jobs) {
       const { output, step } = (await this.store.assessment(job.id))!;
       const verdict = decide(scoreInput(job, output), policy);
       const patch = { disposition: verdict.disposition, score: verdict.score };
-      if (job.stage === 'awaiting_user' && (verdict.disposition !== job.disposition || verdict.score !== job.score)) {
+      if (job.stage === 'awaiting_user' && verdict.disposition === 'skip' && !(await this.store.chrisDecides(job))) {
+        await this.skip(job, patch, verdict.reason);
+        result.skipped++;
+      } else if (job.stage === 'awaiting_user' && (verdict.disposition !== job.disposition || verdict.score !== job.score)) {
         await this.store.patch(job.id, patch);
         await this.notifier.card(job.id);
         result.changed++;
@@ -395,7 +411,7 @@ export class Analysis implements DraftEditor {
   /** Closes a job that cannot go on, and says so on its card when Chris knows it. */
   private async drop(job: JobRow, disposition: 'already_applied' | 'closed', reason: string): Promise<void> {
     await this.store.close(job, disposition, reason);
-    if (inChrisHands(job)) await this.notifier.card(job.id);
+    if (job.notified_at || job.priority >= REQUESTED_PRIORITY) await this.notifier.card(job.id);
   }
 
   /** Every broken draft rule is worth a look later, even when the second attempt passed. */

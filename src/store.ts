@@ -253,6 +253,11 @@ export class Store {
     await this.sql`insert into exclusion (type, value, reason) values (${type}, ${value}, ${reason}) on conflict (type, value) do nothing`;
   }
 
+  /** Whether only Chris may close this job: they did something with it, asked for it, or a client invited them. */
+  async chrisDecides(job: Pick<JobRow, 'id' | 'priority'>): Promise<boolean> {
+    return job.priority >= REQUESTED_PRIORITY || (await this.sql`select 1 from user_action where job_id = ${job.id} limit 1`).length > 0;
+  }
+
   async hasApplication(jobId: string): Promise<boolean> {
     return (await this.sql`select 1 from application where job_id = ${jobId}`).length > 0;
   }

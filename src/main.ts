@@ -153,8 +153,10 @@ async function privateFiles(): Promise<boolean> {
     if (!policy.strategyProblem) await slack.resolve('strategies');
     else await slack.alert('strategies', `The strategy files have a problem, so the last good ones stay in use: ${policy.strategyProblem}`);
     if (changed) {
-      const { opened, changed } = await analysis.reevaluate();
-      if (opened + changed > 0) await slack.say(`New settings: ${opened} skipped jobs are assessed again, and ${changed} open cards have a new score.`);
+      const { opened, changed, skipped } = await analysis.reevaluate();
+      if (opened + changed + skipped > 0) {
+        await slack.say(`New settings: ${opened} skipped jobs are assessed again, ${changed} open cards have a new score, and ${skipped} open jobs are skipped now.`);
+      }
     }
   } catch (error) {
     log('private_files_failed', { error: errorText(error) });

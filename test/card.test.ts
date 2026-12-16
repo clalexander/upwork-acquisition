@@ -6,7 +6,7 @@ import { answersModal, changeModal, readForm } from '../src/slack/card-form.ts';
 import { cardTitle, jobCard, type CardData } from '../src/slack/job-card.ts';
 import type { Block, FormState } from '../src/slack/kit.ts';
 import { sampleCard } from '../src/slack/sample.ts';
-import type { JobRow } from '../src/store.ts';
+import { Store, type JobRow } from '../src/store.ts';
 import { Analysis } from '../src/workflows/analysis.ts';
 import { applyEdit, JobActions, type JobChanges } from '../src/workflows/job-actions.ts';
 import { settings } from './fixtures.ts';
@@ -162,24 +162,28 @@ test('however long the job is, no message breaks a limit that makes Slack refuse
   assert.ok(main.flatMap((b) => b.elements ?? []).some((e: Block) => e.action_id === 'answer'));
 });
 
-test('once Chris knows a job, a new assessment may suggest to skip it but never closes it (LOOP-016)', async () => {
-  const assess = async (known: Partial<JobRow>) => {
+test('a weak job is skipped without asking, unless Chris did something with it (LOOP-016)', async () => {
+  const assess = async (known: Partial<JobRow>, acted = false) => {
     const job = { ...data.job, stage: 'assess_queued', priority: 5, ...known } as JobRow;
     const low = { ...data.assessment.output, ratings: { ...data.assessment.output.ratings, evidence: { rating: 1, why: 'none' } } };
     let stage = '';
+    let cards = 0;
     const store = {
+      sql: async () => (acted ? [{}] : []),
+      chrisDecides: Store.prototype.chrisDecides,
       waiting: async () => [job],
       assessment: async () => data.assessment,
       saveAssessment: async () => {},
       advance: async (_: string, __: string, to: string) => void (stage = to),
     };
     const claude = { ask: async () => ({ value: low, trace: {} }) };
-    await new Analysis(store as never, null as never, claude as never, { assess: '' } as never, { current: settings, version: 1 } as never, null as never).assess();
-    return stage;
+    await new Analysis(store as never, null as never, claude as never, { assess: '' } as never, { current: settings, version: 1 } as never, { card: async () => void cards++ } as never).assess();
+    return [stage, cards];
   };
-  assert.equal(await assess({}), 'closed');
-  assert.equal(await assess({ notified_at: new Date() }), 'notify_queued');
-  assert.equal(await assess({ priority: 100 }), 'notify_queued');
+  assert.deepEqual(await assess({}), ['closed', 0]);
+  assert.deepEqual(await assess({ notified_at: new Date() }), ['closed', 1]);
+  assert.deepEqual(await assess({ notified_at: new Date() }, true), ['notify_queued', 0]);
+  assert.deepEqual(await assess({ priority: 100 }), ['notify_queued', 0]);
 });
 
 test('reopening brings a job back as it was, with its draft and without another assessment (LOOP-007)', async () => {
