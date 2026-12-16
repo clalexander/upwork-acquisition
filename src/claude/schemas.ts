@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PURPOSES } from '../policy/attention.ts';
+import { WORDS } from '../policy/draft-checks.ts';
 import { CATEGORIES } from '../policy/strategy.ts';
 
 export const TriageSchema = z.object({
@@ -95,7 +96,7 @@ export const DraftSchema = z.object({
     duration: z.enum(DURATIONS),
     milestones: z.array(z.object({ description: z.string().describe('At most 200 characters'), amount: z.number() })).describe('Fixed price only, otherwise empty'),
   }),
-  cover_letter: z.string(),
+  cover_letter: z.string().describe(`Never more than ${WORDS.max} words, also when the posting asks for several things, unless the client sets another length`),
   screening_answers: z.array(z.object({ question: z.string(), answer: z.string() })).describe('Only for formal questions you were given'),
   highlight_evidence_ids: z.array(z.string()).describe('Up to four evidence IDs whose Upwork highlight should be attached'),
   claim_audit: z.array(z.object({ claim: z.string(), evidence_id: z.string(), level: z.enum(['L0', 'L1', 'L2', 'L3']) })),

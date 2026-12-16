@@ -7,7 +7,7 @@ export interface CheckableDraft {
 }
 
 /** There is no fixed length. These only catch a letter that says nothing and one that a client would not finish. */
-const WORDS = { min: 50, max: 350 };
+export const WORDS = { min: 50, max: 350 };
 
 /** What a writer leaves for someone else to fill in, such as "[Chris: start date]". */
 const GAP = /\[(?:chris|your|my|add|insert|link|url|name|date|number|company|client|tbd|todo)\b[^\]\n]*\]|<(?:your|insert|add|link)\b[^>\n]*>|\{\{[^}\n]*\}\}/gi;
