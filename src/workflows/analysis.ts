@@ -1,7 +1,7 @@
 import { ClaudeUnavailableError, type ClaudeGateway, type StepName } from '../claude/gateway.ts';
 import { LoggedError, type CallTrace } from '../claude/issues.ts';
 import { trusted, untrusted } from '../claude/prompt.ts';
-import { AssessmentSchema, DraftSchema, ReviewSchema, ReviseSchema, TriageSchema, type Assessment, type Draft, type Review } from '../claude/schemas.ts';
+import { AssessmentSchema, ReviewSchema, ReviseSchema, TriageSchema, WriteSchema, type Assessment, type Draft, type Review } from '../claude/schemas.ts';
 import { errorText, log } from '../db.ts';
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
@@ -19,9 +19,9 @@ import type { Notifier } from './notifier.ts';
 const DETAIL_FRESH_MS = 6 * 3_600_000;
 const TRIAGE_BATCH = 10;
 const PRIORITY = { strong: 10, plausible: 5 } as const;
-/** The Claude step that runs in a stage, for the issue log. */
 /** The block with Chris's own words about a job, which is also the evidence ID for claims that rest on them. */
 const CHRIS_FACTS = 'facts_confirmed_by_chris';
+/** The Claude step that runs in a stage, for the issue log. */
 const AI_STEPS: Partial<Record<Stage, StepName>> = { triage_queued: 'triage', assess_queued: 'assess', draft_queued: 'draft', revise_queued: 'revise' };
 
 /** Raised when no job can proceed for now; the worker waits instead of counting a failed attempt. */
@@ -143,7 +143,8 @@ export class Analysis implements DraftEditor {
     const wait = this.upwork.gate.cooldownLeft('detail');
     try {
       if (wait > 0) throw new UpworkError('throttled', 'Upwork is limiting how many job pages it opens.', wait);
-      return await this.upwork.call('detail', 'find_jobs', 'get', { id: job.id });
+      // What Chris asked for does not wait for the daily share of background work.
+      return await this.upwork.call(job.priority >= REQUESTED_PRIORITY ? 'interactive' : 'detail', 'find_jobs', 'get', { id: job.id });
     } catch (error) {
       if (!(error instanceof UpworkError && error.type === 'throttled')) throw error;
       if (hasFullText(job)) return null;
@@ -208,14 +209,18 @@ export class Analysis implements DraftEditor {
       const strategies = this.strategiesFor(job, assessment);
       const fixed = this.policy.strategies.find((s) => s.id === job.fixed_strategy_id);
       const allowed = fixed ? [fixed] : strategies;
-      const context = [this.describe(job), await this.strategyFacts(job, assessment), trusted('assessment', assessment.output), trusted('applicable_strategies', allowed)];
-      const ask = (extra: string[]) => this.claude.ask('draft', job.id, DraftSchema, this.policy.write, [...context, ...extra].join('\n\n'));
+      const context = [this.describe(job), await this.strategyFacts(job, assessment), trusted('assessment', assessment.output), trusted('applicable_strategies', allowed), await this.alreadyNoted(job)];
+      const ask = async (extra: string[]) => {
+        const { value: { standing_requests, ...output }, trace } = await this.claude.ask('draft', job.id, WriteSchema, this.policy.write, [...context, ...extra].join('\n\n'));
+        return { output, standing_requests, trace };
+      };
 
-      let { value: output, trace } = await ask([]);
+      let { output, trace, standing_requests } = await ask([]);
+      await this.noteRequests(job, standing_requests, trace);
       let problems = this.problems(job, output, allowed, assessment);
       if (problems.length > 0) {
         const first = { trace, problems };
-        ({ value: output, trace } = await ask([trusted('previous_draft', output), trusted('fix_these_problems', problems)]));
+        ({ output, trace } = await ask([trusted('previous_draft', output), trusted('fix_these_problems', problems)]));
         problems = this.problems(job, output, allowed, assessment);
         await this.checksFailed(first.trace, first.problems, problems, trace.output);
       }
@@ -223,7 +228,7 @@ export class Analysis implements DraftEditor {
       if (assessment.score >= this.settings.current.policy.review_threshold) {
         ({ value: review } = await this.claude.ask('review', job.id, ReviewSchema, REVIEW_PROMPT, [untrusted('job', job.detail?.description ?? job.summary.description), trusted('proposal', output.cover_letter)].join('\n\n')));
         if (review.verdict === 'revise') {
-          const { value: better } = await ask([trusted('previous_draft', output), trusted('client_view_of_previous_draft', review)]);
+          const { output: better } = await ask([trusted('previous_draft', output), trusted('client_view_of_previous_draft', review)]);
           const left = this.problems(job, better, allowed, assessment);
           if (left.length <= problems.length) [output, problems] = [better, left];
         }
@@ -250,9 +255,11 @@ export class Analysis implements DraftEditor {
         trusted('applied_strategy', strategy ?? current.strategy_snapshot),
         trusted('current_draft', current.output),
         trusted('conversation', [...thread].reverse()),
+        await this.alreadyNoted(job),
         'Respond to the last message from Chris. Answer if it is a question; return a revision if it asks for a change. Keep the same strategy_id.',
       ];
       let { value: reply, trace } = await this.claude.ask('revise', job.id, ReviseSchema, this.policy.write, content.join('\n\n'));
+      await this.noteRequests(job, reply.standing_requests, trace);
       const allowed = strategy ? [strategy] : [];
       if (reply.type === 'revision' && !reply.draft) await this.claude.issues.record('incomplete_output', 'A revision came back without a draft', trace);
       if (reply.type === 'revision' && reply.draft) {
@@ -368,7 +375,7 @@ export class Analysis implements DraftEditor {
     const strategy = allowed.find((s) => s.id === output.strategy_id);
     // What Chris said about this job supports a claim as well as the register does.
     const evidence = job.facts.length > 0 ? new Set([...this.policy.evidenceIds, CHRIS_FACTS]) : this.policy.evidenceIds;
-    const problems = draftProblems(output, evidence, assessment.output.facts.client_sets_proposal_length);
+    const problems = draftProblems(output, evidence, this.policy.weeklyHours, assessment.output.facts.client_sets_proposal_length);
     problems.push(...termProblems(termsOf({ output }), this.settings.current.policy, strategy?.pricing));
     if (allowed.length > 0 && !strategy) problems.push(`strategy_id must be one of: ${allowed.map((s) => s.id).join(', ')}.`);
     return problems;
@@ -412,6 +419,18 @@ export class Analysis implements DraftEditor {
   private async drop(job: JobRow, disposition: 'already_applied' | 'closed', reason: string): Promise<void> {
     await this.store.close(job, disposition, reason);
     if (job.notified_at || job.priority >= REQUESTED_PRIORITY) await this.notifier.card(job.id);
+  }
+
+  /** What Chris has asked for beyond this job, so that no step notes it twice. */
+  private async alreadyNoted(job: JobRow): Promise<string> {
+    return trusted('already_noted', await this.claude.issues.messages('standing_request', job.id));
+  }
+
+  /** Strategies, rules and facts only change in a development session, so a wish for all proposals goes into the issue log. */
+  private async noteRequests(job: JobRow, requests: string[], trace: CallTrace): Promise<void> {
+    if (requests.length === 0) return;
+    for (const request of requests) await this.claude.issues.record('standing_request', request, trace);
+    await this.notifier.note(job.id, `📝 *Noted for the next development session*\n${requests.map((r) => `• ${r}`).join('\n')}`);
   }
 
   /** Every broken draft rule is worth a look later, even when the second attempt passed. */

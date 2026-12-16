@@ -28,13 +28,14 @@ export const PURPOSE_ASKS: Record<Purpose, Ask> = {
 };
 
 /** The step a job is at for Chris: first decide whether to apply, then check what Upwork would send. */
-export type JobAsk = 'apply' | 'answer' | 'write' | 'skip' | 'submit' | 'set_aside' | 'reply';
+export type JobAsk = 'apply' | 'answer' | 'write' | 'skip' | 'submit' | 'send_by_hand' | 'set_aside' | 'reply';
 const JOB_TITLES: Record<JobAsk, string> = {
   apply: 'Apply to this job?',
   answer: 'Apply to this job? I have questions first',
   write: 'Write a proposal for this job?',
   skip: 'I would skip this job. Your call',
   submit: 'Ready to submit. Check it and send',
+  send_by_hand: 'Upwork failed to send it. Submit it by hand?',
   set_aside: 'This job looks private now. Wait for an invitation?',
   reply: 'You are invited. Answer on Upwork',
 };
@@ -44,7 +45,7 @@ export const openQuestions = (job: Pick<JobRow, 'answered'>, { output }: Pick<As
   job.answered ? [] : [...output.conditions, ...output.ai_gaps].slice(0, 8);
 
 export function jobStep(
-  job: Pick<JobRow, 'stage' | 'disposition' | 'answered' | 'invitation_uid' | 'is_private'>,
+  job: Pick<JobRow, 'stage' | 'disposition' | 'answered' | 'invitation_uid' | 'is_private' | 'submit_failure'>,
   assessment: Pick<AssessmentRow, 'output' | 'version'>,
   draft: Pick<DraftRow, 'assessment_version'> | undefined,
 ): JobAsk {
@@ -53,11 +54,12 @@ export function jobStep(
   // A draft written after the assessment means that Chris wanted it in spite of the suggestion.
   if (job.disposition === 'skip' && (!draft || draft.assessment_version < assessment.version)) return 'skip';
   if (!draft) return 'write';
+  if (job.submit_failure && !job.invitation_uid) return 'send_by_hand';
   if (openQuestions(job, assessment).length > 0) return 'answer';
   return job.invitation_uid ? 'reply' : 'apply';
 }
 
-export const jobAsk = (step: JobAsk, urgency: Urgency): Ask => ({ title: JOB_TITLES[step], urgency: step === 'skip' || step === 'set_aside' ? 'decide' : step === 'submit' ? 'now' : urgency });
+export const jobAsk = (step: JobAsk, urgency: Urgency): Ask => ({ title: JOB_TITLES[step], urgency: step === 'skip' || step === 'set_aside' ? 'decide' : step === 'submit' || step === 'send_by_hand' ? 'now' : urgency });
 
 const HOUR = 3_600_000;
 const FRESH_MS = HOUR;
@@ -82,6 +84,8 @@ export function jobUrgency(
   return early || strong ? 'now' : 'decide';
 }
 
+export type NewsPlace = 'new' | 'update' | 'reply' | 'none';
+
 /**
  * Where news about a proposal goes, so that Chris never gets the same message twice. `update` changes the message that
  * is already there without a sound, `reply` adds to its thread, and `none` drops what Chris has already answered.
@@ -90,7 +94,7 @@ export function jobUrgency(
 export function placeNews(
   current: { purpose: Purpose | null; status: 'open' | 'done' | 'replaced'; content?: { lapsed?: boolean } } | undefined,
   next: Purpose,
-): 'new' | 'update' | 'reply' | 'none' {
+): NewsPlace {
   if (!current?.purpose) return 'new';
   const open = current.status === 'open';
   if (current.purpose !== next) return next === 'wait' && open ? 'reply' : 'new';

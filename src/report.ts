@@ -5,6 +5,7 @@ import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './polic
 import { isDay, type Settings, type SettingsStore } from './settings.ts';
 import type { ApplicationRow, JobRow, Store } from './store.ts';
 import { jobUrl, PROPOSALS_URL, type ProposalState } from './upwork/parse.ts';
+import { callsToday, type DailyCalls } from './upwork/quota.ts';
 import { pausedWorkflows, SOURCES, type Source, type Workflow } from './workflows/runner.ts';
 
 const clock = (at: Date | null) => (at ? `<!date^${Math.floor(at.getTime() / 1000)}^{time}|${at.toISOString()}>` : 'never');
@@ -35,13 +36,16 @@ export interface ServiceState {
   open_issues: number;
   /** Since when Upwork refuses to open job pages; null when the last one opened. */
   job_pages_refused_since: Date | null;
+  /** Upwork calls since midnight UTC, and where background work stops. */
+  calls: DailyCalls;
+  calls_limit: DailyCalls;
 }
 
 /** What the service is doing right now. */
 export async function serviceState(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<ServiceState> {
   const { sql } = store;
   const { schedule, boost } = settings.current;
-  const [stages, rows, paused, connects, spending, open_issues, [live], found, [refused]] = await Promise.all([
+  const [stages, rows, paused, connects, spending, open_issues, [live], found, [refused], calls] = await Promise.all([
     sql<ServiceState['stages']>`select stage, count(*)::int as n from job where stage not in ('closed', 'monitoring') group by stage order by stage`,
     sql<Omit<SourceState, 'every_minutes' | 'jobs'>[]>`select source, last_run_at, last_success_at, last_error from source_state`,
     pausedWorkflows(sql),
@@ -55,14 +59,19 @@ export async function serviceState(store: Store, claude: ClaudeGateway, settings
     sql<{ since: Date | null }[]>`
       select min(started_at) as since from upwork_call where tool = 'find_jobs' and action = 'get' and status = 'throttled'
         and id > coalesce((select max(id) from upwork_call where tool = 'find_jobs' and action = 'get' and status = 'ok'), 0)`,
+    callsToday(sql),
   ]);
   const time = isDay(settings.current) ? 'day' : 'night';
   const sources = (Object.keys(SOURCES) as Source[]).map((source) => ({
     last_run_at: null, last_success_at: null, last_error: null, ...rows.find((r) => r.source === source),
     source, every_minutes: schedule[`${source}_minutes`][time], jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
   }));
-  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages_refused_since: refused.since };
+  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages_refused_since: refused.since, calls, calls_limit: settings.current.upwork.background_calls_per_day };
 }
+
+/** For example "320 of 600 searches". */
+export const callsText = ({ calls, calls_limit }: Pick<ServiceState, 'calls' | 'calls_limit'>): string =>
+  ([['search', 'searches'], ['read', 'other reads'], ['job_page', 'job pages']] as const).map(([group, name]) => `${calls[group]} of ${calls_limit[group]} ${name}`).join(', ');
 
 export async function statusText(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<string> {
   const s = await serviceState(store, claude, settings);
@@ -71,6 +80,7 @@ export async function statusText(store: Store, claude: ClaudeGateway, settings: 
     `*Jobs:* ${s.stages.map(({ stage, n }) => `${stage.replaceAll('_', ' ')} ${n}`).join(', ') || 'none open'}`,
     `*Proposals followed:* ${s.proposals}   *Connects:* ${s.connects ?? 'unknown'}`,
     `*Claude:* ${s.spending === null ? 'no API key' : `$${s.spending.today.toFixed(2)} of $${s.spending.today_limit.toFixed(2)} today, $${s.spending.month.toFixed(2)} of $${s.spending.month_budget} this month`}   *Open AI issues:* ${s.open_issues}`,
+    `*Upwork calls since midnight UTC:* ${callsText(s)}`,
     `*Last read:* ${s.sources.map((x) => `${x.source} ${clock(x.last_success_at)}, every ${x.every_minutes} min${x.last_error ? ' :warning:' : ''}`).join('; ')}`,
   ].join('\n');
 }

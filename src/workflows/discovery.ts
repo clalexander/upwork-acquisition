@@ -21,6 +21,7 @@ export class Discovery {
   private readonly store: Store;
   private readonly upwork: UpworkGateway;
   private readonly settings: SettingsStore;
+  private readonly searchedAt = new Map<string, number>();
 
   constructor(store: Store, upwork: UpworkGateway, settings: SettingsStore) {
     this.sql = store.sql;
@@ -38,10 +39,12 @@ export class Discovery {
   /** New jobs of whole categories, so a good job is found whatever its title says. */
   async market(): Promise<void> {
     const limit = await this.pageLimit('market', MAX_SEARCH_PAGES);
-    for (const { name, params } of this.settings.current.market_searches) {
+    for (const { name, params, every_minutes = 0 } of this.settings.current.market_searches) {
+      if (Date.now() - (this.searchedAt.get(name) ?? 0) < every_minutes * 60_000) continue;
       await this.pages(limit, `market:${name}`, (cursor) =>
         this.upwork.call('discovery', 'find_jobs', 'search', { ...params, sort: 'recency', limit: PAGE_SIZE, include_full_details: true, ...cursor }),
       );
+      this.searchedAt.set(name, Date.now());
     }
   }
 

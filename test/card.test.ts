@@ -51,6 +51,33 @@ test('a card asks one thing at a time, with one row of buttons and no form (LOOP
   assert.equal(messages(data).flat().flatMap(inside).filter((b) => b.type === 'input').length, 0);
 });
 
+const titles = (d: CardData) => messages(d).flat().filter((b) => b.type === 'container').map((b) => b.title.text as string);
+const foldText = (d: CardData, title: string) => JSON.stringify(messages(d).flat().find((b) => b.title?.text === title));
+
+test('what the client gets stands apart from what is only for Chris (FR-035)', () => {
+  const ready = at({ answered: true });
+  assert.deepEqual(titles(ready).slice(0, 3), ['What the client gets', 'Only for you', 'Why this approach']);
+  const { approach, fit_rationale, notes_for_chris, cover_letter, screening_answers } = data.draft.output;
+  for (const own of [fit_rationale, approach.price_position, notes_for_chris]) assert.ok(!foldText(ready, 'What the client gets').includes(own));
+  assert.ok(foldText(ready, 'What the client gets').includes(screening_answers[0].answer));
+  // At the second step it shows the request that Submit confirms, not the newest draft.
+  const preview = { type: 'proposal', preview_id: 'p', terms_hash: 'h', connects_base: 8, connects_boost: 0, expires_at: new Date(), details: { params: { charged_amount: 95, cover_letter: 'The confirmed letter', portfolio_project_ids: ['1'] }, balance: 100, boost: null, notes: [] } };
+  const submit = foldText(at({ stage: 'preview_ready' }, { preview: preview as never }), 'What the client gets');
+  assert.ok(['The confirmed letter', '$95/h', 'Sample highlight: platform rescue'].every((x) => submit.includes(x)) && !submit.includes(cover_letter.slice(0, 40)));
+});
+
+test('a job whose page was never read is sent on Upwork, where its questions show', () => {
+  const unread = at({ answered: true, detail: null });
+  assert.deepEqual(rows(unread), [['prepare', 'change', 'skip']]);
+  assert.match(JSON.stringify(messages(unread)), /Submit it on Upwork/);
+});
+
+test('a failed submission asks to send it by hand (SUB-023)', () => {
+  const failed = at({ answered: true, submit_failure: { at: new Date().toISOString(), error: 'x', trace_id: 't', verified: true } });
+  assert.deepEqual(rows(failed), [['prepare', 'change', 'skip']]);
+  assert.match(cardTitle(failed), /^🚨 Upwork failed to send it/);
+});
+
 test('only what cannot wait is marked as urgent', () => {
   const now = Date.now();
   const hours = (n: number) => new Date(now - n * 3_600_000);

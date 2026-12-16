@@ -1,7 +1,7 @@
 import bolt from '@slack/bolt';
 import type { ClaudeGateway } from '../claude/gateway.ts';
 import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
-import { MessageLog } from '../messages.ts';
+import { MessageLog, newsKey } from '../messages.ts';
 import { jobUrgency, placeNews, PURPOSE_ASKS, type Urgency } from '../policy/attention.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { funnel, listJobs, newestProposals, outstanding, periods, serviceState, statusText, summary, type JobList, type Outstanding } from '../report.ts';
@@ -32,7 +32,7 @@ const HELP = [
 ].join('\n');
 
 /** Raise it when the buttons or the layout of cards change, so that no card keeps old ones. */
-const CARD_LOOK = 2;
+const CARD_LOOK = 4;
 
 export interface SlackConfig {
   botToken: string;
@@ -256,6 +256,7 @@ export class SlackInterface implements Notifier {
       const text = newsText({ purpose, content, application });
       // An amount that Chris has just named always gets its button.
       const place = connects === null ? placeNews(current, purpose) : 'new';
+      await this.services.store.saveAdvice(proposal_id, { purpose, headline, reason, connects }, place);
       if (place === 'none') return;
       if (place === 'reply') return this.outbox.reply(current!.ts, `*${escape(headline)}*\n${escapeText(reason)}`);
       if (place === 'update') {
@@ -392,6 +393,18 @@ export class SlackInterface implements Notifier {
     if (result.type === 'blocked') {
       await this.expirePreviews();
       return { result: `⚠️ ${escape(result.reason)}` };
+    }
+    if (result.type === 'failed') {
+      const { at, error, trace_id, verified } = result.failure;
+      const { job_id } = (await this.services.store.preview(previewId))!;
+      return {
+        result: `⚠️ *Upwork did not submit it*, ${slackTime(new Date(at))}. ${verified ? 'Nothing was sent.' : 'I could not check whether something was sent.'}`,
+        detail: [
+          `Upwork only said: ${escape(error)}`,
+          'If you want to ask Upwork Support about it, this is what they need:',
+          `> My proposal for job ${job_id} was not submitted through the Upwork MCP server. The confirmation failed with "${escape(error)}" at ${at}${trace_id ? `, trace ID ${trace_id}` : ''}.`,
+        ].join('\n'),
+      };
     }
     const { preview, proposal } = result;
     const unlisted = proposal ? '' : ' Upwork does not list it yet; the next look confirms it.';
@@ -732,7 +745,6 @@ export class SlackInterface implements Notifier {
   }
 }
 
-const newsKey = (proposalId: string) => `proposal:${proposalId}`;
 const detailsTitle = (page: Block[]) => `More details: ${page.map((b) => b.title.text).join(', ')}`;
 const chose = (choice: string) => `You chose *${choice}*, ${slackTime(new Date())}. Working on it…`;
 const failure = (error: unknown) => `⚠️ That did not work: ${escape(errorText(error)).slice(0, 500)}`;

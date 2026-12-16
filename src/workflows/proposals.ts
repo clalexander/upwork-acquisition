@@ -88,13 +88,15 @@ export class Proposals {
     try {
       const response = await this.upwork.call('account', 'list_freelancer_proposals', 'get', { id: proposal_id });
       if (response.data?.vendorProposal) await this.store.saveApplication(response.data.vendorProposal);
-      const fresh = application.submitted_at !== null && Date.now() - application.submitted_at.getTime() < monitor.fresh_days * 86_400_000;
-      const job = await this.jobOf(application, fresh);
       const [last] = await this.store.proposalStates(proposal_id);
+      let job = await this.store.ensureMonitored(application.job_id, application.job_title);
+      const fresh = application.submitted_at !== null && Date.now() - application.submitted_at.getTime() < monitor.fresh_days * 86_400_000;
+      const active = clientIsActive(detectEvents(last?.state ?? null, parseProposal(response, job.detail)));
+      if (fresh && (active || !job.detail)) job = await this.refreshed(job);
       const state = parseProposal(response, job.detail);
       const events = detectEvents(last?.state ?? null, state);
       await this.store.saveProposalState(proposal_id, state);
-      await this.setNextLook(proposal_id, nextLook(application.submitted_at, state.computed_at, monitor));
+      await this.setNextLook(proposal_id, nextLook(application.submitted_at, state.computed_at, monitor, await this.freshProposals()));
       if (events.length === 0) return true;
       log('proposal_events', { proposal_id, events });
       const offered = clientIsActive(events) && (await this.offerPlannedBoost((await this.store.application(proposal_id))!, job, state, events.map((e) => e.detail)));
@@ -112,12 +114,22 @@ export class Proposals {
     await this.sql`update application set watch_at = ${at} where proposal_id = ${proposalId}`;
   }
 
-  /** The job behind a proposal. Job pages are limited, so only fresh proposals get theirs refreshed. */
-  private async jobOf(application: ApplicationRow, fresh: boolean): Promise<JobRow> {
-    const job = await this.store.ensureMonitored(application.job_id, application.job_title);
+  /** How many proposals share the looks of a day. */
+  private async freshProposals(): Promise<number> {
+    const { fresh_days } = this.settings.current.monitor;
+    const [{ n }] = await this.sql`
+      select count(*)::int as n from application where status in ${this.sql(LIVE)} and submitted_at > now() - ${`${fresh_days} days`}::interval`;
+    return n;
+  }
+
+  /**
+   * The job with its page read again. Upwork refuses job pages to everyone who opened too many, also to Chris on the way to
+   * a new proposal, so this only happens when the client did something, or when the page was never read.
+   */
+  private async refreshed(job: JobRow): Promise<JobRow> {
     const known = job.detail_at && Date.now() - job.detail_at.getTime() < DETAIL_FRESH_MS;
     const refused = job.retry_at && job.retry_at.getTime() > Date.now();
-    if (!fresh || known || refused || this.upwork.gate.cooldownLeft('detail') > 0) return job;
+    if (known || refused || this.upwork.gate.cooldownLeft('detail') > 0) return job;
     try {
       const response = await this.upwork.call('detail', 'find_jobs', 'get', { id: job.id });
       const detail = parseDetail(response);

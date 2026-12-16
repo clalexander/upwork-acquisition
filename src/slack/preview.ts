@@ -1,7 +1,7 @@
 import type { LiveBoost } from '../policy/money.ts';
 import type { Settings } from '../settings.ts';
 import type { PreviewRow } from '../store.ts';
-import { actions, button, escapeText, fields, section, slackTime, usd, words, type Block } from './kit.ts';
+import { actions, button, escapeText, fields, section, slackTime, usd, type Block } from './kit.ts';
 
 /** The bids Upwork showed, as one sentence, or nothing. */
 export function bidsLine(boost: LiveBoost | null): string {
@@ -26,17 +26,14 @@ export function boostPreview(preview: PreviewRow, settings: Settings): Block[] {
   ];
 }
 
-/** The facts of an official proposal preview: what Upwork would send, and what it costs. */
+/** What an official proposal preview costs, and what to check. What it sends is in its own part of the card. */
 export function proposalPreview(preview: PreviewRow, settings: Settings): Block[] {
-  const { params = {}, balance = null, boost = null, notes = [] } = preview.details ?? {};
+  const { balance = null, boost = null, notes = [] } = preview.details ?? {};
   const total = preview.connects_base ?? 0;
-  const highlights = ['portfolio_project_ids', 'work_history_ids', 'certificate_ids'].flatMap((k) => params[k] ?? []).length;
   return [
     fields([
-      ['Amount', `${usd(params.charged_amount ?? 0)}${params.payment_mode ? ` fixed, ${words(String(params.payment_mode))}` : '/h'}`],
       ['Connects', `${preview.connects_base === null ? 'Unknown' : `*${cost(total, settings)}*`}, without a boost${balance === null ? '' : `, balance ${balance}`}`],
       ['Boost bids now', bidsLine(boost) || 'Not shown'],
-      ['Answers, highlights', `${params.answers?.length ?? 0}, ${highlights}`],
       ['Files', 'None. To attach files, go back and submit on upwork.com'],
       ['Valid until', slackTime(preview.expires_at)],
     ]),

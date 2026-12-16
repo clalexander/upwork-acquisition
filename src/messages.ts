@@ -22,6 +22,9 @@ export interface MessageRow {
   updated_at: Date;
 }
 
+/** The key of the message with news about a proposal. */
+export const newsKey = (proposalId: string) => `proposal:${proposalId}`;
+
 /** The messages that were sent, except current job cards, which belong to their job. */
 export class MessageLog {
   private readonly sql: Sql;

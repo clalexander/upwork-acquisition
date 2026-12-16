@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import type { StepName } from './claude/gateway.ts';
 import type { Assessment, Draft, Review } from './claude/schemas.ts';
 import type { Sql } from './db.ts';
-import { MessageLog } from './messages.ts';
+import { MessageLog, newsKey } from './messages.ts';
+import { jobStep, type NewsPlace, type Purpose } from './policy/attention.ts';
 import { activeSince, boostState, type BoostCase, type BoostRefusal, type BoostState, type ProposalEvent, type ProposalEventType } from './policy/proposals.ts';
 import type { BoostTiming, Strategy } from './policy/strategy.ts';
 import { lateBoostLimit, type LiveBoost } from './policy/money.ts';
@@ -58,7 +59,37 @@ export interface JobRow {
   last_result: string | null;
   /** Chris has seen the questions of the assessment. */
   answered: boolean;
+  /** Upwork's last failure to submit a proposal that Chris had confirmed. */
+  submit_failure: SubmitFailure | null;
 }
+
+export interface SubmitFailure {
+  at: string;
+  error: string;
+  /** Upwork Support finds the request by this. */
+  trace_id: string | null;
+  /** Upwork's own list was read afterwards, and the proposal is not on it. */
+  verified: boolean;
+}
+
+/** What the service suggested at the moment Chris did something, kept with that action for later analysis. */
+export type Advice =
+  | {
+      type: 'job';
+      step: string | null;
+      stage: Stage;
+      disposition: Disposition;
+      score: number;
+      reason: string | null;
+      closed_reason: string | null;
+      assessment_version: number;
+      draft_version: number | null;
+      strategy_id: string | null;
+      contract_type: string | null;
+      amount: number | null;
+      invited: boolean;
+    }
+  | { type: 'proposal'; proposal_id: string; purpose: Purpose; headline: string; status: string };
 
 /** The cheap first pass, or the full assessment that only promising jobs get. */
 export type AssessmentStep = Extract<StepName, 'quick_assess' | 'assess'>;
@@ -126,6 +157,8 @@ export interface ApplicationRow {
   connects_bid: number | null;
   strategy: StrategySnapshot | null;
   boost_refusal: BoostRefusal | null;
+  /** The proposal as Upwork returns it. */
+  payload: Record<string, any>;
 }
 
 export interface ProposalEventRow extends ProposalEvent {
@@ -138,6 +171,8 @@ export interface ProposalEventRow extends ProposalEvent {
 /** More than one look every hour until the auction ends. */
 const AUCTION_LOOKS = 200;
 const json = (sql: Sql, value: unknown) => sql.json(value as never);
+/** Columns of a job that hold JSON. */
+const JOB_JSON: readonly (keyof JobRow)[] = ['summary', 'detail', 'facts', 'submit_failure'];
 
 export class Store {
   readonly sql: Sql;
@@ -202,7 +237,7 @@ export class Store {
   /** Moves a job only if it is still in the expected stage, so no step runs twice. */
   async advance(id: string, from: Stage | Stage[], to: Stage, patch: Partial<JobRow> = {}): Promise<boolean> {
     const values: Record<string, unknown> = { ...patch, stage: to, attempts: 0, retry_at: null, last_error: null, updated_at: new Date() };
-    for (const key of ['summary', 'detail', 'facts']) if (key in values) values[key] = json(this.sql, values[key]);
+    for (const key of JOB_JSON) if (key in values) values[key] = json(this.sql, values[key]);
     const rows = await this.sql`update job set ${this.sql(values)} where id = ${id} and stage in ${this.sql([from].flat())} returning id`;
     return rows.length > 0;
   }
@@ -213,7 +248,7 @@ export class Store {
 
   async patch(id: string, patch: Partial<JobRow>): Promise<void> {
     const values: Record<string, unknown> = { ...patch, updated_at: new Date() };
-    for (const key of ['summary', 'detail', 'facts']) if (key in values) values[key] = json(this.sql, values[key]);
+    for (const key of JOB_JSON) if (key in values) values[key] = json(this.sql, values[key]);
     await this.sql`update job set ${this.sql(values)} where id = ${id}`;
   }
 
@@ -440,8 +475,34 @@ export class Store {
     return row?.connects_balance ?? null;
   }
 
-  async recordAction(userId: string, type: string, jobId: string | null, payload: unknown = {}): Promise<void> {
-    await this.sql`insert into user_action (job_id, type, payload, slack_user_id) values (${jobId}, ${type}, ${json(this.sql, payload)}, ${userId})`;
+  /** Keeps what Chris did, together with what was suggested. To be called before the action changes anything. */
+  async recordAction(userId: string, type: string, jobId: string | null, payload: { job_id?: string; proposal_id?: string } & Record<string, unknown> = {}): Promise<void> {
+    const advice = await this.adviceFor(payload.job_id ?? jobId, payload.proposal_id);
+    await this.sql`
+      insert into user_action (job_id, type, payload, slack_user_id, advice)
+      values (${jobId}, ${type}, ${json(this.sql, payload)}, ${userId}, ${advice ? json(this.sql, advice) : null})`;
+  }
+
+  private async adviceFor(jobId: string | null, proposalId: string | undefined): Promise<Advice | null> {
+    if (proposalId) {
+      const news = await this.messages.current(newsKey(proposalId));
+      return news?.purpose ? { type: 'proposal', proposal_id: proposalId, purpose: news.purpose, headline: news.content.headline, status: news.status } : null;
+    }
+    const [job, assessment, draft] = jobId ? await Promise.all([this.job(jobId), this.assessment(jobId), this.draft(jobId)]) : [];
+    if (!job || !assessment) return null;
+    const open = job.stage === 'awaiting_user' || job.stage === 'preview_ready';
+    return {
+      type: 'job', step: open ? jobStep(job, assessment, draft) : null, stage: job.stage, disposition: assessment.disposition, score: assessment.score, reason: assessment.reason, closed_reason: job.closed_reason,
+      assessment_version: assessment.version, draft_version: draft?.version ?? null, strategy_id: draft?.strategy_id ?? null,
+      contract_type: draft?.output.terms.contract_type ?? null, amount: draft?.output.terms.amount ?? null, invited: job.invitation_uid !== null,
+    };
+  }
+
+  /** Keeps every piece of advice about a proposal, also one that only updated a message or was not shown again. */
+  async saveAdvice(proposalId: string, a: { purpose: Purpose; headline: string; reason: string; connects: number | null }, shown: NewsPlace): Promise<void> {
+    await this.sql`
+      insert into proposal_advice (proposal_id, purpose, headline, reason, connects, shown)
+      values (${proposalId}, ${a.purpose}, ${a.headline}, ${a.reason}, ${a.connects}, ${shown})`;
   }
 }
 

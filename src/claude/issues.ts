@@ -21,7 +21,11 @@ export type IssueType =
   /** Chris asked for something no action can do. */
   | 'missing_action'
   /** Chris says a result was wrong. */
-  | 'reported';
+  | 'reported'
+  /** Chris said how something should be from now on. */
+  | 'standing_request'
+  /** Upwork did not submit a proposal or a boost that Chris had confirmed. */
+  | 'submission_failed';
 
 /** One request to Claude, kept so that a problem can be understood and replayed. */
 export interface CallTrace {
@@ -54,7 +58,7 @@ export interface IssueRow {
 /** Already in the issue log, so the caller only has to handle the failure. */
 export class LoggedError extends Error {}
 
-/** The log of AI problems. Repeats of an open issue are counted, and keep the latest context. */
+/** The log of problems with AI steps and submissions, and of what Chris asked for in Slack. Repeats of an open issue are counted, and keep the latest context. */
 export class IssueLog {
   private readonly sql: Sql;
 
@@ -65,7 +69,7 @@ export class IssueLog {
   async record(
     type: IssueType,
     message: string,
-    about: Pick<CallTrace, 'step' | 'job_id'> & Partial<CallTrace>,
+    about: Partial<Omit<CallTrace, 'step'>> & { step: StepName | 'submit'; job_id: string | null },
     extra: Record<string, unknown> = {},
   ): Promise<void> {
     const { step, job_id, ...trace } = about;
@@ -91,6 +95,12 @@ export class IssueLog {
 
   async open(limit = 20): Promise<IssueRow[]> {
     return this.sql<IssueRow[]>`select * from ai_issue where status = 'open' order by last_seen_at desc limit ${limit}`;
+  }
+
+  /** What was recorded about one job, whether it is settled or not. */
+  async messages(type: IssueType, jobId: string): Promise<string[]> {
+    const rows = await this.sql<{ message: string }[]>`select message from ai_issue where type = ${type} and job_id = ${jobId} order by id`;
+    return rows.map((r) => r.message);
   }
 
   async get(id: number): Promise<(IssueRow & { prompt: string | null }) | undefined> {

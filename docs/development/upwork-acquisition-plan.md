@@ -4,7 +4,7 @@
 >
 > Plan version: 0.5
 >
-> Revision: 19
+> Revision: 20
 >
 > Last updated: 2026-12-16
 >
@@ -164,6 +164,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-022 | Chris, 2026-12-16 | Initiative | Skips need their word only for jobs they engaged with, such as by answering questions; the night window starts at 20:00 instead of 22:00; an audit of whether outbid boosts are refunded, as a report |
 | SRC-023 | Chris, 2026-12-16 (second message) | Initiative | No boost without activity of the client on the project, because a bid in a top slot is charged even when the client never does anything. Never boost when submitting; watch, and boost later |
 | SRC-024 | Chris, 2026-12-16 (third message) | Initiative | The notes in the issue log are handled in the working session: a job that became private is set aside until the client invites Chris (asked for in Slack), and facts that Chris confirmed count as evidence for a claim |
+| SRC-025 | Chris, 2026-12-16 (fourth message, and words in Slack) | Initiative | Record what was recommended next to what Chris did; show what is sent apart from everything else; find out why the first submission failed (it failed in ChatGPT as well); handle the development notes: weekly hours may be stated, no proposal with a gap, present work with confidence |
 
 ## Active Requirements
 
@@ -205,6 +206,8 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | FR-032 | The service never sends the same message twice. Each proposal and each problem has one current message that is updated without a sound; what Chris has answered is not raised again, and an offer whose moment has passed says so | SRC-021 | TST-005 (MON-008); simulation | ACTIVE |
 | FR-033 | What waits for Chris is at the top of the Home tab and in the summary, most urgent first, with links to the messages | SRC-021 | Slack accepts both with real data | ACTIVE |
 | FR-034 | Chris can set a job aside until its client invites them, such as when it became private. It leaves every list of open items. An invitation brings back any job, whatever became of it before, marked as urgent and with its draft | SRC-024 | TST-006 (LOOP-018); TST-003 (SUB-021, SUB-022); simulation; first real invitation | ACTIVE |
+| FR-035 | A card shows what the client gets in a part of its own, marked as sent: price, letter, all answers, highlights. Reasons, risks, notes and the approach stand in parts marked as not sent. What the client asks for and the proposal leaves out is named before the decision | SRC-025 | TST-006; live card | ACTIVE |
+| FR-036 | Every action of Chris is stored with the advice that was on screen at that moment, and every advice about a submitted proposal is kept, so that both can be compared with the outcome (view `decision_log`, table `proposal_advice`) | SRC-025 | Simulation; `decision_log` | ACTIVE |
 
 ### Domain and Data Requirements
 
@@ -251,12 +254,12 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | OR-001 | Data already held is not re-requested, except an eligibility refresh before submission, a reopen of stale jobs, or a material change | SRC-002 | `upwork_call` audit | ACTIVE |
 | OR-002 | Work is triggered per job as data arrives, not as whole-pipeline runs | SRC-002 | Architecture review | ACTIVE |
 | OR-003 | Target: strong jobs notified within ~10 minutes of appearing in the feed during the day, p50 (confirm after Phase 1) | SRC-002 | Latency metric in the summary | ACTIVE |
-| OR-004 | Upwork calls stay within a configured global budget, honor `JOB_BROWSE_COOLDOWN`, never retry in bursts, and stop a lane on persistent throttling. A refused job page (`PERMISSION` on `find_jobs get`) counts as throttling and never as a failure of the job | SRC-004 | Call audit; 48 h run | ACTIVE |
+| OR-004 | Upwork calls stay within a configured global budget, honor `JOB_BROWSE_COOLDOWN`, never retry in bursts, and stop a lane on persistent throttling. Background calls also stop at a number per day, counted from midnight UTC (setting `upwork.background_calls_per_day`), so that Chris's own actions always have room. A refused job page (`PERMISSION` on `find_jobs get`) counts as throttling and never as a failure of the job | SRC-004 | Call audit; 48 h run | ACTIVE |
 | OR-005 | Claude stays within a monthly budget (setting `claude.monthly_budget_usd`). A day may use up to twice an even share of what is left of the month; at 80% of that Chris is told, at 100% background steps wait until the next day while discovery continues. Steps that answer Chris may use the rest of the month, and so may all work on a day named in `claude.no_daily_limit_on`. Replaces the daily cap of 2026-12-14 (revision 13) | Goal 2, SRC-008, SRC-017 | TST-007 | ACTIVE |
 | OR-006 | Health alerts for expired Upwork auth, stalled pollers, persistent throttling, Claude errors and budget cap | SRC-002 | Simulated failures | ACTIVE |
 | OR-007 | After downtime or a restart, discovery resumes from the last high-water mark (capped at 36 hours) | SRC-003 | Restart test | ACTIVE |
 | OR-008 | Background Upwork use never blocks Chris's actions: an interactive lane has priority and reserved headroom, background lanes pause while an interactive action runs, and background detail fetches stay far below the browse throttle | SRC-007 | TST-004; audit shows no throttled interactive call | ACTIVE |
-| OR-009 | Overnight (23:00–07:00 ET) discovery runs every 30 minutes; daytime as configured (default 5 minutes for the feed) | SRC-007 | Settings and call audit | ACTIVE |
+| OR-009 | Overnight (20:00–07:00 ET) discovery runs every 30 minutes; daytime as configured (default 5 minutes for the feed) | SRC-007 | Settings and call audit | ACTIVE |
 | OR-010 | The service survives restarts (OS updates, Docker restarts) and sleep if it ever happens (detects clock jumps, catches up, reconnects Slack); the stack is portable to an in-house server by copying the Compose files and `.env`, cloning the private repository and restoring a database backup | SRC-007, SRC-008 | Restart test; restore test | ACTIVE |
 | OR-011 | Boost recommendations never reduce the Connects balance below a reserve for base application costs (default: 10 applications' worth; a setting) | SRC-003 | TST-002 | ACTIVE |
 
@@ -357,7 +360,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | Q-003 | V1 submission path | Whether V1 holds write tools | Chris | Phase 3 | ANSWERED: assisted submission from the start |
 | Q-004 | Overnight behavior | Notification and polling policy | Chris | Phase 2 | ANSWERED for polling (every 30 min overnight). Quiet hours for normal-priority pushes are 20:00–07:00 ET (revision 18; before, from 22:00); changeable in settings |
 | Q-005 | Test scope per phase | Required per phase | Chris | Each phase | ANSWERED: minimal, necessary only (TR-003) |
-| Q-006 | Current availability for drafts | Drafts must not invent availability | Chris | Later | DEFERRED by Chris. Drafts omit availability claims; screening questions about availability are marked for Chris |
+| Q-006 | Current availability for drafts | Drafts must not invent availability | Chris | Later | RESOLVED 2026-12-16 (SRC-025): the evidence register holds the weekly hours, which a draft states only when the client asks. Start dates stay with Chris |
 | Q-007 | Repository name, visibility and creator | Phase 0 needs a home | Chris | Phase 0 | ANSWERED: `upwork-acquisition`, public, created by the agent acting as Chris |
 | Q-008 | Daily Claude spend cap | Budget guard | Chris | Phase 2 | ANSWERED: a monthly budget since revision 13 (OR-005); before that a daily cap |
 | Q-009 | Boost budget and base reserve | Boost ceiling | Chris | Phase 2 | ANSWERED: no specific boost budget; per-score caps apply (BOOST-006). Base reserve defaults to 10 applications' worth (setting) |
@@ -408,7 +411,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 
 | ID | Source Says | Problem | Planned Resolution |
 | --- | --- | --- | --- |
-| DISC-001 | v9 business policy omits availability; legacy says "often 20–30 h/week" | Drafts need a truthful availability statement | Deferred by Chris (Q-006); drafts omit availability |
+| DISC-001 | v9 business policy omits availability; legacy says "often 20–30 h/week" | Drafts need a truthful availability statement | Resolved (Q-006): the evidence register has the hours |
 | DISC-002 | Reporting guide Level 4 cites blocker rules "in AGENT.md" | Rules moved to `qualification-policy.md` | Moot: report templates not ported |
 | DISC-003 | `schemas.json` uses `kind` and values like `"OPTIONAL APPLY"` | Conflicts with data-design rule | New schema uses `type` and snake_case |
 | DISC-004 | Discovery guide pacing "~12/min observed" | Connector documents `JOB_BROWSE_COOLDOWN` on `get` | Encode the documented behavior in the limiter |
@@ -516,6 +519,8 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 | DEC-053 | A job counts as urgent when Chris was invited, when it is under an hour old with fewer than ten proposals, or when it reaches the boost threshold and is under three hours old. The mark goes away when that no longer holds. Boost, client answer and call are always urgent | Good jobs collect dozens of proposals within the first hours; a mark on everything would mean nothing | By score alone | The limits are guesses until outcomes exist | Chris finds the mark too frequent or too rare |
 | DEC-054 | A proposal is never boosted when it is submitted. A boost needs activity of the client that the service saw itself after the submission, no longer ago than `boost.client_active_within_hours`: proposals opened or answered. Shortlisting alone, invitations and interviews do not count. The rule also holds for an amount that Chris names in Slack | A bid in a top slot is charged at the end of the auction even when the client never looked (SRC-022, SRC-023). Upwork's assistant shortlists by itself, often with nothing opened, so shortlisting does not show a person | Boosting at submission for high scores; counting every sign of activity; a warning instead of a block | Early top places go to others, bids may be higher later, and nothing works if Upwork does not allow later boosts (ASM-010). Chris can still boost on upwork.com | Upwork refuses later boosts as such, or the outcomes show that early boosts win work |
 | DEC-055 | A job that Upwork cannot read any more when Chris wants to apply is taken for private. Chris chooses between waiting for an invitation, trying again and skipping. Setting aside is an outcome of its own (`invitation_only`) and not a skip, so nothing excludes the job or reopens it but an invitation or Chris | Upwork gives the same answer for a private job as for a passing error, so code cannot be sure | Closing the job at once; treating it as a skip with a note | Chris checks the job on Upwork once | Upwork names the reason |
+| DEC-056 | The service submits only a job whose page it has read. Without that, the card sends Chris to Upwork and offers the text to copy | Without the page nobody knows whether the client asks questions, which about a third of the opened jobs do, and Upwork's own preview cannot read the job either. The first submission was made that way and Upwork answered `UNEXPECTED_ERROR` twice. Whether that is the cause is not proven | Submitting with a warning, as before | While Upwork refuses job pages, proposals go out by hand | Upwork names the reason, or a submission without the page works |
+| DEC-057 | Job pages are kept for new jobs. A submitted proposal has its page opened only when its client becomes active, or once when it was never read | On 2026-12-16 most of the opened pages went to proposals that were already submitted, and Upwork then refused all of them | A page per proposal and look | Fewer numbers about quiet proposals | Upwork states a limit that leaves room |
 | DEC-030 | The service commits accepted strategy changes to the private clone | — | — | — | SUPERSEDED by DEC-041 (revision 10): working sessions edit and commit the files |
 
 ## Domain Model
@@ -723,14 +728,14 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 
 | Case ID | Condition | Result |
 | --- | --- | --- |
-| SUB-001 | Chris taps Prepare; refresh `get` shows `can_apply` true and not `applied` | `manage_proposals create` with the current draft, and terms, without a boost; `get_preview`; stage `preview_ready`; the card shows the official preview, Connects and USD, with Submit and Go back |
-| SUB-002 | Chris taps Prepare while the detail cooldown is active | Skip the refresh; create the preview (Upwork validates eligibility); note "eligibility refresh skipped" |
+| SUB-001 | Chris taps Prepare; refresh `get` shows `can_apply` true and not `applied`, and the draft answers every question on the page | `manage_proposals create` with the current draft, and terms, without a boost; `get_preview`; stage `preview_ready`; the card shows the official preview, Connects and USD, with Submit and Go back |
+| SUB-002 | Chris taps Prepare while the detail cooldown is active | With a page that was read before: skip the refresh, create the preview and say so. Never read: no preview; Chris submits on Upwork or tries later (DEC-056) |
 | SUB-003 | Refresh shows `applied`, closed, or `can_apply` false | No preview; card states why |
 | SUB-004 | Chris taps Confirm; preview `ready`, unexpired, stored terms hash equals the shown terms | `confirm_preview` once; stage `submitted`; card updated |
 | SUB-005 | Confirm tapped again, or a duplicate event | Ignored (idempotent on `preview_id`) |
 | SUB-006 | Confirm after expiry | Refused; card offers Prepare again |
 | SUB-007 | Draft, terms, boost or strategy changed after the preview | Preview marked `cancelled`; Confirm disabled; Prepare again required |
-| SUB-008 | Write call fails (not throttling) | Preview `failed` with the error shown; no automatic retry; Chris may tap again |
+| SUB-008 | Write call fails (not throttling) | Upwork's list of proposals is read back. Not there: preview `failed`, an entry in the issue log, and the card asks Chris to submit by hand (SUB-023) |
 | SUB-009 | Interactive call throttled | Background lanes stay paused; one retry after the stated cooldown; Chris is told |
 | SUB-010 | Anyone other than Chris taps | Rejected and logged |
 | SUB-011 | Upwork requires `acknowledge_policy` | Shown to Chris with its text; Chris acknowledges it on upwork.com (revision 7: the service does not call it) |
@@ -745,6 +750,8 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | SUB-020 | Chris asks for a boost, with or without an amount, while the client is silent (MON-010) | No preview; the answer says that there is no boost yet, and why |
 | SUB-021 | Upwork cannot read the job when Chris taps Prepare | The job stays with Chris. The card says that it is probably private and asks: wait for an invitation, try again or skip (DEC-055) |
 | SUB-022 | Chris was invited to the job | No preview, because Upwork only takes an answer to the invitation. The card links to that page and keeps the draft to copy from |
+| SUB-023 | Upwork took the confirmation and did not submit | The card says that nothing was sent, links to the job, keeps the text to copy, and gives what Upwork Support needs (job, error, time, trace ID). Another try counts only after an hour |
+| SUB-024 | The letter or an answer has a gap, such as a placeholder | No preview; the gap is named |
 
 ### Proposal Monitoring Rules (proposals workflow)
 
@@ -753,7 +760,7 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | MON-001 | A look differs from the last one | One event per kind of change. The first look is only a baseline, and numbers Upwork did not give are never a change |
 | MON-002 | The client opened or messaged applicants since the last look | The client counts as active. Shortlisting, invitations, interviews, more proposals, an offer, a hire or a closed job do not |
 | MON-003 | Already boosted, opened by the client, someone hired, job closed, not waiting any more, over 7 days old, or refused by Upwork at a price above the balance | A boost cannot help, so none is suggested |
-| MON-004 | Cadence (setting `monitor`) | Up to 7 days old: hourly, just after Upwork recalculates its numbers. Older: twice a day. After 30 days: no longer watched |
+| MON-004 | Cadence (setting `monitor`) | Up to 7 days old: hourly, just after Upwork recalculates its numbers, and less often when many are live, so that all looks together stay below `monitor.looks_per_day`. Older: twice a day. After 30 days: no longer watched |
 | MON-005 | The client is active, and neither the strategy nor Chris ruled a boost out | Offered to Chris at once, without waiting for advice and also in quiet hours |
 | MON-006 | Other events, or Chris asks for a review | Claude advises (wait, boost, prepare for a call, answer the client, consider withdrawing, stop following); Chris hears only what is worth telling. Held in quiet hours |
 | MON-007 | Upwork refused a boost before | Its price is compared with the balance and the limit before anything is suggested (SUB-017) |
@@ -813,7 +820,7 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 
 | Condition | Behavior | Alert |
 | --- | --- | --- |
-| `get` returns 403 / `JOB_BROWSE_COOLDOWN` | Also `PERMISSION`. Pause the detail lane for the stated cooldown (1 min doubling to 8); jobs go on without the page where possible | If refusals persist past 1 h, pause detail for 1 h; the Home tab shows it |
+| `get` returns 403 / `JOB_BROWSE_COOLDOWN` | Also `PERMISSION`. Pause the detail lane for the stated cooldown, then 1, 2, 60, 120 and 240 minutes while refusals go on. A restart keeps the count. Jobs go on without the page where possible | The Home tab shows it |
 | Search or feed throttled | Exponential backoff on that lane; no retry within the same tick | After 30 min |
 | 401 / auth failure | Pause all lanes | Immediate, with the re-auth command |
 | Parameter error | One corrected retry where the fix is known; otherwise log | On repeat |
@@ -837,7 +844,7 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 
 - Except for the command step (AR-015), requests use structured outputs (`output_config.format`), never forced tool choice. Opus requests set effort explicitly (its default is `medium`), enable server-side refusal fallback, and check `stop_reason` before reading content. Long outputs stream.
 - The static prefix (policy, profile, evidence, writing guide, active strategies) comes first and is cached; per-job content follows. An accepted strategy change changes the prefix once.
-- Draft checks in code: no em dashes; no "not only … but also"; word count only against extremes (under 50 or over 350; the writing guide aims for 80 to 200, client instructions override); every claim in `claim_audit` references an evidence ID at level L0–L2; the opening does not start with title, years, JSS or earnings; no availability statement unless provided (Q-006). A failure triggers one revise call listing the violations.
+- Draft checks in code: no em dashes; no "not only … but also"; word count only against extremes (under 50 or over 350; the writing guide aims for 80 to 200, client instructions override); every claim in `claim_audit` references an evidence ID at level L0–L2; the opening does not start with title, years, JSS or earnings; no gap left to fill in; no other weekly hours than the register states (Q-006). A failure triggers one revise call listing the violations.
 - Credentials: the container reads `ANTHROPIC_API_KEY` from `.env`. For local scripts outside the container, `ant auth login` also works. If Claude Code warns that its own `/login` is expiring, run `/login` first so Claude Code does not switch to the Console sign-in.
 
 ### Cost (measured on 2026-12-15)
@@ -1043,6 +1050,7 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T026 | Upwork's boost and refund rules from its Help Center in code and prompts ([below](#boost-rules-of-upwork)); refusals stored and used | SRC-021 | RUNNING; UPWORK REFUSED TWO REAL ATTEMPTS, NONE SUCCEEDED YET |
 | P3-T027 | No boost without activity of the client, and none at submission (DEC-054): strategies, settings, drafts, previews, offers and advice; migration 004 | SRC-023 | BUILT AND SIMULATED; FIRST REAL OFFER WAITS FOR AN ACTIVE CLIENT |
 | P3-T028 | Notes of the issue log: jobs set aside until an invitation (FR-034, DEC-055), confirmed facts as evidence for claims | SRC-024 | BUILT AND SIMULATED |
+| P3-T029 | First failed submission and the development notes: SUB-023, SUB-024, DEC-056, DEC-057, calls per day, what is sent apart from the rest (FR-035), advice next to actions (FR-036), standing requests of Chris go to the issue log | SRC-025 | BUILT AND SIMULATED; NO SUBMISSION THROUGH THE SERVICE HAS WORKED YET |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
 
@@ -1139,3 +1147,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 17 | 0.5 | 2026-12-15 | IN PROGRESS | SRC-021: the Slack messages rebuilt around one question each (FR-029 to FR-033, DEC-050 to DEC-053, P3-T025; FR-005, FR-007 and FR-024 changed; DEC-038 superseded), answered jobs are never closed by the service (DEC-051, LOOP-016), reopening fixed (LOOP-007), Upwork's boost and refund rules (SUB-017 to SUB-019, MON-007 to MON-009, P3-T026). The trend analysis of all proposals is recorded for later (P5-T011). Built and running since 21:03 ET | Claude, with Chris |
 | 18 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-022: only jobs that Chris engaged with wait for their word, all others may be skipped or expire by themselves (FR-005, DEC-051, LOOP-008, LOOP-016, LOOP-017); quiet hours from 20:00; settlement of boosts described from the Connects history, P5-T012 proposed. The audit itself is a local report, because it holds real data (SR-011). Built and running since 08:23 ET | Claude, with Chris |
 | 19 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-023 and SRC-024: no boost at submission, and none without recent activity of the client (DEC-054 supersedes DEC-031; FR-011, FR-022, SR-007, BOOST, SUB and MON cases changed; SUB-020, MON-010). From the issue log: jobs set aside until an invitation, and invitations that bring back any job (FR-034, DEC-055, LOOP-018, SUB-021, SUB-022), confirmed facts as evidence (P3-T028) | Claude, with Chris |
+| 20 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-025: the first submission failed at Upwork, in this service and in ChatGPT. Only jobs whose page was read are submitted here (DEC-056), job pages are kept for new jobs (DEC-057), background calls have a limit per day (OR-004), a failed submission leads to sending by hand (SUB-023). What is sent stands apart on the card (FR-035), advice is stored next to actions (FR-036), availability is resolved (Q-006) | Claude, with Chris |

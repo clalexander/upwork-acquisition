@@ -51,6 +51,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     notified_at: null,
     last_result: null,
     answered: false,
+    submit_failure: null,
   };
   const rating = (value: number, why: string) => ({ rating: value, why });
   const assessment: AssessmentRow = {
@@ -123,7 +124,8 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
       screening_answers: [{ question: 'Describe a similar system you made faster.', answer: 'This is an invented answer. A real one names the system, what was slow and what changed.' }],
       highlight_evidence_ids: ['E1'],
       claim_audit: [{ claim: 'Similar rescue work', evidence_id: 'E1', level: 'L1' }],
-      notes_for_chris: 'The client asks for a start date. Add it yourself if you want to name one.',
+      missing_for_client: ['The date on which you could start'],
+      notes_for_chris: 'The next sale may be close, so a quick answer helps.',
     },
   };
   return {

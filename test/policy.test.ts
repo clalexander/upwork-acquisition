@@ -1,6 +1,7 @@
 // TST-001: dispositions and score.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { draftProblems } from '../src/policy/draft-checks.ts';
 import { decide, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
 import { settings } from './fixtures.ts';
 
@@ -92,4 +93,13 @@ test('conditions outrank downsides, and an AI gap is only ever a condition (DISP
   assert.equal(decide({ ...good, soft_downsides: ['late'] }, policy).disposition, 'optional_apply');
   assert.equal(decide({ ...good, soft_downsides: ['late'], conditions: ['send a video'] }, policy).disposition, 'conditional_apply');
   assert.equal(decide({ ...good, ai_gaps: ['Have you run RAG in production?'] }, policy).disposition, 'conditional_apply');
+});
+
+test('a draft has no gaps and offers no other hours than the evidence register', () => {
+  const letter = (text: string) => ({ cover_letter: `${text} ${'word '.repeat(60)}`, screening_answers: [], claim_audit: [] });
+  const problems = (text: string, hours: { min: number; max: number } | null = { min: 10, max: 15 }) => draftProblems(letter(text), new Set(), hours);
+  assert.deepEqual(problems('I can give this 10 to 15 hours a week. It saves you 40 hours a week. We could rebuild the todo app.'), []);
+  assert.match(problems('I can give this 40 hours per week.').join(), /10 to 15/);
+  assert.match(problems('I am available 10 hours a week.', null).join(), /Do not state weekly hours/);
+  for (const gap of ['[Chris: start date]', '[your name]', 'TBD', '{{link}}']) assert.match(problems(`It starts on ${gap}.`).join(), /left to fill in/);
 });

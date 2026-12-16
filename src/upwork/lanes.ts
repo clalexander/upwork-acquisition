@@ -1,3 +1,5 @@
+import { untilReset } from './quota.ts';
+
 export type Lane = 'interactive' | 'discovery' | 'detail' | 'account';
 
 export interface LaneLimits {
@@ -8,6 +10,17 @@ export interface LaneLimits {
 
 const WINDOW_MS = 60_000;
 const MAX_PAUSE_MS = 3 * 60_000;
+
+/**
+ * Minutes to wait after the first, second and following refusal in a row. Upwork asks to leave job pages alone for at least
+ * an hour when refusals persist; the first two can also come from private jobs.
+ */
+const BACKOFF: Record<Lane, readonly number[]> = {
+  interactive: [1, 2, 4, 8],
+  discovery: [1, 2, 4, 8, 8, 60],
+  account: [1, 2, 4, 8, 8, 60],
+  detail: [1, 2, 60, 120, 240],
+};
 
 /**
  * Keeps all Upwork calls inside one budget and always leaves room for the user's own actions:
@@ -70,13 +83,22 @@ export class LaneGate {
     }
   }
 
-  /** Backs off one lane after a throttle: the stated time, or one minute doubling to eight. */
-  throttled(lane: Lane, statedMs?: number): number {
-    const strikes = (this.strikes.get(lane) ?? 0) + 1;
+  /** Backs off one lane after a refusal, for longer each time, or for as long as Upwork says. Its daily limits end at midnight UTC. */
+  throttled(lane: Lane, statedMs = 0): number {
+    this.backOff(lane, (this.strikes.get(lane) ?? 0) + 1, this.now(), statedMs);
+    return this.cooldownLeft(lane);
+  }
+
+  /** Goes on with the refusals from before a restart, so that a restart does not mean another round of refused calls. */
+  restore(lane: Lane, strikes: number, lastAt: number): void {
+    if (strikes > 0) this.backOff(lane, strikes, lastAt);
+  }
+
+  private backOff(lane: Lane, strikes: number, from: number, statedMs = 0): void {
     this.strikes.set(lane, strikes);
-    const wait = strikes >= 6 && lane !== 'interactive' ? 60 * WINDOW_MS : Math.max(statedMs ?? 0, Math.min(2 ** (strikes - 1), 8) * WINDOW_MS);
-    this.cooldownUntil.set(lane, this.now() + wait);
-    return wait;
+    const steps = BACKOFF[lane];
+    const wait = Math.max(statedMs, steps[Math.min(strikes, steps.length) - 1] * WINDOW_MS);
+    this.cooldownUntil.set(lane, from + Math.min(wait, untilReset(from)));
   }
 
   cooldownLeft(lane: Lane): number {

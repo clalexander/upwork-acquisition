@@ -1,9 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { parse } from 'yaml';
 import { z } from 'zod';
 import type { Sql } from './db.ts';
+import { readYaml } from './private-file.ts';
 
 const dayNight = z.object({ day: z.number().positive(), night: z.number().positive() });
 const step = z.object({ model: z.string(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']) });
@@ -48,6 +47,8 @@ export const SettingsSchema = z.object({
     max_calls_per_minute: z.number().int().positive(),
     background_calls_per_minute: z.number().int().positive(),
     detail_calls_per_minute: z.number().int().positive(),
+    /** Where background work stops for the day, so that Upwork's own daily limits are never reached. */
+    background_calls_per_day: z.object({ search: z.number().int().positive(), read: z.number().int().positive(), job_page: z.number().int().positive() }),
   }),
   schedule: z.object({
     day_start_hour: z.number().int().min(0).max(23),
@@ -64,9 +65,11 @@ export const SettingsSchema = z.object({
     fresh_minutes: z.number().positive(),
     older_minutes: z.number().positive(),
     max_age_days: z.number().positive(),
+    /** With many live proposals, each one is looked at less often, so that all looks together stay below this. */
+    looks_per_day: z.number().positive(),
   }),
-  /** Searches of the whole marketplace, newest first. All of them run on every turn. `params` go to Upwork as they are. */
-  market_searches: z.array(z.object({ name: z.string().min(1), params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) })),
+  /** Searches of the whole marketplace, newest first. `params` go to Upwork as they are. A quiet category can be read less often than every turn. */
+  market_searches: z.array(z.object({ name: z.string().min(1), every_minutes: z.number().positive().optional(), params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) })),
   /** One title per turn, in rotation. */
   search_titles: z.array(z.string().min(1)).min(1),
   slack: z.object({
@@ -98,7 +101,7 @@ export class SettingsStore {
 
   /** Reads the file and returns whether it changed. A file with a mistake throws and leaves the current settings in use. */
   async load(privateDir: string): Promise<boolean> {
-    const values = SettingsSchema.parse(parse(readFileSync(join(privateDir, 'config/settings.yaml'), 'utf8')));
+    const values = readYaml(join(privateDir, 'config/settings.yaml'), SettingsSchema);
     const [last] = await this.sql`select id, values from settings_version order by id desc limit 1`;
     const changed = !last || !isDeepStrictEqual(last.values, values);
     if (changed) {

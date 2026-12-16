@@ -1,5 +1,5 @@
 import { nearLimit, type Spending } from '../claude/budget.ts';
-import { JOB_LISTS, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
+import { callsText, JOB_LISTS, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
 import type { ApplicationRow, JobRow, Stage } from '../store.ts';
 import type { ProposalState } from '../upwork/parse.ts';
 import { SOURCES, type Source } from '../workflows/runner.ts';
@@ -74,7 +74,8 @@ function claudeTiles(spending: Spending | null): [string, string, Color][] {
   ];
 }
 
-function sourcesFold({ sources, paused }: ServiceState, titles: number): Block {
+function sourcesFold(state: ServiceState, titles: number): Block {
+  const { sources, paused } = state;
   const rows = sources.map(({ source, every_minutes, last_run_at, last_success_at, last_error, jobs }): Cell[] => {
     const stopped = paused.includes(SOURCES[source]);
     const next = last_run_at ? new Date(last_run_at.getTime() + every_minutes * 60_000) : null;
@@ -92,7 +93,10 @@ function sourcesFold({ sources, paused }: ServiceState, titles: number): Block {
   return fold('satellite_antenna', 'What it reads, and when', [
     [`${working} of ${sources.length} working`, working === sources.length ? 'green' : 'red'],
     ...(newest > 0 ? [[`Last read ${ago(new Date(newest))}`, 'gray'] satisfies Tag] : []),
-  ], [table([['Source', 'State', 'Every', 'Last read', 'Next', 'Jobs in 24 h'], ...rows])]);
+  ], [
+    table([['Source', 'State', 'Every', 'Last read', 'Next', 'Jobs in 24 h'], ...rows]),
+    context(`Calls to Upwork since midnight UTC: ${callsText(state)}. Background work stops there, so that your own actions always go through.`),
+  ]);
 }
 
 const scoreCell = (score: number | null): Cell => (score === null ? numberCell(-1, '-') : numberCell(score, String(score)));

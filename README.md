@@ -18,6 +18,8 @@ Writing to Upwork always takes two taps. **Yes, prepare it** creates the officia
 
 Every message starts with what it wants from you. 🚨 means that waiting costs something, 👉 that a decision waits for you in your own time, and anything else needs nothing. A button is replaced by what you did and what came of it, and the details go to the thread. A job that you engaged with, for example by answering its questions, stays open until you decide: the service only changes its suggestion. Any other job it skips by itself when it stops fitting or when you leave it alone for long enough, and **Reopen** brings it back. A job that became private can wait for an invitation: it leaves your list, and returns with its draft when the client invites you.
 
+**What the client gets** on a card is the whole proposal, word for word. Everything else on the card is marked as not sent. The service submits only jobs whose page it could read; for any other, or when Upwork fails to submit one, the card links to the job so that you can send it there.
+
 ## Setup
 
 1. Clone the private repository into `private/`, or start from `examples/private/`.

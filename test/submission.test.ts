@@ -13,20 +13,21 @@ const JOB = '1';
 const PROPOSAL = '7';
 type Json = Record<string, any>;
 
-function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; cooldown?: number; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing'] } = {}) {
+function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; cooldown?: number; unread?: boolean; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing']; letter?: string } = {}) {
   const clock = { now: Date.parse('2026-01-10T12:00:00Z') };
-  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, interest_level: 3, boost_timing: options.timing ?? null } as JobRow;
+  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, interest_level: 3, boost_timing: options.timing ?? null, submit_failure: null, detail: options.unread ? null : { screening_questions: ['Why you?'] } } as unknown as JobRow;
   const draft = {
     job_id: JOB, version: 1,
     strategy_snapshot: { bidding: { boost: 'when_client_active', share_of_ceiling: 1 } },
     output: {
-      cover_letter: 'Hello', screening_answers: [{ question: 'Why you?', answer: 'Because.' }], highlight_evidence_ids: [],
+      cover_letter: options.letter ?? 'Hello', screening_answers: [{ question: 'Why you?', answer: 'Because.' }], highlight_evidence_ids: [],
       terms: { contract_type: 'hourly', amount: options.amount ?? 80, hours: { low: 20, base: 40, high: 60 }, duration: '1_to_3_months', milestones: [] },
     },
   } as unknown as DraftRow;
   const previews = new Map<string, PreviewRow>();
   const calls: { name: string; params: Json }[] = [];
   const listed: Json[] = [];
+  const issues: string[] = [];
   let cancelled = 0;
   let refusal: BoostRefusal | null = null;
   let boosted: number | null = null;
@@ -41,9 +42,9 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     proposalStates: async () => [],
     saveBoostRefusal: async (_, r) => void (refusal = r),
     markBoosted: async (_, connects) => void (boosted = connects),
-    advance: async (_, from, to) => {
+    advance: async (_, from, to, patch = {}) => {
       if (![from].flat().includes(job.stage)) return false;
-      job.stage = to;
+      Object.assign(job, patch, { stage: to });
       return true;
     },
     savePreview: async (p) => void previews.set(p.preview_id, p),
@@ -93,6 +94,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     },
     settings: () => settings,
     highlights: () => ({}),
+    issues: { record: async (type) => void issues.push(type) },
     now: () => clock.now,
   });
   const ready = async () => {
@@ -100,7 +102,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     assert.equal(result.type, 'ready');
     return (result as Extract<typeof result, { type: 'ready' }>).preview;
   };
-  return { service, job, previews, calls, count, clock, ready, store, cancellations: () => cancelled, refusal: () => refusal, boosted: () => boosted };
+  return { service, job, previews, calls, issues, count, clock, ready, store, cancellations: () => cancelled, refusal: () => refusal, boosted: () => boosted };
 }
 
 const WRITES: [string, string, Json?][] = [
@@ -221,21 +223,54 @@ test('a job that became private, or that Chris was invited to, stays with Chris 
   assert.deepEqual([invited.job.stage, invited.job.invitation_uid, invited.count('manage_proposals create')], ['awaiting_user', 'i', 0]);
 });
 
+test('a proposal that Upwork fails to submit comes back to Chris to send by hand, and is not repeated at once (SUB-023)', async () => {
+  let broken = true;
+  const t = setup({
+    responses: {
+      'confirm_preview confirm': () => {
+        if (broken) throw new UpworkError('rejected', 'Proposal submission failed: UNEXPECTED_ERROR', 0, { trace_id: 't1' });
+        return { status: 'ok' };
+      },
+    },
+  });
+  const p = await t.ready();
+  const failed = await t.service.confirm(CHRIS, p.preview_id, p.terms_hash);
+  assert.deepEqual(failed, { type: 'failed', failure: { at: new Date(t.clock.now).toISOString(), error: 'Proposal submission failed: UNEXPECTED_ERROR', trace_id: 't1', verified: true } });
+  assert.deepEqual([t.job.stage, t.job.submit_failure?.trace_id, t.issues], ['awaiting_user', 't1', ['submission_failed']]);
+  assert.equal((await t.service.confirm(CHRIS, p.preview_id, p.terms_hash)).type, 'blocked');
+  const again = await t.service.prepare(CHRIS, JOB);
+  assert.match((again as { reason: string }).reason, /in 60 minutes/);
+  assert.equal(t.count('manage_proposals create'), 1);
+  broken = false;
+  t.clock.now += 61 * 60_000;
+  const q = await t.ready();
+  assert.equal((await t.service.confirm(CHRIS, q.preview_id, q.terms_hash)).type, 'submitted');
+});
+
+test('a proposal with a gap in it never becomes a preview (SUB-024)', async () => {
+  const t = setup({ letter: 'I can start on [Chris: start date].' });
+  assert.match(((await t.service.prepare(CHRIS, JOB)) as { reason: string }).reason, /\[Chris: start date\]/);
+  assert.equal(t.calls.length, 0);
+});
+
 test('a job-view cooldown skips the refresh but not the preview (SUB-002)', async () => {
   const t = setup({ cooldown: 60_000 });
   await t.ready();
   assert.equal(t.count('find_jobs get'), 0);
 });
 
-test('a job page that Upwork refuses to open does not stop the preview (SUB-002)', async () => {
-  const t = setup({
-    responses: {
-      'find_jobs get': () => {
-        throw new UpworkError('throttled', 'refused');
-      },
-    },
-  });
-  await t.ready();
+test('a job page that Upwork refuses to open stops the preview only when it was never read (SUB-002)', async () => {
+  const refused = { 'find_jobs get': () => { throw new UpworkError('throttled', 'refused'); } };
+  await setup({ responses: refused }).ready();
+  const t = setup({ responses: refused, unread: true });
+  assert.match(((await t.service.prepare(CHRIS, JOB)) as { reason: string }).reason, /have not read/);
+  assert.deepEqual([t.count('manage_proposals create'), t.job.stage], [0, 'awaiting_user']);
+});
+
+test('a question on the job page that the draft does not answer comes back before anything is prepared', async () => {
+  const t = setup({ unread: true, responses: { 'find_jobs get': () => ({ can_apply: true, screening_questions: [{ question: 'Why you?' }, { question: 'When?' }] }) } });
+  assert.deepEqual(await t.service.prepare(CHRIS, JOB), { type: 'questions', questions: ['Why you?', 'When?'] });
+  assert.equal(t.count('manage_proposals create'), 0);
 });
 
 test('terms below the floor never reach Upwork', async () => {
@@ -252,17 +287,17 @@ test('unanswered screening questions come back instead of a preview', async () =
 });
 
 test('a failed confirmation is not retried and not reported as submitted (SUB-008)', async () => {
-  const failures: (() => Json)[] = [
-    () => {
+  const failures: ['failed' | 'blocked', () => Json][] = [
+    ['failed', () => {
       throw new Error('connection lost');
-    },
-    () => ({ submitted: false, message: 'outbid' }),
-    () => ({ status: 'ok', boost: { recommended_connects: 60 } }),
+    }],
+    ['blocked', () => ({ submitted: false, message: 'outbid' })],
+    ['blocked', () => ({ status: 'ok', boost: { recommended_connects: 60 } })],
   ];
-  for (const fail of failures) {
+  for (const [outcome, fail] of failures) {
     const t = setup({ responses: { 'confirm_preview confirm': fail } });
     const p = await t.ready();
-    assert.equal((await t.service.confirm(CHRIS, p.preview_id, p.terms_hash)).type, 'blocked');
+    assert.equal((await t.service.confirm(CHRIS, p.preview_id, p.terms_hash)).type, outcome);
     assert.equal(t.job.stage, 'awaiting_user');
     assert.equal((await t.service.confirm(CHRIS, p.preview_id, p.terms_hash)).type, 'blocked');
     assert.equal(t.count('confirm_preview confirm'), 1);

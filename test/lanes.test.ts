@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LaneGate, type Lane } from '../src/upwork/lanes.ts';
+import { callGroup } from '../src/upwork/quota.ts';
 
 const limits = { max_calls_per_minute: 6, background_calls_per_minute: 4, detail_calls_per_minute: 1 };
 
@@ -52,9 +53,25 @@ test('a throttled lane backs off alone, for longer each time, until a call succe
   assert.equal(gate.delay('interactive'), 0);
   assert.equal(gate.delay('discovery'), 0);
   assert.equal(gate.throttled('detail'), 120_000);
-  assert.equal(gate.throttled('detail', 600_000), 600_000);
-  clock.now += 600_000;
+  assert.equal(gate.throttled('discovery', 600_000), 600_000);
+  assert.equal(gate.throttled('detail'), 3_600_000);
+  clock.now += 3_600_000;
   assert.equal(gate.delay('detail'), 0);
   gate.succeeded('detail');
   assert.equal(gate.throttled('detail'), 60_000);
+});
+
+test('refused job pages stay closed across a restart, but not beyond the daily reset of Upwork (OR-010)', () => {
+  const { clock, gate } = setup();
+  gate.restore('detail', 4, clock.now - 1_800_000);
+  assert.equal(gate.cooldownLeft('detail'), 2 * 3_600_000 - 1_800_000);
+  clock.now = 23.5 * 3_600_000;
+  assert.equal(gate.throttled('detail'), 1_800_000);
+});
+
+test('each call counts towards the daily limit that Upwork applies to it', () => {
+  assert.deepEqual(
+    [['find_jobs', 'smart_search'], ['find_jobs', 'get'], ['list_freelancer_proposals', 'get'], ['get_freelancer_dashboard', 'check'], ['manage_proposals', 'create']].map(([tool, action]) => callGroup(tool, action)),
+    ['search', 'job_page', 'read', 'read', null],
+  );
 });

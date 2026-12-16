@@ -80,7 +80,7 @@ export class JobActions {
     const answered = answers.length > 0 || facts !== '';
     if (!answered && !instruction && !edited && !strategy_id && !preferred) throw new Error('Nothing was answered or changed.');
     if (!EDITABLE.includes(job.stage)) throw this.notEditable(job);
-    await this.store.recordAction(this.userId, 'respond', jobId, changes);
+    await this.store.recordAction(this.userId, 'respond', jobId, { ...changes });
     if (preferred) await this.store.patch(jobId, preferences);
     if (edited) await this.drafts.saveEdit(job, (draft) => applyEdit(draft, edit));
 

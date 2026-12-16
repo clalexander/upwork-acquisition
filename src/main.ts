@@ -42,7 +42,8 @@ const policy = new PolicyLibrary(config.privateDir);
 policy.reload();
 
 const store = new Store(sql);
-const upwork = new UpworkGateway(sql, new LaneGate(() => settings.current.upwork), config.orgUid, config.dataDir);
+const upwork = new UpworkGateway(sql, new LaneGate(() => settings.current.upwork), config.orgUid, config.dataDir, () => settings.current.upwork.background_calls_per_day);
+await upwork.restore();
 const claude = new ClaudeGateway(sql, settings, new IssueLog(sql), config.anthropicKey);
 const slack = new SlackInterface(config.slack, sql);
 const discovery = new Discovery(store, upwork, settings);
@@ -56,6 +57,7 @@ const submission = new SubmissionService({
   upwork,
   settings: () => settings.current,
   highlights: (ids) => policy.highlights(ids),
+  issues: claude.issues,
 });
 
 // A crash may have interrupted an action. Never assume it went through: the proposal sync finds real submissions.
@@ -66,6 +68,8 @@ await sql`
 await sql`update command set status = 'failed', reply = 'interrupted by a restart', finished_at = now() where status = 'running'`;
 
 await slack.start({ store, policy, settings, claude, proposals, jobs, commands, submission });
+// The service only starts with files that it could read.
+await slack.resolve('private_files');
 if (!claude.configured) {
   await slack.alert('claude:not_configured', 'Started without an Anthropic API key. Jobs and proposals are collected, but nothing is judged or drafted until `ANTHROPIC_API_KEY` is set in `.env`.');
 }
@@ -160,7 +164,7 @@ async function privateFiles(): Promise<boolean> {
     }
   } catch (error) {
     log('private_files_failed', { error: errorText(error) });
-    await slack.alert('private_files', `A policy or settings file has a problem, so the last good version stays in use: ${errorText(error).slice(0, 500)}`);
+    await slack.alert('private_files', `A change to a policy or settings file could not be applied, so I go on with the last good version. Nothing for you to do here; it gets fixed in a development session.\n${errorText(error).slice(0, 500)}`, { urgency: 'info' });
   }
   return false;
 }

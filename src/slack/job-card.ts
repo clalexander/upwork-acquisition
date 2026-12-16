@@ -1,4 +1,4 @@
-import type { Evidence } from '../policy/library.ts';
+import { attachable, type Evidence } from '../policy/library.ts';
 import { boostPlan, effectiveRate, grossRevenue } from '../policy/money.ts';
 import type { Strategy } from '../policy/strategy.ts';
 import { headlineOf, jobAsk, jobStep, jobUrgency, openQuestions, type Ask, type JobAsk } from '../policy/attention.ts';
@@ -6,11 +6,11 @@ import type { BoostState } from '../policy/proposals.ts';
 import { changedRatings, weakRatings } from '../policy/score.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
-import { termsOf } from '../submission.ts';
-import { PROPOSALS_URL, type ProposalState, type ProposalsTier } from '../upwork/parse.ts';
+import { RETRY_AFTER_MS, termsOf } from '../submission.ts';
+import { PROPOSALS_URL, stripTags, type ProposalState, type ProposalsTier } from '../upwork/parse.ts';
 import { TIMING_LABELS } from './card-form.ts';
 import {
-  actions, ago, bullets, busyLine, button, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, table, tags, usd, verbatim, words,
+  actions, ago, bullets, busyLine, button, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, slackTime, table, usd, verbatim, words,
   type Block, type Color, type Pages, type Tag,
 } from './kit.ts';
 import { boostPreview, proposalPreview } from './preview.ts';
@@ -129,24 +129,89 @@ function overview(data: Drafted): Block {
   ]);
 }
 
-function proposalFold({ draft, evidence }: Drafted): Block {
-  const { output } = draft;
-  const { terms } = output;
-  const highlights = output.highlight_evidence_ids.map((id) => evidence.find((e) => e.id === id)?.title ?? id);
-  const answers = output.screening_answers.map((a) => `*${escape(a.question)}*\n${escape(a.answer)}`).join('\n\n');
-  return fold('memo', `Proposal draft ${draft.version}`, [[price(draft), 'blue'], [`${terms.hours.base} h`, 'gray'], [words(terms.duration), 'gray']], [
+const NOT_SENT: Tag = ['Not sent', 'gray'];
+
+/** Everything that reaches the client, and nothing else. `null` is what Upwork does not say. */
+interface Sent {
+  price: string;
+  duration: string | null;
+  milestones: { description: string; amount: number }[];
+  highlights: string[] | null;
+  letter: string;
+  answers: { question: string; answer: string }[];
+}
+
+function sentByDraft({ draft, evidence }: Drafted): Sent {
+  const { terms, cover_letter, screening_answers, highlight_evidence_ids } = draft.output;
+  return {
+    price: price(draft), duration: terms.contract_type === 'fixed' ? words(terms.duration) : null, milestones: terms.milestones,
+    highlights: attachable(evidence, highlight_evidence_ids).map((e) => e.title), letter: cover_letter, answers: screening_answers,
+  };
+}
+
+/** From the request that the official preview was made with. It is what Submit confirms. */
+function sentByPreview({ details }: PreviewRow, evidence: Evidence[]): Sent {
+  const p = details?.params ?? {};
+  const ids: string[] = ['portfolio_project_ids', 'work_history_ids', 'certificate_ids'].flatMap((k) => p[k] ?? []);
+  const title = (id: string) => evidence.find((e) => [e.portfolio_project_id, e.work_history_id, e.certificate_id].includes(id))?.title ?? `Highlight ${id}`;
+  return {
+    price: `${usd(p.charged_amount ?? 0)}${p.payment_mode ? ' fixed' : '/h'}`, duration: p.estimated_duration ? words(p.estimated_duration) : null, milestones: p.milestones ?? [],
+    highlights: ids.map(title), letter: p.cover_letter ?? '', answers: p.answers ?? [],
+  };
+}
+
+/** As Upwork returns a submitted proposal, also one that Chris wrote there by hand. */
+function sentByUpwork({ payload: p }: ApplicationRow): Sent | null {
+  if (!p.proposalCoverLetter) return null;
+  const answers = (p.questionsAnswers ?? []).map((a: Record<string, unknown>) => ({ question: stripTags(a.question), answer: stripTags(a.answer) }));
+  return { price: usd(Number(p.terms?.chargeRate?.rawValue ?? 0)), duration: null, milestones: [], highlights: null, letter: stripTags(p.proposalCoverLetter), answers };
+}
+
+/** The proposal itself, apart from everything that is only for Chris. */
+function sentFold(title: string, label: Tag, sent: Sent, open: boolean): Block {
+  const { price, duration, milestones, highlights, letter, answers } = sent;
+  return fold('outbox_tray', title, [label, [price, 'blue']], [
     fields([
-      [terms.contract_type === 'hourly' ? 'Rate' : 'Price', price(draft)],
-      ['Hours (low, likely, high)', `${terms.hours.low}, ${terms.hours.base}, ${terms.hours.high}`],
-      ['Strategy', `${escape(draft.strategy_snapshot.name)}${draft.applicable_strategy_ids.includes(draft.strategy_id) ? '' : ' (no specific strategy matched)'}`],
-      ['Highlights', highlights.length > 0 ? bullets(highlights) : 'None'],
+      ['Price', price],
+      ...(duration ? [['Duration', duration] satisfies [string, string]] : []),
+      ...(highlights ? [['Highlights from your profile', highlights.length > 0 ? bullets(highlights) : 'None'] satisfies [string, string]] : []),
     ]),
-    ...(terms.milestones.length > 0 ? [table([['Milestone', 'Amount'], ...terms.milestones.map((m) => [m.description, usd(m.amount)])])] : []),
+    ...(milestones.length > 0 ? [table([['Milestone', 'Amount'], ...milestones.map((m) => [m.description, usd(m.amount)])])] : []),
     section('*Cover letter*'),
-    ...verbatim(output.cover_letter),
-    ...(answers ? [section(`*Screening answers*\n\n${answers}`)] : []),
-    section(`*Why this approach*\n${bullets([output.fit_rationale, output.approach.opening, output.approach.price_position, output.approach.client_question].filter(Boolean))}`),
+    ...verbatim(letter),
+    ...(answers.length > 0 ? [section('*Answers to the questions of the client*'), ...verbatim(answers.map((a) => `${a.question}\n${a.answer}`).join('\n\n'))] : []),
+  ], open);
+}
+
+function reasoningFold({ draft }: Drafted): Block {
+  const { fit_rationale, approach, terms } = draft.output;
+  const strategy = `${draft.strategy_snapshot.name}${draft.applicable_strategy_ids.includes(draft.strategy_id) ? '' : ' (no specific strategy matched)'}`;
+  return fold('bulb', 'Why this approach', [NOT_SENT, [draft.strategy_snapshot.name, 'purple']], [
+    section(
+      ([
+        ['Strategy', `${strategy}. ${fit_rationale}`],
+        ['Opening', approach.opening],
+        ['Price', approach.price_position],
+        ['Question at the end', approach.client_question],
+        ['Hours I expect', `${terms.hours.low} at least, ${terms.hours.base} likely, ${terms.hours.high} at most`],
+      ] as const).filter(([, text]) => text).map(([label, text]) => `*${label}*\n${escape(text)}`).join('\n'),
+    ),
   ]);
+}
+
+/** What helps Chris decide. */
+function forChrisFold({ job, assessment, draft }: Assessed): Block[] {
+  const a = assessment.output;
+  const risks = [...a.soft_downsides, ...a.risks];
+  const later = job.answered ? [...a.conditions, ...a.ai_gaps].map((q) => q.question) : [];
+  const blocks = [
+    ...(draft?.output.notes_for_chris ? [section(`*📌 Note*\n${escape(draft.output.notes_for_chris)}`)] : []),
+    ...(a.reasons_to_apply.length > 0 ? [section(`*✅ Why it fits*\n${bullets(a.reasons_to_apply)}`)] : []),
+    ...(risks.length > 0 ? [section(`*⚠️ Risks*\n${bullets(risks)}`)] : []),
+    ...(later.length > 0 ? [section(`*❔ Still open*\n${bullets(later)}`)] : []),
+    ...(job.detail ? [] : [section('*🔒 Not opened yet*\nUpwork limits how many job pages can be opened, so this comes from the search result. Look at the job before you send: it may have questions, and the Connects cost is unknown.')]),
+  ];
+  return blocks.length > 0 ? [fold('eyes', 'Only for you', [NOT_SENT], blocks, true)] : [];
 }
 
 function matchFold(data: Assessed): Block {
@@ -223,7 +288,7 @@ function checksFold({ draft }: Drafted): Block[] {
       ? [section(`*Read as the client (before the last revision)*\n${bullets([...review.stands_out.map((x) => `Stands out: ${x}`), ...review.generic_parts.map((x) => `Generic: ${x}`), ...review.missing.map((x) => `Missing: ${x}`)])}`)]
       : []),
   ];
-  return blocks.length > 0 ? [fold('mag_right', 'Claims and review', [], blocks)] : [];
+  return blocks.length > 0 ? [fold('mag_right', 'Claims and review', [NOT_SENT], blocks)] : [];
 }
 
 function activityTable(a: ApplicationRow, state: ProposalState | null): Block {
@@ -302,6 +367,7 @@ export function boostChoice(a: ApplicationRow, boost: BoostState | null, style?:
 function submittedCard(data: CardData, ask: Ask): Pages {
   const { job, assessment, draft, application: a, state, busy, boost, preview, settings } = data;
   const choice = a && !preview ? boostChoice(a, boost) : null;
+  const sent = a ? sentByUpwork(a) : null;
   return paginate(
     [
       ...opening(ask, a ? proposalTags(a, state, boost) : [['Not listed by Upwork yet', 'gray']]),
@@ -313,7 +379,7 @@ function submittedCard(data: CardData, ask: Ask): Pages {
         : []),
       ...(a ? [activityTable(a, state)] : []),
     ],
-    [...(draft ? [proposalFold({ ...data, draft })] : []), ...(assessment ? [matchFold({ ...data, assessment })] : []), postingFold(data)],
+    [...(sent ? [sentFold('What the client got', ['Sent', 'green'], sent, false)] : []), ...(draft ? [reasoningFold({ ...data, draft })] : []), ...(assessment ? [matchFold({ ...data, assessment })] : []), postingFold(data)],
     [],
   );
 }
@@ -332,7 +398,15 @@ function decision(data: Assessed, step: JobAsk): Block[] {
   const { job, assessment, previous, draft, preview, settings } = data;
   const skip = button('skip', 'Skip', job.id);
   if (step === 'submit') {
-    return preview ? [section('*Step 2 of 2: this is what Upwork will send.* Nothing has been sent yet.'), ...proposalPreview(preview, settings)] : [];
+    return preview ? [section('*Step 2 of 2.* Submit sends exactly what is in *What the client gets* below, and nothing else. Nothing has been sent yet.'), ...proposalPreview(preview, settings)] : [];
+  }
+  if (step === 'send_by_hand') {
+    const { at, verified } = job.submit_failure!;
+    return [
+      section(`*You confirmed it, and Upwork failed to submit it.* ${verified ? 'Nothing was sent and no Connects were spent.' : 'I could not read your proposals afterwards, so check there first that it was not sent.'}${job.detail ? '' : ' Upwork had not let me open the job page, so the client may ask for something that I could not see. *Apply now* on Upwork shows it.'}\nThe surest way now: open the job on Upwork, tap *Apply now* there, and copy what is in *What the client gets* below. I notice it within about an hour and follow it from there.`),
+      actions(`job:${job.id}`, [{ ...link('Submit it on Upwork', job.url), style: 'primary' }, button('prepare', 'Try again here', job.id), button('change', 'Change something', job.id), skip]),
+      context(`Upwork asks not to repeat a failed request at once, so *Try again here* works from ${slackTime(new Date(Date.parse(at) + RETRY_AFTER_MS))} on${job.detail ? '' : ', and only once Upwork opens the job page for me'}.`),
+    ];
   }
   if (step === 'skip') {
     return [
@@ -360,6 +434,12 @@ function decision(data: Assessed, step: JobAsk): Block[] {
   }
   const questions = openQuestions(job, assessment);
   const n = questions.length === 1 ? '1 question' : `${questions.length} questions`;
+  if (step === 'apply' && !job.detail) {
+    return [
+      actions(`job:${job.id}`, [{ ...link('Submit it on Upwork', job.url), style: 'primary' }, button('prepare', 'Prepare it here', job.id), button('change', 'Change something', job.id), skip]),
+      context('Upwork has not let me open this job page, so I cannot see whether the client asks questions. *Apply now* on Upwork shows them, and the text to copy is below. *Prepare it here* works once the page opens for me.'),
+    ];
+  }
   return [
     ...(step === 'answer'
       ? [section(`*My ${n} first, because the answers change the proposal*\n${bullets(questions.map((q) => q.question))}`)]
@@ -387,24 +467,25 @@ export function jobCard(data: CardData): Pages {
   ];
   if (!assessment) return { main: [...top, busyLine(working ?? words(job.stage))], more: [] };
 
-  const a = assessment.output;
-  const risks = [...a.soft_downsides, ...a.risks];
-  const later = job.answered ? [...a.conditions, ...a.ai_gaps].map((q) => q.question) : [];
+  // Drafts from before this was asked do not have it.
+  const missing = draft?.output.missing_for_client ?? [];
+  const sent = draft && sentFold(
+    'What the client gets', ['This is sent', 'green'],
+    step === 'submit' && data.preview ? sentByPreview(data.preview, data.evidence) : sentByDraft({ ...data, draft }), step !== null && step !== 'skip' && step !== 'answer',
+  );
   return paginate(
     [
       ...top,
       ...(draft && step !== 'submit' ? [overview({ ...data, draft })] : []),
       ...(draft && draft.problems.length > 0 && step !== 'skip' ? [section(`*🚧 Fix before sending*\n${bullets(draft.problems)}`)] : []),
+      ...(missing.length > 0 && step !== 'skip' ? [section(`*🧩 The client also asks for this, and the proposal leaves it out*\n${bullets(missing)}\n_Tell me with *Change something*, or send it without._`)] : []),
       ...(busy || !step ? [busyLine(working ?? words(job.stage))] : decision({ ...data, assessment }, step)),
       divider,
-      ...(a.reasons_to_apply.length > 0 ? [section(`*✅ Why it fits*\n${bullets(a.reasons_to_apply)}`)] : []),
-      ...(risks.length > 0 ? [section(`*⚠️ Risks*\n${bullets(risks)}`)] : []),
-      ...(later.length > 0 ? [section(`*❔ Still open*\n${bullets(later)}`)] : []),
-      ...(job.detail ? [] : [section('*🔒 Not opened yet*\nUpwork limits how many job pages can be opened, so this comes from the search result. Look at the job before you send: it may have questions, and the Connects cost is unknown.')]),
-      ...(draft?.output.notes_for_chris ? [section(`*📌 Note*\n${escape(draft.output.notes_for_chris)}`)] : []),
     ],
     [
-      ...(draft ? [proposalFold({ ...data, draft })] : []),
+      ...(sent ? [sent] : []),
+      ...forChrisFold({ ...data, assessment }),
+      ...(draft ? [reasoningFold({ ...data, draft })] : []),
       competitionFold(data),
       matchFold({ ...data, assessment }),
       clientFold(data),
@@ -424,5 +505,5 @@ export function cardTitle(data: CardData): string {
 /** An earlier draft, folded, for the thread. */
 export function earlierDraft(draft: DraftRow): Block {
   const answers = draft.output.screening_answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join('\n\n');
-  return fold('scroll', `Draft ${draft.version}, replaced`, [[price(draft), 'gray']], [...verbatim(draft.output.cover_letter), ...(answers ? verbatim(answers) : [])]);
+  return fold('scroll', `Draft ${draft.version}, replaced`, [NOT_SENT, [price(draft), 'gray']], [...verbatim(draft.output.cover_letter), ...(answers ? verbatim(answers) : [])]);
 }

@@ -1,3 +1,5 @@
+import type { WeeklyHours } from './library.ts';
+
 export interface CheckableDraft {
   cover_letter: string;
   screening_answers: { question: string; answer: string }[];
@@ -7,8 +9,21 @@ export interface CheckableDraft {
 /** There is no fixed length. These only catch a letter that says nothing and one that a client would not finish. */
 const WORDS = { min: 50, max: 350 };
 
+/** What a writer leaves for someone else to fill in, such as "[Chris: start date]". */
+const GAP = /\[(?:chris|your|my|add|insert|link|url|name|date|number|company|client|tbd|todo)\b[^\]\n]*\]|<(?:your|insert|add|link)\b[^>\n]*>|\{\{[^}\n]*\}\}/gi;
+/** Only in capitals, because a client may well want a todo app. */
+const UNDECIDED = /\b(?:TBD|TODO|XXX+)\b/g;
+
+/** Parts that are still to be filled in. A proposal with one of these is never sent. */
+export function missingParts(draft: Pick<CheckableDraft, 'cover_letter' | 'screening_answers'>): string[] {
+  return [draft.cover_letter, ...draft.screening_answers.map((a) => a.answer)].flatMap((text) => [...(text.match(GAP) ?? []), ...(text.match(UNDECIDED) ?? [])]);
+}
+
+/** "I can give this 10 to 15 hours a week", but not "saves you ten hours a week". */
+const OFFERED_HOURS = /\b(?:i am|i'm|i can|i could|i have|i'd|i would|available|availability)\b[^.\n]{0,80}?\b(\d+)(?:\s*(?:to|-|–|or)\s*(\d+))?\+?\s*(?:hours|hrs)\s*(?:per|a|each|\/)\s*week/gi;
+
 /** Style and honesty rules that code can check. An empty list means the draft passes. */
-export function draftProblems(draft: CheckableDraft, evidenceIds: ReadonlySet<string>, clientSetsLength = false): string[] {
+export function draftProblems(draft: CheckableDraft, evidenceIds: ReadonlySet<string>, hours: WeeklyHours | null, clientSetsLength = false): string[] {
   const problems: string[] = [];
   const letter = draft.cover_letter.trim();
   const all = [letter, ...draft.screening_answers.map((a) => a.answer)].join('\n');
@@ -22,8 +37,11 @@ export function draftProblems(draft: CheckableDraft, evidenceIds: ReadonlySet<st
   if (/^(i am|i'm|i have|i've|as an?|with (over |more than )?\d+|my name)\b/i.test(body)) {
     problems.push('Open with the client\'s situation, not with credentials.');
   }
-  if (/\b(i am|i'm|i can be|my) (currently |immediately )?(available|availability)\b|\bhours (per|a|each) week\b/i.test(letter)) {
-    problems.push('Do not state availability; Chris has not confirmed it.');
+  const missing = missingParts(draft);
+  if (missing.length > 0) problems.push(`Nothing may be left to fill in. Leave the point out and put it into missing_for_client: ${missing.join(', ')}.`);
+  const offered = [...all.matchAll(OFFERED_HOURS)].flatMap(([, from, to]) => [from, to].filter(Boolean).map(Number));
+  if (offered.some((n) => !hours || n < hours.min || n > hours.max)) {
+    problems.push(hours ? `Chris offers ${hours.min} to ${hours.max} hours a week. Do not name other numbers.` : 'Do not state weekly hours; the evidence register has none.');
   }
   for (const c of draft.claim_audit) {
     if (!evidenceIds.has(c.evidence_id)) problems.push(`Claim without a known evidence ID: "${c.claim}" (${c.evidence_id || 'none'}).`);

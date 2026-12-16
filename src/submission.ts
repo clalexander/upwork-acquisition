@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
+import type { IssueLog } from './claude/issues.ts';
+import { missingParts } from './policy/draft-checks.ts';
 import { boostPlan, lateBoostLimit, termProblems, type LiveBoost, type Terms } from './policy/money.ts';
 import { boostRefusal, boostState, type BoostCase, type BoostRefusal } from './policy/proposals.ts';
 import type { Settings } from './settings.ts';
-import type { ApplicationRow, DraftRow, JobRow, PreviewDetails, PreviewRow, PreviewStatus, Stage } from './store.ts';
+import type { ApplicationRow, DraftRow, JobRow, PreviewDetails, PreviewRow, PreviewStatus, Stage, SubmitFailure } from './store.ts';
 import { UpworkError } from './upwork/gateway.ts';
-import { stripTags, type ProposalState } from './upwork/parse.ts';
+import { parseDetail, stripTags, type ProposalState } from './upwork/parse.ts';
 
 type Json = Record<string, any>;
 
@@ -15,6 +17,9 @@ const NOT_LOOKED_AT: Omit<ProposalState, 'status'> = {
 
 /** How Upwork answers for a job that was public before and is private now. */
 const UNREADABLE = /could not read this job/i;
+
+/** Upwork asks not to repeat a request that failed on its side right away. */
+export const RETRY_AFTER_MS = 60 * 60_000;
 
 /** Upwork may not state an expiry, so the Confirm button stops working after this time. */
 const PREVIEW_LIFETIME_MS = 20 * 60_000;
@@ -35,7 +40,7 @@ export interface SubmissionStore {
   claimPreview(id: string, termsHash: string): Promise<PreviewRow | undefined>;
   finishPreview(id: string, status: PreviewStatus, result: unknown): Promise<void>;
   cancelPreviews(jobId: string): Promise<void>;
-  recordAction(userId: string, type: string, jobId: string | null, payload?: unknown): Promise<void>;
+  recordAction(userId: string, type: string, jobId: string | null, payload?: Record<string, unknown>): Promise<void>;
 }
 
 export interface SubmissionUpwork {
@@ -49,6 +54,7 @@ export interface SubmissionDeps {
   upwork: SubmissionUpwork;
   settings: () => Settings;
   highlights: (evidenceIds: string[]) => Record<string, string[]>;
+  issues: Pick<IssueLog, 'record'>;
   now?: () => number;
 }
 
@@ -58,7 +64,11 @@ export type PrepareResult =
   | { type: 'unavailable'; reason: string }
   | { type: 'blocked'; reason: string };
 
-export type ConfirmResult = { type: 'submitted'; preview: PreviewRow; proposal: Json | null } | { type: 'blocked'; reason: string };
+export type ConfirmResult =
+  | { type: 'submitted'; preview: PreviewRow; proposal: Json | null }
+  /** Upwork took the confirmation and then did not submit the proposal. */
+  | { type: 'failed'; failure: SubmitFailure }
+  | { type: 'blocked'; reason: string };
 
 /**
  * The only code that writes to Upwork: new proposals, and boosts for submitted ones. Chris's first tap
@@ -81,6 +91,14 @@ export class SubmissionService {
     if (!draft) return { type: 'blocked', reason: 'There is no draft for this job yet.' };
     const problems = termProblems(termsOf(draft), this.deps.settings().policy);
     if (problems.length > 0) return { type: 'blocked', reason: problems.join(' ') };
+    // A window or an older draft may still have left one.
+    const missing = missingParts(draft.output);
+    if (missing.length > 0) return { type: 'blocked', reason: `The proposal still has a gap: ${missing.join(', ')}. Fill it in or take it out with "Change something". Nothing was sent.` };
+    const failed = (await store.job(jobId))?.submit_failure;
+    if (failed && this.now() - Date.parse(failed.at) < RETRY_AFTER_MS) {
+      const minutes = Math.ceil((Date.parse(failed.at) + RETRY_AFTER_MS - this.now()) / 60_000);
+      return { type: 'blocked', reason: `Upwork failed to submit this a short time ago, and trying again at once does not help. You can submit it on Upwork now, or try here again in ${minutes} minutes. Nothing was sent.` };
+    }
     if (!(await store.advance(jobId, ['awaiting_user', 'preview_ready'], 'preview_pending'))) {
       return { type: 'blocked', reason: 'This job is being worked on. Try again in a moment.' };
     }
@@ -116,9 +134,17 @@ export class SubmissionService {
     const job = (await store.job(jobId))!;
     const notes: string[] = [];
     const fresh = await this.openJob(jobId);
+    const page = fresh ? parseDetail(fresh) : job.detail;
+    const answered = new Set(draft.output.screening_answers.map((a) => normalize(a.question)));
+    const unanswered = (questions: string[]) => questions.some((q) => q && !answered.has(normalize(q)));
     if (!fresh) {
-      notes.push('The eligibility refresh was skipped because Upwork is limiting job views right now.');
+      // Upwork then cannot read the job for its preview either, so nobody would learn of a question before the client misses the answer.
+      if (!page) {
+        return { type: 'blocked', reason: 'Upwork is not opening this job page for me right now, so I cannot see whether the client asks questions that the proposal must answer. I do not submit a job that I have not read. Submit it on Upwork, where Apply now shows any questions, or try here again later. Nothing was sent.' };
+      }
+      notes.push('⚠️ Upwork is not opening job pages for me right now, so I could not check whether the job is still open.');
     } else {
+      await store.patch(jobId, { detail: page, detail_at: new Date(this.now()) });
       const status = fresh.data?.marketplaceJobPosting?.workFlowState?.status;
       if (fresh.applied) return { type: 'unavailable', reason: 'You have already applied to this job.' };
       if (status && status !== 'ACTIVE') return { type: 'unavailable', reason: `The listing is no longer open (${status}).` };
@@ -131,14 +157,19 @@ export class SubmissionService {
       return { type: 'blocked', reason: 'The client invited you to this job, so Upwork only takes your answer to the invitation, on its own page. The draft has the letter and the price for it.' };
     }
 
+    const known = page?.screening_questions ?? [];
+    if (unanswered(known)) return { type: 'questions', questions: known };
+
     const params = this.proposalParams(jobId, draft);
     const preview = await upwork.call('interactive', 'manage_proposals', 'create', params);
 
-    const answered = new Set(draft.output.screening_answers.map((a) => normalize(a.question)));
     const asked = pick(preview, 'screening_questions');
     const questions: string[] = (Array.isArray(asked) ? asked : []).map((q) => stripTags(typeof q === 'string' ? q : q.question));
-    const open = questions.filter((q) => q && !answered.has(normalize(q)));
-    if (open.length > 0) return { type: 'questions', questions };
+    if (unanswered(questions)) return { type: 'questions', questions };
+
+    if (pick(preview, 'qualification_check_unavailable')) notes.push("⚠️ Upwork could not check whether you meet this client's preferred qualifications. The job page on Upwork shows them.");
+    const unmet = pick(preview, 'unmet_preferred_qualifications');
+    if (unmet) notes.push(`⚠️ The client prefers something that your profile does not show: ${stripTags(typeof unmet === 'string' ? unmet : JSON.stringify(unmet)).slice(0, 500)}`);
 
     const balance: number | null = pick(preview, 'connects_balance') ?? null;
     const base: number | null = pick(preview, 'connects_cost') ?? null;
@@ -250,10 +281,12 @@ export class SubmissionService {
     const preview = await store.claimPreview(previewId, termsHash);
     if (!preview) return { type: 'blocked', reason: await this.whyNotConfirmable(previewId) };
     const boosting = preview.type === 'boost';
-    await store.recordAction(actorId, boosting ? 'confirm_boost' : 'confirm_submit', preview.job_id, { preview_id: previewId });
+    await store.recordAction(actorId, boosting ? 'confirm_boost' : 'confirm_submit', preview.job_id, { preview_id: previewId, ...(preview.proposal_id ? { proposal_id: preview.proposal_id } : {}) });
     return upwork.gate.interactive(async () => {
       let result: Json | null = null;
       let failure: string | null = null;
+      let trace: string | null = null;
+      let broken = false;
       try {
         result = await upwork.call('interactive', 'confirm_preview', 'confirm', { type: boosting ? 'proposal_edit_terms' : 'proposal', preview_id: previewId });
         // A new preview or new bids to beat means Upwork did not submit this one.
@@ -262,11 +295,18 @@ export class SubmissionService {
         }
       } catch (error) {
         failure = message(error);
+        trace = error instanceof UpworkError ? (error.body?.trace_id ?? null) : null;
+        broken = true;
       }
-      const proposal = boosting ? await this.findBoosted(preview.proposal_id!) : await this.findSubmitted(preview.job_id);
+      const found = boosting ? await this.findBoosted(preview.proposal_id!) : await this.findSubmitted(preview.job_id);
+      const proposal = found ?? null;
       if (failure && !proposal) {
-        await store.finishPreview(previewId, 'failed', result ?? { error: failure });
-        await store.advance(preview.job_id, 'preview_ready', 'awaiting_user');
+        const details: SubmitFailure = { at: new Date(this.now()).toISOString(), error: failure, trace_id: trace, verified: found !== undefined };
+        await store.finishPreview(previewId, 'failed', result ?? details);
+        await this.deps.issues.record('submission_failed', failure, { step: 'submit', job_id: preview.job_id }, { ...details, type: preview.type, preview_id: previewId, params: preview.details?.params ?? null, response: result });
+        const failed = broken && !boosting;
+        await store.advance(preview.job_id, 'preview_ready', 'awaiting_user', failed ? { submit_failure: details } : {});
+        if (failed) return { type: 'failed', failure: details };
         return { type: 'blocked', reason: `${boosting ? 'The boost was not added' : 'Not submitted'}: ${failure}` };
       }
       await store.finishPreview(previewId, 'confirmed', result ?? { verified: true });
@@ -283,23 +323,23 @@ export class SubmissionService {
     await this.deps.store.advance(jobId, 'preview_ready', 'awaiting_user');
   }
 
-  /** Reads Upwork back, so "submitted" never rests on the confirm response alone. */
-  private async findSubmitted(jobId: string): Promise<Json | null> {
+  /** Reads Upwork back, so "submitted" never rests on the confirm response alone. Undefined when Upwork does not answer. */
+  private async findSubmitted(jobId: string): Promise<Json | null | undefined> {
     try {
       const list = await this.deps.upwork.call('interactive', 'list_freelancer_proposals', 'list', { limit: 5 });
       const nodes: Json[] = (list.data?.vendorProposals?.edges ?? []).map((e: Json) => e.node);
       return nodes.find((n) => String(n.marketplaceJobPosting?.id) === jobId) ?? null;
     } catch {
-      return null;
+      return undefined;
     }
   }
 
-  private async findBoosted(proposalId: string): Promise<Json | null> {
+  private async findBoosted(proposalId: string): Promise<Json | null | undefined> {
     try {
       const { data } = await this.deps.upwork.call('interactive', 'list_freelancer_proposals', 'get', { id: proposalId });
       return data?.vendorProposal?.boosted ? data.vendorProposal : null;
     } catch {
-      return null;
+      return undefined;
     }
   }
 

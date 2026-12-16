@@ -97,9 +97,14 @@ export const DraftSchema = z.object({
   screening_answers: z.array(z.object({ question: z.string(), answer: z.string() })).describe('Only for formal questions you were given'),
   highlight_evidence_ids: z.array(z.string()).describe('Up to four evidence IDs whose Upwork highlight should be attached'),
   claim_audit: z.array(z.object({ claim: z.string(), evidence_id: z.string(), level: z.enum(['L0', 'L1', 'L2', 'L3']) })),
-  notes_for_chris: z.string().describe('Anything Chris should check or decide before sending; empty if nothing'),
+  missing_for_client: z.array(z.string()).describe('What the client asks for that only Chris can supply, so the letter and the answers leave it out without a gap. One short sentence each; empty if nothing'),
+  notes_for_chris: z.string().describe('Anything else Chris should check or decide before sending; empty if nothing'),
 });
 export type Draft = z.infer<typeof DraftSchema>;
+
+/** What belongs into the issue log and not into this proposal. */
+const standing_requests = z.array(z.string()).describe("What Chris asked for that should hold for all future proposals, or for the service itself, and not only for this job. One sentence each, with the facts in Chris's words. Leave out what already_noted contains. Empty if nothing");
+export const WriteSchema = DraftSchema.extend({ standing_requests });
 
 export const ReviewSchema = z.object({
   stands_out: z.array(z.string()),
@@ -113,6 +118,7 @@ export const ReviseSchema = z.object({
   type: z.enum(['answer', 'revision']),
   message: z.string().describe('The answer to Chris, or a one or two sentence summary of what changed'),
   draft: DraftSchema.nullable().describe('The complete revised draft when type is revision, otherwise null'),
+  standing_requests,
 });
 
 export const AdviceSchema = z.object({

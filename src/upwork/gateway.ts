@@ -6,6 +6,7 @@ import { errorText, log, type Sql } from '../db.ts';
 import { isAllowed } from './access.ts';
 import type { Lane, LaneGate } from './lanes.ts';
 import { FileOAuthProvider, UPWORK_MCP_URL } from './oauth.ts';
+import { callGroup, callsToday, untilReset, type DailyCalls } from './quota.ts';
 
 export type Json = Record<string, any>;
 export type UpworkErrorType = 'auth' | 'throttled' | 'rejected' | 'network';
@@ -29,14 +30,16 @@ export class UpworkGateway {
   readonly gate: LaneGate;
   private readonly sql: Sql;
   private readonly orgUid: string;
+  private readonly backgroundCallsPerDay: () => DailyCalls;
   private readonly provider: FileOAuthProvider;
   private client: Promise<Client> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(sql: Sql, gate: LaneGate, orgUid: string, dataDir: string) {
+  constructor(sql: Sql, gate: LaneGate, orgUid: string, dataDir: string, backgroundCallsPerDay: () => DailyCalls) {
     this.sql = sql;
     this.gate = gate;
     this.orgUid = orgUid;
+    this.backgroundCallsPerDay = backgroundCallsPerDay;
     this.provider = new FileOAuthProvider(resolve(dataDir, 'upwork-auth.json'), () => {
       throw new UpworkError('auth', 'Upwork sign-in has expired. Run "pnpm auth:upwork" on the host.');
     });
@@ -44,10 +47,28 @@ export class UpworkGateway {
 
   async call(lane: Lane, tool: string, action: string, params: Json = {}): Promise<Json> {
     if (!isAllowed(lane, tool, action, params)) throw new Error(`${tool} ${action} is not allowed on the ${lane} lane`);
+    if (lane !== 'interactive') await this.leaveRoom(tool, action);
     await this.gate.acquire(lane);
     const result = this.queue.then(() => this.send(lane, tool, action, params));
     this.queue = result.catch(() => {});
     return result;
+  }
+
+  /** Background work stops below Upwork's daily limits, so that Chris's own actions always go through. */
+  private async leaveRoom(tool: string, action: string): Promise<void> {
+    const group = callGroup(tool, action);
+    if (!group) return;
+    const share = this.backgroundCallsPerDay()[group];
+    if ((await callsToday(this.sql))[group] < share) return;
+    throw new UpworkError('throttled', `The share of background work in today's Upwork calls is used up (${share} of type "${group}"). It goes on after midnight UTC.`, untilReset());
+  }
+
+  /** Takes over how often Upwork refused job pages before a restart. */
+  async restore(): Promise<void> {
+    const [row] = await this.sql<{ strikes: number; last: Date | null }[]>`
+      select count(*)::int as strikes, max(started_at) as last from upwork_call where tool = 'find_jobs' and action = 'get' and status = 'throttled'
+        and id > coalesce((select max(id) from upwork_call where tool = 'find_jobs' and action = 'get' and status = 'ok'), 0)`;
+    if (row.last) this.gate.restore('detail', row.strikes, row.last.getTime());
   }
 
   private async send(lane: Lane, tool: string, action: string, params: Json): Promise<Json> {
@@ -127,7 +148,7 @@ export function parseResult(result: Json, opensJob = false): Json {
   const failed = result.isError || !body || body.error || (body.status && /^(error|failed|denied|forbidden)$/i.test(body.status));
   if (!failed) return body!;
   if (THROTTLE.test(text) || (opensJob && body?.error_code === 'PERMISSION')) throw new UpworkError('throttled', text, statedWait(text), body);
-  throw new UpworkError('rejected', String(body?.error?.message ?? body?.message ?? text) || 'Upwork returned no details', 0, body);
+  throw new UpworkError('rejected', String(body?.error?.message ?? body?.message ?? body?.reason ?? text) || 'Upwork returned no details', 0, body);
 }
 
 function asUpworkError(error: unknown): UpworkError {
