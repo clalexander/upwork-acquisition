@@ -20,7 +20,7 @@ export function boostCeiling(score: number, interest: number, balance: number | 
 
 export interface BoostPlan {
   timing: BoostTiming;
-  /** The most Connects the boost may cost, whenever it happens; 0 means no boost. */
+  /** The most Connects the later boost may cost; 0 means no boost. */
   limit: number;
 }
 
@@ -51,18 +51,12 @@ export function lateBoostLimit(
   return boostPlan({ ...job, boost_timing: 'when_client_active' }, application.strategy?.bidding ?? null, balance, 0, settings).limit;
 }
 
+/** The auction as an official preview shows it. */
 export interface LiveBoost {
   available: boolean;
   recommendation?: string;
   recommended_connects?: number;
   max_boost_connects?: number;
-}
-
-/** The lowest live bid that takes a top slot, when it fits under the ceiling; otherwise 0 (organic). */
-export function recommendedBoost(ceiling: number, live: LiveBoost | null): number {
-  if (!live?.available || live.recommendation === 'skip' || !live.recommended_connects) return 0;
-  const fits = live.recommended_connects <= Math.min(ceiling, live.max_boost_connects ?? ceiling);
-  return fits ? live.recommended_connects : 0;
 }
 
 export interface Terms {

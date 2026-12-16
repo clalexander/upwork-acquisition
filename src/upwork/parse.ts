@@ -39,6 +39,8 @@ export function stripTags(text: unknown): string {
 }
 
 export const jobUrl = (id: string): string => `https://www.upwork.com/jobs/~02${id}`;
+/** All proposals, and the invitations that wait for an answer. */
+export const PROPOSALS_URL = 'https://www.upwork.com/nx/proposals/';
 
 export function cleanUrl(url: string): string {
   return url.split('?')[0];

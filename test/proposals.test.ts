@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { boostPlan } from '../src/policy/money.ts';
-import { boostClosed, boostRefusal, boostState, clientIsActive, detectEvents, nextLook } from '../src/policy/proposals.ts';
+import { activeSince, boostClosed, boostRefusal, boostState, boostWaits, clientIsActive, detectEvents, nextLook } from '../src/policy/proposals.ts';
 import { createdAt, type ProposalState } from '../src/upwork/parse.ts';
 import { placeNews } from '../src/policy/attention.ts';
 import { jobIdIn } from '../src/workflows/job-actions.ts';
@@ -24,14 +24,27 @@ test('only changes since the last look are events, and the first look is a basel
   assert.deepEqual(types(state(), state({ viewed: true, status: 'Declined', job_open: false })), ['proposal_viewed', 'job_closed', 'status_changed']);
 });
 
-test('reading, shortlisting and messaging mean an active client; more proposals or a hire do not (MON-002)', () => {
-  assert.equal(clientIsActive(detectEvents(state(), state({ proposals_opened: 1 }))), true);
-  assert.equal(clientIsActive(detectEvents(state(), state({ hired: 1 }))), false);
-  assert.equal(clientIsActive([]), false);
+test('only reading and messaging mean an active client (MON-002)', () => {
+  for (const patch of [{ proposals_opened: 1 }, { messaged: 1 }]) assert.equal(clientIsActive(detectEvents(state(), state(patch))), true);
+  for (const patch of [{ shortlisted: 10 }, { invites_sent: 30 }, { interviewing: 2 }, { hired: 1 }, { proposals_total: 90 }]) {
+    assert.equal(clientIsActive(detectEvents(state(), state(patch))), false);
+  }
+});
+
+test('no boost without client activity that was seen, and seen recently (MON-010)', () => {
+  const look = (hours: number, patch: Partial<ProposalState> = {}) => ({ state: state(patch), observed_at: new Date(NOW - hours * HOUR) });
+  const waits = (...looks: ReturnType<typeof look>[]) => boostWaits({ active_since: activeSince(looks) }, 24, NOW);
+  assert.match(waits()!, /not seen this client/);
+  assert.match(waits(look(1, { proposals_opened: 9 }))!, /not seen this client/, 'what happened before the first look has no time');
+  assert.match(waits(look(1, { shortlisted: 10 }), look(2))!, /not seen this client/);
+  assert.equal(waits(look(1, { proposals_opened: 9 }), look(2)), null);
+  assert.equal(waits(look(1, { messaged: 1 }), look(20, { messaged: 1 }), look(21)), null);
+  assert.match(waits(look(1, { proposals_opened: 9 }), look(29, { proposals_opened: 9 }), look(30))!, /last 24 hours/);
+  assert.match(waits(look(1, { proposals_opened: 9 }), look(30))!, /last 24 hours/, 'a long gap between looks is not fresh activity');
 });
 
 test('a boost is closed once it cannot help any more (MON-003)', () => {
-  const p = { boosted: false, posted_at: new Date(NOW - 24 * HOUR), refusal: null, balance: 500 };
+  const p = { boosted: false, posted_at: new Date(NOW - 24 * HOUR), refusal: null, balance: 500, active_since: new Date(NOW - HOUR) };
   assert.equal(boostClosed(p, state(), NOW), null);
   assert.ok(boostClosed({ ...p, boosted: true }, state(), NOW));
   assert.ok(boostClosed({ ...p, posted_at: new Date(NOW - 169 * HOUR) }, state(), NOW));
@@ -44,11 +57,11 @@ test("Upwork's refusals are read, and a price out of reach stops the suggestion 
   assert.equal(boostRefusal('Boosting is not available for this job.', NOW)!.needed, null);
   assert.equal(boostRefusal('The proposal was not found.', NOW), null);
 
-  const p = { boosted: false, posted_at: new Date(NOW - 24 * HOUR), refusal: priced, balance: 250 };
-  assert.equal(boostState(p, state(), 80, NOW).too_dear, null);
-  assert.match(boostState(p, state(), 40, NOW).too_dear!, /limit for this job is 40/);
-  assert.match(boostState({ ...p, balance: 50 }, state(), 80, NOW).too_dear!, /you have 50/);
-  assert.equal(boostState({ ...p, refusal: { ...priced, needed: null } }, state(), 80, NOW).closed, 'Upwork does not offer a boost for this job');
+  const p = { boosted: false, posted_at: new Date(NOW - 24 * HOUR), refusal: priced, balance: 250, active_since: new Date(NOW - HOUR) };
+  assert.equal(boostState(p, state(), 80, 24, NOW).too_dear, null);
+  assert.match(boostState(p, state(), 40, 24, NOW).too_dear!, /limit for this job is 40/);
+  assert.match(boostState({ ...p, balance: 50 }, state(), 80, 24, NOW).too_dear!, /you have 50/);
+  assert.equal(boostState({ ...p, refusal: { ...priced, needed: null } }, state(), 80, 24, NOW).closed, 'Upwork does not offer a boost for this job');
 });
 
 test('the same news never comes twice, and an answered boost is not suggested again (MON-008)', () => {
@@ -56,6 +69,7 @@ test('the same news never comes twice, and an answered boost is not suggested ag
   assert.equal(placeNews(undefined, 'boost'), 'new');
   assert.equal(placeNews(now('boost', 'open'), 'boost'), 'update');
   assert.equal(placeNews(now('boost', 'done'), 'boost'), 'none');
+  assert.equal(placeNews({ ...now('boost', 'done'), content: { lapsed: true } }, 'boost'), 'new');
   assert.equal(placeNews(now('boost', 'open'), 'wait'), 'reply');
   assert.equal(placeNews(now('boost', 'open'), 'answer_client'), 'new');
   assert.equal(placeNews(now('stop_following', 'done'), 'stop_following'), 'none');

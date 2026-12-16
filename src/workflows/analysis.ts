@@ -9,7 +9,7 @@ import { boostPlan, termProblems } from '../policy/money.ts';
 import { decide, prefilter, underpaid, worthFullAssessment, type AssessmentInput, type Factor, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
-import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Stage, type Store, type StoredDraft } from '../store.ts';
+import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Stage, type Store } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
 import { parseDetail, tierOf, withoutText } from '../upwork/parse.ts';
@@ -20,6 +20,8 @@ const DETAIL_FRESH_MS = 6 * 3_600_000;
 const TRIAGE_BATCH = 10;
 const PRIORITY = { strong: 10, plausible: 5 } as const;
 /** The Claude step that runs in a stage, for the issue log. */
+/** The block with Chris's own words about a job, which is also the evidence ID for claims that rest on them. */
+const CHRIS_FACTS = 'facts_confirmed_by_chris';
 const AI_STEPS: Partial<Record<Stage, StepName>> = { triage_queued: 'triage', assess_queued: 'assess', draft_queued: 'draft', revise_queued: 'revise' };
 
 /** Raised when no job can proceed for now; the worker waits instead of counting a failed attempt. */
@@ -210,11 +212,11 @@ export class Analysis implements DraftEditor {
       const ask = (extra: string[]) => this.claude.ask('draft', job.id, DraftSchema, this.policy.write, [...context, ...extra].join('\n\n'));
 
       let { value: output, trace } = await ask([]);
-      let problems = this.problems(output, allowed, assessment);
+      let problems = this.problems(job, output, allowed, assessment);
       if (problems.length > 0) {
         const first = { trace, problems };
         ({ value: output, trace } = await ask([trusted('previous_draft', output), trusted('fix_these_problems', problems)]));
-        problems = this.problems(output, allowed, assessment);
+        problems = this.problems(job, output, allowed, assessment);
         await this.checksFailed(first.trace, first.problems, problems, trace.output);
       }
       let review: Review | null = null;
@@ -222,14 +224,12 @@ export class Analysis implements DraftEditor {
         ({ value: review } = await this.claude.ask('review', job.id, ReviewSchema, REVIEW_PROMPT, [untrusted('job', job.detail?.description ?? job.summary.description), trusted('proposal', output.cover_letter)].join('\n\n')));
         if (review.verdict === 'revise') {
           const { value: better } = await ask([trusted('previous_draft', output), trusted('client_view_of_previous_draft', review)]);
-          const left = this.problems(better, allowed, assessment);
+          const left = this.problems(job, better, allowed, assessment);
           if (left.length <= problems.length) [output, problems] = [better, left];
         }
       }
       const strategy = allowed.find((s) => s.id === output.strategy_id) ?? allowed.find((s) => s.default) ?? allowed[0];
-      // An amount that Chris fixed outlives the draft it was set on.
-      const boost = (await this.store.draft(job.id))?.output.boost_connects ?? null;
-      await this.saveDraft(job, 'claude', strategy, fixed ? 'chris' : 'claude', strategies, output, boost, problems, review);
+      await this.saveDraft(job, 'claude', strategy, fixed ? 'chris' : 'claude', strategies, output, problems, review);
       await this.store.advance(job.id, 'draft_queued', 'notify_queued', { last_result: job.notified_at ? `It follows the strategy "${strategy.name}".` : null });
     });
   };
@@ -243,13 +243,12 @@ export class Analysis implements DraftEditor {
       const assessment = (await this.store.assessment(job.id))!;
       const strategy = this.policy.strategies.find((s) => s.id === current.strategy_id);
       const thread = await this.store.sql`select author, text from thread_message where job_id = ${job.id} order by id desc limit 20`;
-      const { boost_connects, ...draft } = current.output;
       const content = [
         this.describe(job),
         await this.strategyFacts(job, assessment),
         trusted('assessment', assessment.output),
         trusted('applied_strategy', strategy ?? current.strategy_snapshot),
-        trusted('current_draft', draft),
+        trusted('current_draft', current.output),
         trusted('conversation', [...thread].reverse()),
         'Respond to the last message from Chris. Answer if it is a question; return a revision if it asks for a change. Keep the same strategy_id.',
       ];
@@ -257,14 +256,14 @@ export class Analysis implements DraftEditor {
       const allowed = strategy ? [strategy] : [];
       if (reply.type === 'revision' && !reply.draft) await this.claude.issues.record('incomplete_output', 'A revision came back without a draft', trace);
       if (reply.type === 'revision' && reply.draft) {
-        let problems = this.problems(reply.draft, allowed, assessment);
+        let problems = this.problems(job, reply.draft, allowed, assessment);
         if (problems.length > 0) {
           const first = problems;
           const { value: fixed, trace: second } = await this.claude.ask('revise', job.id, ReviseSchema, this.policy.write, [...content, trusted('your_revision', reply.draft), trusted('fix_these_problems_unless_chris_asked_for_them', problems)].join('\n\n'));
-          if (fixed.draft) [reply, problems] = [fixed, this.problems(fixed.draft, allowed, assessment)];
+          if (fixed.draft) [reply, problems] = [fixed, this.problems(job, fixed.draft, allowed, assessment)];
           await this.checksFailed(trace, first, problems, second.output);
         }
-        await this.saveDraft(job, 'claude', current.strategy_snapshot, current.strategy_chosen_by, this.strategiesFor(job, assessment), reply.draft!, boost_connects, problems, null);
+        await this.saveDraft(job, 'claude', current.strategy_snapshot, current.strategy_chosen_by, this.strategiesFor(job, assessment), reply.draft!, problems, null);
       }
       await this.store.sql`insert into thread_message (job_id, author, text) values (${job.id}, 'claude', ${reply.message})`;
       if (reply.type === 'revision' && reply.draft) {
@@ -320,12 +319,12 @@ export class Analysis implements DraftEditor {
   }
 
   /** Saves Chris's own change to the current draft, with fresh checks. The caller moves the job on. */
-  async saveEdit(job: JobRow, change: (draft: StoredDraft) => StoredDraft): Promise<void> {
+  async saveEdit(job: JobRow, change: (draft: Draft) => Draft): Promise<void> {
     const [draft, assessment] = await Promise.all([this.store.draft(job.id), this.store.assessment(job.id)]);
     if (!draft || !assessment) throw new Error('This job has no draft yet.');
-    const { boost_connects, ...output } = change(draft.output);
+    const output = change(draft.output);
     const strategy = draft.strategy_snapshot;
-    await this.saveDraft(job, 'chris', strategy, draft.strategy_chosen_by, this.strategiesFor(job, assessment), output, boost_connects, this.problems(output, [strategy], assessment), null);
+    await this.saveDraft(job, 'chris', strategy, draft.strategy_chosen_by, this.strategiesFor(job, assessment), output, this.problems(job, output, [strategy], assessment), null);
   }
 
   private async saveDraft(
@@ -335,7 +334,6 @@ export class Analysis implements DraftEditor {
     chosenBy: DraftRow['strategy_chosen_by'],
     applicableStrategies: Strategy[],
     output: Draft,
-    boostConnects: number | null,
     problems: string[],
     review: Review | null,
   ): Promise<void> {
@@ -348,7 +346,7 @@ export class Analysis implements DraftEditor {
         strategy_snapshot: snapshot,
         strategy_chosen_by: chosenBy,
         applicable_strategy_ids: applicableStrategies.map((s) => s.id),
-        output: { ...output, strategy_id: strategy.id, boost_connects: boostConnects },
+        output: { ...output, strategy_id: strategy.id },
         problems,
         review,
       },
@@ -366,10 +364,12 @@ export class Analysis implements DraftEditor {
     });
   }
 
-  private problems(output: Draft, allowed: Pick<Strategy, 'id' | 'pricing'>[], assessment: AssessmentRow): string[] {
+  private problems(job: JobRow, output: Draft, allowed: Pick<Strategy, 'id' | 'pricing'>[], assessment: AssessmentRow): string[] {
     const strategy = allowed.find((s) => s.id === output.strategy_id);
-    const problems = draftProblems(output, this.policy.evidenceIds, assessment.output.facts.client_sets_proposal_length);
-    problems.push(...termProblems(termsOf({ output: { ...output, boost_connects: null } }), this.settings.current.policy, strategy?.pricing));
+    // What Chris said about this job supports a claim as well as the register does.
+    const evidence = job.facts.length > 0 ? new Set([...this.policy.evidenceIds, CHRIS_FACTS]) : this.policy.evidenceIds;
+    const problems = draftProblems(output, evidence, assessment.output.facts.client_sets_proposal_length);
+    problems.push(...termProblems(termsOf({ output }), this.settings.current.policy, strategy?.pricing));
     if (allowed.length > 0 && !strategy) problems.push(`strategy_id must be one of: ${allowed.map((s) => s.id).join(', ')}.`);
     return problems;
   }
@@ -386,7 +386,7 @@ export class Analysis implements DraftEditor {
     ];
     if (!job.detail) parts.push(trusted('posting_not_opened', NOT_OPENED));
     if (job.detail?.screening_questions?.length) parts.push(untrusted('screening_questions', job.detail.screening_questions));
-    if (job.facts.length > 0) parts.push(trusted('facts_confirmed_by_chris', job.facts));
+    if (job.facts.length > 0) parts.push(trusted(CHRIS_FACTS, job.facts));
     return parts.join('\n\n');
   }
 
@@ -394,7 +394,7 @@ export class Analysis implements DraftEditor {
     const balance = job.detail?.connects_balance ?? (await this.store.connectsBalance());
     const base = job.detail?.connects_cost ?? null;
     const { policy, boost } = this.settings.current;
-    const best = { boost: 'when_eligible', share_of_ceiling: 1 } as const;
+    const best = { boost: 'when_client_active', share_of_ceiling: 1 } as const;
     return trusted('commercial_facts', {
       rate_floor: policy.rate_floor,
       public_rate: policy.public_rate,
@@ -404,7 +404,7 @@ export class Analysis implements DraftEditor {
       proposals: job.summary.proposals_count ?? job.summary.proposals_tier,
       connects_cost: base,
       connects_balance: balance,
-      boost_ceiling_connects: boostPlan({ ...job, boost_timing: null }, best, balance, base ?? boost.average_base_connects, this.settings.current).limit,
+      later_boost_ceiling_connects: boostPlan({ ...job, boost_timing: null }, best, balance, base ?? boost.average_base_connects, this.settings.current).limit,
     });
   }
 

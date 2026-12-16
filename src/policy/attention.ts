@@ -28,13 +28,15 @@ export const PURPOSE_ASKS: Record<Purpose, Ask> = {
 };
 
 /** The step a job is at for Chris: first decide whether to apply, then check what Upwork would send. */
-export type JobAsk = 'apply' | 'answer' | 'write' | 'skip' | 'submit';
+export type JobAsk = 'apply' | 'answer' | 'write' | 'skip' | 'submit' | 'set_aside' | 'reply';
 const JOB_TITLES: Record<JobAsk, string> = {
   apply: 'Apply to this job?',
   answer: 'Apply to this job? I have questions first',
   write: 'Write a proposal for this job?',
   skip: 'I would skip this job. Your call',
   submit: 'Ready to submit. Check it and send',
+  set_aside: 'This job looks private now. Wait for an invitation?',
+  reply: 'You are invited. Answer on Upwork',
 };
 
 /** Questions that Chris has not been asked yet. Each job asks once; what stays open is only shown after that. */
@@ -42,18 +44,20 @@ export const openQuestions = (job: Pick<JobRow, 'answered'>, { output }: Pick<As
   job.answered ? [] : [...output.conditions, ...output.ai_gaps].slice(0, 8);
 
 export function jobStep(
-  job: Pick<JobRow, 'stage' | 'disposition' | 'answered'>,
+  job: Pick<JobRow, 'stage' | 'disposition' | 'answered' | 'invitation_uid' | 'is_private'>,
   assessment: Pick<AssessmentRow, 'output' | 'version'>,
   draft: Pick<DraftRow, 'assessment_version'> | undefined,
 ): JobAsk {
   if (job.stage === 'preview_ready') return 'submit';
+  if (job.is_private && !job.invitation_uid) return 'set_aside';
   // A draft written after the assessment means that Chris wanted it in spite of the suggestion.
   if (job.disposition === 'skip' && (!draft || draft.assessment_version < assessment.version)) return 'skip';
   if (!draft) return 'write';
-  return openQuestions(job, assessment).length > 0 ? 'answer' : 'apply';
+  if (openQuestions(job, assessment).length > 0) return 'answer';
+  return job.invitation_uid ? 'reply' : 'apply';
 }
 
-export const jobAsk = (step: JobAsk, urgency: Urgency): Ask => ({ title: JOB_TITLES[step], urgency: step === 'skip' ? 'decide' : step === 'submit' ? 'now' : urgency });
+export const jobAsk = (step: JobAsk, urgency: Urgency): Ask => ({ title: JOB_TITLES[step], urgency: step === 'skip' || step === 'set_aside' ? 'decide' : step === 'submit' ? 'now' : urgency });
 
 const HOUR = 3_600_000;
 const FRESH_MS = HOUR;
@@ -81,12 +85,16 @@ export function jobUrgency(
 /**
  * Where news about a proposal goes, so that Chris never gets the same message twice. `update` changes the message that
  * is already there without a sound, `reply` adds to its thread, and `none` drops what Chris has already answered.
+ * A boost offer that `lapsed` because the client went quiet was not answered, so it may come back.
  */
-export function placeNews(current: { purpose: Purpose | null; status: 'open' | 'done' | 'replaced' } | undefined, next: Purpose): 'new' | 'update' | 'reply' | 'none' {
+export function placeNews(
+  current: { purpose: Purpose | null; status: 'open' | 'done' | 'replaced'; content?: { lapsed?: boolean } } | undefined,
+  next: Purpose,
+): 'new' | 'update' | 'reply' | 'none' {
   if (!current?.purpose) return 'new';
   const open = current.status === 'open';
   if (current.purpose !== next) return next === 'wait' && open ? 'reply' : 'new';
-  if (next === 'boost') return open ? 'update' : 'none';
+  if (next === 'boost') return open ? 'update' : current.content?.lapsed ? 'new' : 'none';
   if (next === 'stop_following') return 'none';
   return open ? 'update' : 'new';
 }

@@ -1,7 +1,7 @@
 // TST-002: boost limits, price checks and strategy applicability.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boostCeiling, grossRevenue, recommendedBoost, termProblems, type Terms } from '../src/policy/money.ts';
+import { boostCeiling, grossRevenue, termProblems, type Terms } from '../src/policy/money.ts';
 import { applicable, type Strategy } from '../src/policy/strategy.ts';
 import { settings } from './fixtures.ts';
 
@@ -28,15 +28,6 @@ test('a configured budget limits the boost further (BOOST-005)', () => {
   const budget = { ...boost, budget: { remaining_connects: 100, planned_applications: 10 } };
   assert.equal(boostCeiling(85, 3, PLENTY, 10, budget), 15);
   assert.equal(boostCeiling(95, 5, PLENTY, 10, { ...budget, budget: { remaining_connects: 30, planned_applications: 1 } }), 30);
-});
-
-test('live bids decide the amount, or no boost at all (BOOST-008)', () => {
-  assert.equal(recommendedBoost(40, { available: true, recommended_connects: 25, max_boost_connects: 200 }), 25);
-  assert.equal(recommendedBoost(24, { available: true, recommended_connects: 25, max_boost_connects: 200 }), 0);
-  assert.equal(recommendedBoost(40, { available: true, recommended_connects: 25, max_boost_connects: 20 }), 0);
-  assert.equal(recommendedBoost(40, { available: true, recommended_connects: 25, recommendation: 'skip' }), 0);
-  assert.equal(recommendedBoost(40, { available: false, recommended_connects: 25 }), 0);
-  assert.equal(recommendedBoost(40, null), 0);
 });
 
 const hourly: Terms = { contract_type: 'hourly', amount: 80, expected_hours: 40, milestones: [] };

@@ -12,10 +12,10 @@ export const CATEGORIES = [
 export type Category = (typeof CATEGORIES)[number];
 
 /**
- * When Connects may be spent on a boost: not at all, with the proposal itself,
- * or later, once the client is seen working through the proposals.
+ * When Connects may be spent on a boost: not at all, or once the client is seen working through the proposals.
+ * Never with the proposal itself: a boost in the top four is charged even when the client never looks at the job again.
  */
-export const BOOST_TIMINGS = ['never', 'when_eligible', 'when_client_active'] as const;
+export const BOOST_TIMINGS = ['never', 'when_client_active'] as const;
 export type BoostTiming = (typeof BOOST_TIMINGS)[number];
 
 export const StrategySchema = z.strictObject({

@@ -20,7 +20,7 @@ export function boostPreview(preview: PreviewRow, settings: Settings): Block[] {
       ['Your bid', `${cost(preview.connects_boost, settings)}${d?.balance == null ? '' : `, balance ${d.balance}`}`],
       ['Bids now', bidsLine(d?.boost ?? null) || 'Not shown'],
       ['Valid until', slackTime(preview.expires_at)],
-      ['Keep in mind', 'Upwork does not let this bid change later'],
+      ['Keep in mind', 'You cannot change this bid later. In the top four at the end of the auction it is charged, even if the client does nothing more'],
     ]),
     confirmRow(preview, `Boost with ${preview.connects_boost} Connects`, "Don't boost"),
   ];
@@ -29,12 +29,12 @@ export function boostPreview(preview: PreviewRow, settings: Settings): Block[] {
 /** The facts of an official proposal preview: what Upwork would send, and what it costs. */
 export function proposalPreview(preview: PreviewRow, settings: Settings): Block[] {
   const { params = {}, balance = null, boost = null, notes = [] } = preview.details ?? {};
-  const total = (preview.connects_base ?? 0) + preview.connects_boost;
+  const total = preview.connects_base ?? 0;
   const highlights = ['portfolio_project_ids', 'work_history_ids', 'certificate_ids'].flatMap((k) => params[k] ?? []).length;
   return [
     fields([
       ['Amount', `${usd(params.charged_amount ?? 0)}${params.payment_mode ? ` fixed, ${words(String(params.payment_mode))}` : '/h'}`],
-      ['Connects', `${preview.connects_base ?? 'unknown'} to apply + ${preview.connects_boost} boost = *${cost(total, settings)}*${balance === null ? '' : `, balance ${balance}`}`],
+      ['Connects', `${preview.connects_base === null ? 'Unknown' : `*${cost(total, settings)}*`}, without a boost${balance === null ? '' : `, balance ${balance}`}`],
       ['Boost bids now', bidsLine(boost) || 'Not shown'],
       ['Answers, highlights', `${params.answers?.length ?? 0}, ${highlights}`],
       ['Files', 'None. To attach files, go back and submit on upwork.com'],

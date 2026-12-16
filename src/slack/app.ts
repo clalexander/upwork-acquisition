@@ -192,7 +192,7 @@ export class SlackInterface implements Notifier {
     const { store } = this.services;
     const [job, assessment, previous, draft] = await Promise.all([store.job(jobId), store.assessment(jobId), store.previousAssessment(jobId), store.draft(jobId)]);
     const key = `card_versions:${jobId}`;
-    const shown = await getValue<{ assessment: number; draft: number }>(this.sql, key);
+    const shown = await getValue<{ assessment: number; draft: number; invited?: boolean }>(this.sql, key);
     const assessed = shown !== undefined && assessment !== undefined && assessment.version > shown.assessment;
     const written = shown !== undefined && draft?.author === 'claude' && draft.version > shown.draft;
     let news: string | null = null;
@@ -203,9 +203,13 @@ export class SlackInterface implements Notifier {
       news = `*Draft ${draft!.version} is on the card.* ${assessed ? matchText(assessment, previous) : (job!.last_result ?? '')}`;
       if (assessed) await store.patch(jobId, { last_result: `Draft ${draft!.version} is written with what you told me, ${slackTime(new Date())}.` });
     }
-    await this.card(jobId);
+    const invited = job!.invitation_uid !== null;
+    if (shown && invited && !shown.invited) {
+      await store.patch(jobId, { last_result: `*The client invited you to this job*, ${slackTime(new Date())}.${draft ? ` Draft ${draft.version} is ready for your answer.` : ''}` });
+      await this.repost(jobId);
+    } else await this.card(jobId);
     if (news) await this.note(jobId, news, { mention: true, replaced_draft: written && shown!.draft > 0 ? shown!.draft : undefined });
-    await setValue(this.sql, key, { assessment: assessment?.version ?? 0, draft: draft?.version ?? 0 });
+    await setValue(this.sql, key, { assessment: assessment?.version ?? 0, draft: draft?.version ?? 0, invited });
   }
 
   async repost(jobId: string): Promise<void> {
@@ -395,7 +399,7 @@ export class SlackInterface implements Notifier {
       return { result: `✅ Boosted with ${preview.connects_boost} Connects, ${slackTime(new Date())}.${unlisted}`, outcome: `Boosted with ${preview.connects_boost} Connects` };
     }
     return {
-      result: `✅ Submitted for ${(preview.connects_base ?? 0) + preview.connects_boost} Connects, ${slackTime(new Date())}.${unlisted}`,
+      result: `✅ Submitted for ${preview.connects_base ?? 0} Connects, ${slackTime(new Date())}.${unlisted}`,
       detail: 'I follow it from here, and tell you when the client does something that matters.',
     };
   }
@@ -415,16 +419,18 @@ export class SlackInterface implements Notifier {
     await this.onJob(jobId, slack_ts, 'answer the questions', async () => ({ result: await jobs.respond(jobId, changes), detail: given.join('\n') }));
   }
 
-  /** Keeps messages true: previews that ran out, boosts that came too late, and urgency that is over. */
+  /** Keeps messages true: previews that ran out, boosts whose moment has passed, and urgency that is over. */
   async sweep(): Promise<void> {
     const { store, settings } = this.services;
     await this.expirePreviews();
     for (const message of await store.messages.waiting()) {
       if (message.purpose !== 'boost' || !message.proposal_id) continue;
       const { boost, preview } = await this.newsData(message.proposal_id, 'boost', message.content as NewsContent, message.status);
-      if (!boost?.closed || preview) continue;
-      const result = `The window for this has closed: ${boost.closed}. Nothing was spent.`;
-      await store.messages.change(message, { status: 'done', content: { ...message.content, result, outcome: 'Too late for a boost' } });
+      if (preview || !(boost?.closed || boost?.waiting)) continue;
+      const ended = boost.closed
+        ? { result: `The window for this has closed: ${boost.closed}. Nothing was spent.`, outcome: 'Too late for a boost' }
+        : { result: `The moment has passed: ${boost.waiting}. Nothing was spent. I ask again when the client comes back.`, outcome: 'No boost now, the client went quiet', lapsed: true };
+      await store.messages.change(message, { status: 'done', content: { ...message.content, ...ended } });
       await this.drawNews(message.proposal_id);
     }
     for (const id of [...this.urgentCards]) {
@@ -565,6 +571,7 @@ export class SlackInterface implements Notifier {
     on('prepare', ({ value, thread }) => this.onJob(value, thread, 'Yes, prepare it', () => this.prepare(value)));
     on('write_anyway', ({ value, thread }) => this.onJob(value, thread, 'write the proposal', async () => ({ result: await jobs.writeAnyway(value) })));
     on('keep_draft', ({ value, thread }) => this.onJob(value, thread, 'go on with the draft', async () => ({ result: await jobs.keepDraft(value) })));
+    on('set_aside', ({ value, thread }) => this.onJob(value, thread, 'wait for an invitation', async () => ({ result: await jobs.setAside(value) })));
     on('reopen', ({ value, thread }) => this.onJob(value, thread, 'Reopen', async () => ({ result: await jobs.reopen(value) })));
     on('prepare_boost', async ({ value, thread }) => {
       const [proposalId, connects] = value.split('|');

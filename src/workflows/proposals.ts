@@ -17,6 +17,8 @@ import type { Notifier, ProposalNews } from './notifier.ts';
 const LISTED_STATUSES = ['Accepted', 'Activated', 'Offered', 'Hired', 'Declined'];
 const PAGE = 25;
 const DETAIL_FRESH_MS = 6 * 3_600_000;
+/** Upwork asks not to open a refused job again and again, and each refusal also holds up the other job pages. */
+const REFUSED_MS = 12 * 3_600_000;
 const ADVICE_BATCH = 8;
 
 /** Follows submitted proposals, spots client activity, and suggests what to do about them. It never changes a proposal. */
@@ -113,7 +115,9 @@ export class Proposals {
   /** The job behind a proposal. Job pages are limited, so only fresh proposals get theirs refreshed. */
   private async jobOf(application: ApplicationRow, fresh: boolean): Promise<JobRow> {
     const job = await this.store.ensureMonitored(application.job_id, application.job_title);
-    if (!fresh || (job.detail_at && Date.now() - job.detail_at.getTime() < DETAIL_FRESH_MS) || this.upwork.gate.cooldownLeft('detail') > 0) return job;
+    const known = job.detail_at && Date.now() - job.detail_at.getTime() < DETAIL_FRESH_MS;
+    const refused = job.retry_at && job.retry_at.getTime() > Date.now();
+    if (!fresh || known || refused || this.upwork.gate.cooldownLeft('detail') > 0) return job;
     try {
       const response = await this.upwork.call('detail', 'find_jobs', 'get', { id: job.id });
       const detail = parseDetail(response);
@@ -123,6 +127,7 @@ export class Proposals {
     } catch (error) {
       // The proposal itself is still worth recording without its job page.
       log('job_refresh_failed', { job_id: job.id, error: errorText(error).slice(0, 300) });
+      if (error instanceof UpworkError && error.type === 'throttled') await this.store.patch(job.id, { retry_at: new Date(Date.now() + REFUSED_MS) });
       return job;
     }
   }
@@ -135,8 +140,8 @@ export class Proposals {
     const facts = await this.store.boostCase(application, job);
     const plan = boostPlan(job, application.strategy?.bidding ?? null, facts.balance, 0, this.settings.current);
     if (plan.timing !== 'when_client_active' || plan.limit <= 0) return false;
-    const { closed, too_dear } = boostState(facts, state, plan.limit);
-    if (closed || too_dear) return false;
+    const { closed, waiting, too_dear } = boostState(facts, state, plan.limit, this.settings.current.boost.client_active_within_hours);
+    if (closed || waiting || too_dear) return false;
     await this.notifier.news({
       application,
       purpose: 'boost',
@@ -209,7 +214,7 @@ export class Proposals {
     const states = await this.store.proposalStates(proposalId, 6);
     const state = states[0]?.state ?? null;
     const limit = lateBoostLimit(job, application, balance, this.settings.current);
-    const boost = boostState(await this.store.boostCase(application, job), state, limit);
+    const boost = boostState(await this.store.boostCase(application, job), state, limit, this.settings.current.boost.client_active_within_hours);
     const [{ payload }] = await this.sql`select payload from application where proposal_id = ${proposalId}`;
     return {
       application,
@@ -225,7 +230,7 @@ export class Proposals {
         changes_since_last_advice: events.map((e) => ({ type: e.type, detail: e.detail, at: e.created_at })),
         latest_looks_newest_first: states.map((s) => ({ at: s.observed_at, ...s.state })),
         boosted: application.boosted,
-        boost_not_possible_because: state ? (boost.closed ?? boost.too_dear) : 'it was not looked at yet',
+        boost_not_possible_because: state ? (boost.closed ?? boost.waiting ?? boost.too_dear) : 'it was not looked at yet',
         boosting_ends_at: boost.ends_at,
         boost_limit_connects: limit,
         connects_balance: balance,

@@ -40,6 +40,8 @@ export const SettingsSchema = z.object({
     budget: z.object({ remaining_connects: z.number(), planned_applications: z.number().positive() }).nullable(),
     reserve_applications: z.number().min(0),
     average_base_connects: z.number().positive(),
+    /** A boost is only possible while the client was seen opening or answering proposals this recently. */
+    client_active_within_hours: z.number().positive(),
     usd_per_connect: z.number().positive(),
   }),
   upwork: z.object({

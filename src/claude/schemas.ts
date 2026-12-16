@@ -85,7 +85,7 @@ export const DraftSchema = z.object({
     price_position: z.string().describe('Why this price, relative to the budget, the bids and the value'),
     client_question: z.string().describe('The question or next step that invites a reply'),
   }),
-  boost_assessment: z.string().describe('One or two sentences: whether a boost is worth its Connects on this job, and when, given the competition, the value and the client activity. Code sets the amount'),
+  boost_assessment: z.string().describe('One or two sentences: whether a boost would be worth its Connects on this job once the client is seen going through the proposals, given the competition, the value and the fit. No boost goes out with the proposal. Code sets the amount'),
   terms: z.object({
     contract_type: z.enum(['hourly', 'fixed']),
     amount: z.number().describe('Hourly rate in USD, or the total for fixed price'),

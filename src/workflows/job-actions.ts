@@ -1,6 +1,7 @@
 import { errorText, log } from '../db.ts';
 import type { BoostTiming } from '../policy/strategy.ts';
-import { REQUESTED_PRIORITY, type JobRow, type Stage, type Store, type StoredDraft } from '../store.ts';
+import type { Draft } from '../claude/schemas.ts';
+import { REQUESTED_PRIORITY, type JobRow, type Stage, type Store } from '../store.ts';
 import { parseRow } from '../upwork/parse.ts';
 import type { Notifier } from './notifier.ts';
 
@@ -13,7 +14,7 @@ export function jobIdIn(text: string): string | null {
   return /~02(\d{15,})/.exec(text)?.[1] ?? /\b(\d{15,})\b/.exec(text)?.[1] ?? null;
 }
 
-type Terms = StoredDraft['terms'];
+type Terms = Draft['terms'];
 
 /** Parts of a draft that Chris sets directly. What is absent stays as it is. */
 export interface DraftEdit {
@@ -21,10 +22,9 @@ export interface DraftEdit {
   hours?: number;
   duration?: Terms['duration'];
   milestones?: Terms['milestones'];
-  boost_connects?: number | null;
   highlight_evidence_ids?: string[];
   cover_letter?: string;
-  screening_answers?: StoredDraft['screening_answers'];
+  screening_answers?: Draft['screening_answers'];
 }
 
 /** Everything Chris filled in on a job card. */
@@ -39,7 +39,7 @@ export interface JobChanges {
   boost_timing?: BoostTiming | null;
 }
 
-export function applyEdit(draft: StoredDraft, edit: DraftEdit): StoredDraft {
+export function applyEdit(draft: Draft, edit: DraftEdit): Draft {
   const { amount = draft.terms.amount, hours = draft.terms.hours.base, duration = draft.terms.duration, milestones = draft.terms.milestones, ...rest } = edit;
   const { low, high } = draft.terms.hours;
   return { ...draft, ...rest, terms: { ...draft.terms, amount, duration, milestones, hours: { low: Math.min(low, hours), base: hours, high: Math.max(high, hours) } } };
@@ -47,7 +47,7 @@ export function applyEdit(draft: StoredDraft, edit: DraftEdit): StoredDraft {
 
 /** Saves a change by Chris as a new version of the current draft. */
 export interface DraftEditor {
-  saveEdit(job: JobRow, change: (draft: StoredDraft) => StoredDraft): Promise<void>;
+  saveEdit(job: JobRow, change: (draft: Draft) => Draft): Promise<void>;
 }
 
 /**
@@ -119,9 +119,9 @@ export class JobActions {
     const applied = await this.store.applicationForJob(jobId);
     if (applied) return `You already applied to "${applied.job_title}" (${applied.status}).`;
     await this.store.recordAction(this.userId, 'reopen', jobId);
-    await this.store.sql`delete from exclusion where type = 'job' and value = ${jobId}`;
+    await this.store.allowAgain(jobId);
     const [assessment, draft] = await Promise.all([this.store.assessment(jobId), this.store.draft(jobId)]);
-    const patch = { priority: REQUESTED_PRIORITY, closed_reason: null };
+    const patch = { priority: REQUESTED_PRIORITY, closed_reason: null, is_private: false };
     if (assessment?.step !== 'assess') {
       await this.store.advance(jobId, 'closed', 'detail_queued', patch);
       return 'Reopened. It never had a full assessment, so I do that now and tell you here what I would do.';
@@ -170,7 +170,7 @@ export class JobActions {
       await this.notifier.card(id);
       return `"${known.title}" is already analyzed; its card is up to date.`;
     }
-    await this.store.sql`delete from exclusion where type = 'job' and value = ${id}`;
+    await this.store.allowAgain(id);
     if (await this.store.advance(id, ['closed', 'new', 'triage_queued', 'detail_queued'], 'detail_queued', patch)) {
       return `Analysis of "${known.title}" started. The card appears here when it is ready.`;
     }
@@ -220,6 +220,20 @@ export class JobActions {
     if (exclude.client && job.client_id) await this.store.exclude('client', job.client_id, reason);
     if (exclude.keyword) await this.store.exclude('keyword', exclude.keyword, reason);
     return `Skipped "${job.title}".`;
+  }
+
+  /** Takes a job that only invited freelancers can apply to off Chris's list. An invitation brings it back by itself. */
+  async setAside(jobId: string): Promise<string> {
+    const job = await this.existing(jobId);
+    await this.store.cancelPreviews(jobId);
+    await this.store.recordAction(this.userId, 'set_aside', jobId);
+    const done = await this.store.advance(jobId, [...EDITABLE, ...WAITING, 'closed'], 'closed', {
+      disposition: 'invitation_only',
+      closed_reason: 'you wait for an invitation from the client',
+    });
+    if (!done) return `"${job.title}" cannot be set aside now (${job.stage.replaceAll('_', ' ')}).`;
+    await this.store.allowAgain(jobId);
+    return 'Set aside. It is off your list, and comes back here with its draft if the client invites you.';
   }
 
   /** Sends a job back to an earlier step, cancelling any open preview first (LOOP-010). */

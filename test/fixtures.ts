@@ -27,6 +27,7 @@ export const settings = {
     budget: null,
     reserve_applications: 10,
     average_base_connects: 10,
+    client_active_within_hours: 24,
     usd_per_connect: 0.15,
   },
 } as unknown as Settings;

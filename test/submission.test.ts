@@ -13,15 +13,14 @@ const JOB = '1';
 const PROPOSAL = '7';
 type Json = Record<string, any>;
 
-function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; boost?: number | null; score?: number; cooldown?: number; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing'] } = {}) {
+function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; cooldown?: number; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing'] } = {}) {
   const clock = { now: Date.parse('2026-01-10T12:00:00Z') };
   const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, interest_level: 3, boost_timing: options.timing ?? null } as JobRow;
   const draft = {
     job_id: JOB, version: 1,
-    strategy_snapshot: { bidding: { boost: 'when_eligible', share_of_ceiling: 1 } },
+    strategy_snapshot: { bidding: { boost: 'when_client_active', share_of_ceiling: 1 } },
     output: {
       cover_letter: 'Hello', screening_answers: [{ question: 'Why you?', answer: 'Because.' }], highlight_evidence_ids: [],
-      boost_connects: options.boost ?? null,
       terms: { contract_type: 'hourly', amount: options.amount ?? 80, hours: { low: 20, base: 40, high: 60 }, duration: '1_to_3_months', milestones: [] },
     },
   } as unknown as DraftRow;
@@ -38,7 +37,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     application: async (id) =>
       id === PROPOSAL ? ({ proposal_id: id, job_id: JOB, status: 'Submitted', boosted: false, strategy: null, submitted_at: new Date(clock.now - 7_200_000), ...options.application } as ApplicationRow) : undefined,
     connectsBalance: async () => 500,
-    boostCase: async (a) => ({ boosted: a.boosted, posted_at: new Date(clock.now - 10_800_000), refusal, balance: 500 }),
+    boostCase: async (a) => ({ boosted: a.boosted, posted_at: new Date(clock.now - 10_800_000), refusal, balance: 500, active_since: options.active === false ? null : new Date(clock.now - 3_600_000) }),
     proposalStates: async () => [],
     saveBoostRefusal: async (_, r) => void (refusal = r),
     markBoosted: async (_, connects) => void (boosted = connects),
@@ -61,6 +60,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
       for (const p of previews.values()) if (p.status === 'ready') p.status = 'cancelled';
     },
     recordAction: async () => {},
+    patch: async (_, patch) => void Object.assign(job, patch),
   };
 
   const defaults: Record<string, (params: Json, count: number) => Json> = {
@@ -116,6 +116,7 @@ test('background lanes can only read, and the interactive lane can only propose,
     assert.equal(isAllowed(lane, 'find_jobs', 'get'), true);
   }
   for (const [tool, action, params] of WRITES) assert.equal(isAllowed('interactive', tool, action, params), true);
+  assert.equal(isAllowed('interactive', 'manage_proposals', 'create', { job_reference: JOB, boost_connects: 10 }), false);
   for (const action of ['withdraw', 'edit', 'accept_invitation', 'decline_invitation', 'send_proposal', 'acknowledge_policy']) {
     assert.equal(isAllowed('interactive', 'manage_proposals', action), false, action);
   }
@@ -135,26 +136,15 @@ test('the first tap makes a preview and submits nothing (SUB-001)', async () => 
   assert.equal(t.count('confirm_preview confirm'), 0);
 });
 
-test('the live bid is applied in a second preview when it fits the limit, otherwise the proposal stays organic', async () => {
-  const fits = setup();
-  assert.equal((await fits.ready()).connects_boost, 30);
-  assert.equal(fits.count('manage_proposals create'), 2);
-
-  const expensive = setup({
-    responses: { 'manage_proposals create': () => ({ preview_id: 'p', connects_cost: 8, connects_balance: 500, boost: { available: true, recommended_connects: 81 } }) },
-  });
-  assert.equal((await expensive.ready()).connects_boost, 0);
-  assert.equal(expensive.count('manage_proposals create'), 1);
-});
-
-test("Chris's own boost amount is used as given, including none", async () => {
-  const own = setup({ boost: 55 });
-  assert.equal((await own.ready()).connects_boost, 55);
-  assert.equal(own.count('manage_proposals create'), 1);
-
-  const none = setup({ boost: 0 });
-  assert.equal((await none.ready()).connects_boost, 0);
-  assert.equal(none.count('manage_proposals create'), 1);
+test('a proposal goes out without a boost, however cheap a top slot is (SUB-014)', async () => {
+  for (const timing of [null, 'when_client_active', 'never'] as const) {
+    const t = setup({ timing });
+    const preview = await t.ready();
+    assert.equal(preview.connects_boost, 0);
+    assert.deepEqual(preview.details!.notes.map((n) => /without a boost.* at most 80 Connects/.test(n)), timing === 'never' ? [] : [true]);
+    assert.equal(t.count('manage_proposals create'), 1);
+    assert.ok(t.calls.every((c) => !('boost_connects' in c.params)));
+  }
 });
 
 test('the second tap submits once, however often it is tapped (SUB-004, SUB-005)', async () => {
@@ -208,7 +198,6 @@ test('no preview is made for a job that cannot be applied to (SUB-003)', async (
     { 'find_jobs get': () => ({ applied: true }) },
     { 'find_jobs get': () => ({ can_apply: false }) },
     { 'find_jobs get': () => ({ data: { marketplaceJobPosting: { workFlowState: { status: 'CLOSED' } } } }) },
-    { 'list_freelancer_proposals invitations': () => ({ data: { invitations: [{ id: 'i' }] } }) },
   ];
   for (const responses of cases) {
     const t = setup({ responses });
@@ -216,6 +205,20 @@ test('no preview is made for a job that cannot be applied to (SUB-003)', async (
     assert.equal(t.count('manage_proposals create'), 0);
     assert.equal(t.job.stage, 'awaiting_user');
   }
+});
+
+test('a job that became private, or that Chris was invited to, stays with Chris and says why (SUB-021, SUB-022)', async () => {
+  const unreadable = () => {
+    throw new Error("Could not read this job's payment terms. Try again. (trace_id: x)");
+  };
+  const gone = setup({ responses: { 'manage_proposals create': unreadable } });
+  const refused = await gone.service.prepare(CHRIS, JOB);
+  assert.match((refused as { reason: string }).reason, /private/);
+  assert.deepEqual([refused.type, gone.job.stage, gone.job.is_private], ['blocked', 'awaiting_user', true]);
+
+  const invited = setup({ responses: { 'list_freelancer_proposals invitations': () => ({ data: { invitations: [{ id: 'i' }] } }) } });
+  assert.equal((await invited.service.prepare(CHRIS, JOB)).type, 'blocked');
+  assert.deepEqual([invited.job.stage, invited.job.invitation_uid, invited.count('manage_proposals create')], ['awaiting_user', 'i', 0]);
 });
 
 test('a job-view cooldown skips the refresh but not the preview (SUB-002)', async () => {
@@ -280,12 +283,6 @@ test('a lost reply is reported as submitted when Upwork lists the proposal', asy
   assert.equal(t.job.stage, 'submitted');
 });
 
-test('a planned later boost leaves the proposal organic when it is submitted (SUB-014)', async () => {
-  const t = setup({ timing: 'when_client_active' });
-  assert.equal((await t.ready()).connects_boost, 0);
-  assert.equal(t.count('manage_proposals create'), 1);
-});
-
 test('a boost for a submitted proposal takes two taps and bids what a top slot needs (SUB-015)', async () => {
   const t = setup();
   t.job.stage = 'monitoring';
@@ -314,14 +311,14 @@ test('a bid that Upwork refuses is explained with the price of a slot, and remem
   assert.equal(t.previews.size, 0);
 });
 
-test("a boost of Chris's that takes no slot does not hold up the proposal (SUB-018)", async () => {
-  const t = setup({
-    boost: 40,
-    responses: { 'manage_proposals create': ({ boost_connects }) => (boost_connects ? refuse() : { preview_id: 'p', connects_cost: 8, connects_balance: 500 }) },
-  });
-  const preview = await t.ready();
-  assert.equal(preview.connects_boost, 0);
-  assert.match(preview.details!.notes.join(), /at least 56/);
+test('no boost is prepared while the client is silent, not even with an amount from Chris (SUB-020)', async () => {
+  for (const connects of [null, 40]) {
+    const t = setup({ active: false });
+    const result = await t.service.prepareBoost(CHRIS, PROPOSAL, connects);
+    assert.equal(result.type, 'blocked');
+    assert.match((result as { reason: string }).reason, /No boost yet/);
+    assert.equal(t.calls.length, 0);
+  }
 });
 
 test('a boost never goes over the limit unless Chris names the amount (SUB-016)', async () => {

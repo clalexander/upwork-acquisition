@@ -10,8 +10,7 @@ import {
 
 export const TIMING_LABELS: Record<BoostTiming, string> = {
   never: 'No boost',
-  when_eligible: 'Boost when submitting',
-  when_client_active: 'Boost when the client is active',
+  when_client_active: 'Offer a boost when the client is active',
 };
 const BY_STRATEGY = 'strategy';
 const INTEREST = ['1, barely', '2', '3, normal', '4', '5, very much'];
@@ -71,7 +70,7 @@ export const answersModal = (data: FormData): Block =>
 export function changeModal(data: FormData): Block {
   const { job, draft, strategies } = data;
   const id = (name: string) => formId(data, name);
-  const { terms, boost_connects, cover_letter, screening_answers } = draft.output;
+  const { terms, cover_letter, screening_answers } = draft.output;
   const hourly = terms.contract_type === 'hourly';
   const questions = questionInputs(data);
   const attachable = highlights(data);
@@ -90,14 +89,13 @@ export function changeModal(data: FormData): Block {
     heading('Boost'),
     chooseOne(
       id('timing'),
-      'When',
+      'It goes out without one. Later?',
       [
         { value: BY_STRATEGY, text: `As the strategy says: ${TIMING_LABELS[draft.strategy_snapshot.bidding.boost].toLowerCase()}` },
         ...BOOST_TIMINGS.map((value) => ({ value, text: TIMING_LABELS[value] })),
       ],
       job.boost_timing ?? BY_STRATEGY,
     ),
-    numberInput(id('boost'), 'Connects', boost_connects, { hint: 'Empty uses the live bids, within the limit.' }),
     heading('Approach'),
     ...(strategies.length > 0
       ? [select(id('strategy'), 'Strategy', strategies.map((s) => ({ value: s.id, text: draft.applicable_strategy_ids.includes(s.id) ? s.name : `${s.name} (not matched)` })), draft.strategy_id)]
@@ -137,7 +135,7 @@ const sameSet = (a: string[], b: string[]) => [...a].sort().join() === [...b].so
 /** Only what Slack sent and what differs from the stored draft. An input that was not sent counts as unchanged. */
 function readEdit(state: FormState, data: FormData): DraftEdit {
   const { draft } = data;
-  const { terms, boost_connects, highlight_evidence_ids, cover_letter, screening_answers } = draft.output;
+  const { terms, highlight_evidence_ids, cover_letter, screening_answers } = draft.output;
   const read = (name: string) => readOne(state, formId(data, name));
   const edit: DraftEdit = {};
 
@@ -155,8 +153,6 @@ function readEdit(state: FormState, data: FormData): DraftEdit {
   if (duration && duration !== terms.duration) edit.duration = duration;
   const milestones = read('milestones');
   if (milestones !== undefined && milestones !== milestoneText(draft).trim()) edit.milestones = readMilestones(milestones);
-  const boost = read('boost');
-  if (boost !== undefined && (boost ? Number(boost) : null) !== boost_connects) edit.boost_connects = boost ? Number(boost) : null;
 
   const chosen = readMany(state, formId(data, 'highlights'));
   if (chosen && chosen.length > MAX_HIGHLIGHTS) throw new Error(`Upwork takes at most ${MAX_HIGHLIGHTS} highlights.`);

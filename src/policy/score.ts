@@ -5,7 +5,8 @@ export const FACTORS = ['evidence', 'commercial', 'credibility', 'timing_competi
 export type Factor = (typeof FACTORS)[number];
 const MINIMUM_FACTORS: readonly Factor[] = ['evidence', 'commercial', 'credibility', 'arrangement'];
 
-export type Disposition = 'apply' | 'optional_apply' | 'conditional_apply' | 'skip' | 'already_applied' | 'closed' | 'expired';
+/** `invitation_only`: Chris put the job aside until its client invites them. */
+export type Disposition = 'apply' | 'optional_apply' | 'conditional_apply' | 'skip' | 'already_applied' | 'closed' | 'expired' | 'invitation_only';
 
 export interface PrefilterInput {
   applied: boolean | null;

@@ -7,7 +7,7 @@ import { changedRatings, weakRatings } from '../policy/score.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
 import { termsOf } from '../submission.ts';
-import type { ProposalState, ProposalsTier } from '../upwork/parse.ts';
+import { PROPOSALS_URL, type ProposalState, type ProposalsTier } from '../upwork/parse.ts';
 import { TIMING_LABELS } from './card-form.ts';
 import {
   actions, ago, bullets, busyLine, button, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, table, tags, usd, verbatim, words,
@@ -47,6 +47,7 @@ export const VERDICTS: Record<string, Tag> = {
   already_applied: ['Already applied', 'blue'],
   closed: ['Listing closed', 'gray'],
   expired: ['Expired', 'gray'],
+  invitation_only: ['Waits for an invitation', 'purple'],
 };
 /** Stages in which Chris decides; the card is posted while the job is still in `notify_queued`. */
 const UNDECIDED = ['notify_queued', 'awaiting_user', 'preview_ready'];
@@ -57,7 +58,7 @@ const TIER_FLOORS: Record<ProposalsTier, number> = { fewer_than_5: 0, '5_to_10':
 const count = (n: number | null | undefined) => (n === null || n === undefined ? 'unknown' : String(n));
 export const range = (min: number | null | undefined, max: number | null | undefined) =>
   [...new Set([min, max].filter((n) => n !== null && n !== undefined))].map(usd).join(' to ');
-export const proposalUrl = (id: string) => `https://www.upwork.com/nx/proposals/${id}`;
+export const proposalUrl = (id: string) => `${PROPOSALS_URL}${id}`;
 
 export function competition({ summary: s }: JobRow): { text: string; color: Color; floor: number | null } {
   const floor = s.proposals_count ?? (s.proposals_tier ? TIER_FLOORS[s.proposals_tier] : null);
@@ -109,14 +110,9 @@ function opportunity(draft: DraftRow): string {
 function boostOf({ job, draft, balance, settings }: Drafted) {
   const base = job.detail?.connects_cost ?? null;
   const plan = boostPlan(job, draft.strategy_snapshot.bidding, balance, base ?? settings.boost.average_base_connects, settings);
-  const chosen = draft.output.boost_connects;
-  const text =
-    chosen !== null ? `${chosen} boost (yours)`
-    : plan.limit === 0 ? 'no boost'
-    : plan.timing === 'when_client_active' ? `up to ${plan.limit} boost later`
-    : `up to ${plan.limit} boost`;
-  const planned = chosen === null && plan.limit === 0 ? 'No boost planned.' : `${TIMING_LABELS[plan.timing]}, at most ${chosen ?? plan.limit} Connects.`;
-  return { base, text, planned, most: (base ?? 0) + (chosen ?? plan.limit) };
+  const text = plan.limit === 0 ? 'no boost' : `up to ${plan.limit} boost later`;
+  const planned = plan.limit === 0 ? 'No boost planned.' : `It goes out without a boost. ${TIMING_LABELS[plan.timing]}, for at most ${plan.limit} Connects.`;
+  return { base, text, planned, most: (base ?? 0) + plan.limit };
 }
 
 function overview(data: Drafted): Block {
@@ -250,7 +246,7 @@ export function proposalTags(a: ApplicationRow, state: ProposalState | null, boo
   if (state?.messaged) row.push([`${state.messaged} messaged`, 'orange']);
   if (state?.proposals_total) row.push([`${state.proposals_opened ?? 0} of ${state.proposals_total} opened`, state.proposals_opened ? 'yellow' : 'gray']);
   row.push(a.boosted ? ['Boosted', 'purple'] : ['Not boosted', 'gray']);
-  if (!a.boosted && boost?.closed === null && boost.ends_at) row.push([`Boost possible for ${left(boost.ends_at)}`, 'gray']);
+  if (!a.boosted && boost?.closed === null && boost.ends_at) row.push([boost.waiting ? 'Boost waits for the client' : `Boost possible for ${left(boost.ends_at)}`, 'gray']);
   return row;
 }
 
@@ -263,7 +259,7 @@ const WORKING: Partial<Record<Stage, string>> = {
   preview_pending: 'Asking Upwork for the official preview. Nothing is sent by that.',
 };
 
-const CLOSED: Partial<Record<string, string>> = { skip: 'You skipped this job', already_applied: 'You already applied to this job', closed: 'This job is closed', expired: 'This job is too old now' };
+const CLOSED: Partial<Record<string, string>> = { skip: 'You skipped this job', already_applied: 'You already applied to this job', closed: 'This job is closed', expired: 'This job is too old now', invitation_only: 'Set aside until you are invited' };
 
 function cardAsk(data: CardData): { ask: Ask; step: JobAsk | null } {
   const { job, assessment, draft, settings } = data;
@@ -292,7 +288,8 @@ function closedCard(data: CardData, ask: Ask): Pages {
 /** The button for a boost that can still be added, or why there is none. */
 export function boostChoice(a: ApplicationRow, boost: BoostState | null, style?: 'primary'): { buttons: Block[]; note: string | null } {
   if (a.boosted || !boost) return { buttons: [], note: null };
-  if (boost.closed) return { buttons: [], note: `A boost is not possible: ${boost.closed}.` };
+  if (boost.closed) return { buttons: [], note: `No boost: ${boost.closed}.` };
+  if (boost.waiting) return { buttons: [], note: `No boost yet: ${boost.waiting}. Upwork charges a top place even when nobody looks at it, so I wait for that.` };
   const check = (text: string, connects: number | '' = '') => button('prepare_boost', text, `${a.proposal_id}|${connects}`, style);
   if (!boost.too_dear) return { buttons: [check('Check boost price')], note: null };
   const { needed, affordable } = a.boost_refusal!;
@@ -348,6 +345,19 @@ function decision(data: Assessed, step: JobAsk): Block[] {
     ];
   }
   if (step === 'write') return [actions(`job:${job.id}`, [button('write_anyway', 'Yes, write it', job.id, 'primary'), skip])];
+  if (step === 'set_aside') {
+    return [
+      section('*Upwork cannot read this job any more.* The client has probably made it private, so that only invited freelancers can apply. Open it on Upwork to be sure.'),
+      actions(`job:${job.id}`, [button('set_aside', 'Wait for an invitation', job.id, 'primary'), button('prepare', 'Try again', job.id), skip]),
+      context('Waiting takes it off your list. If the client invites you, it comes back here with its draft.'),
+    ];
+  }
+  if (step === 'reply') {
+    return [
+      actions(`job:${job.id}`, [{ ...link('Answer the invitation', PROPOSALS_URL), style: 'primary' }, button('change', 'Change something', job.id), skip]),
+      context('Upwork only takes the answer to an invitation on its own page. The draft below has the letter and the price to copy.'),
+    ];
+  }
   const questions = openQuestions(job, assessment);
   const n = questions.length === 1 ? '1 question' : `${questions.length} questions`;
   return [

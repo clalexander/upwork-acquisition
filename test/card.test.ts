@@ -1,13 +1,14 @@
 // TST-006: what Chris fills in on a card is read as meant, and a card keeps to Slack's limits.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { jobUrgency } from '../src/policy/attention.ts';
+import { jobStep, jobUrgency } from '../src/policy/attention.ts';
 import { answersModal, changeModal, readForm } from '../src/slack/card-form.ts';
 import { cardTitle, jobCard, type CardData } from '../src/slack/job-card.ts';
 import type { Block, FormState } from '../src/slack/kit.ts';
 import { sampleCard } from '../src/slack/sample.ts';
 import { Store, type JobRow } from '../src/store.ts';
 import { Analysis } from '../src/workflows/analysis.ts';
+import { Discovery } from '../src/workflows/discovery.ts';
 import { applyEdit, JobActions, type JobChanges } from '../src/workflows/job-actions.ts';
 import { settings } from './fixtures.ts';
 
@@ -79,7 +80,6 @@ test('every kind of input is read: text, radio buttons, checkboxes, menus and nu
   pick('q2', { selected_options: [{ value: '0' }, { value: '2' }] });
   pick('q3', { value: ' The order platform ' });
   pick('amount', { value: '140' });
-  pick('boost', { value: '25' });
   pick('timing', { selected_option: { value: 'when_client_active' } });
   pick('highlights', { selected_options: [{ value: 'E1' }, { value: 'E2' }] });
   pick('interest', { selected_option: { value: '5' } });
@@ -91,7 +91,7 @@ test('every kind of input is read: text, radio buttons, checkboxes, menus and nu
   assert.deepEqual(changes.edit, {
     cover_letter: 'A new letter',
     screening_answers: [{ question: 'Describe a similar system you made faster.', answer: 'A new answer' }],
-    amount: 140, boost_connects: 25, highlight_evidence_ids: ['E1', 'E2'],
+    amount: 140, highlight_evidence_ids: ['E1', 'E2'],
   });
   assert.equal(changes.boost_timing, 'when_client_active');
   assert.equal(changes.interest_level, 5);
@@ -186,6 +186,40 @@ test('a weak job is skipped without asking, unless Chris did something with it (
   assert.deepEqual(await assess({ priority: 100 }), ['notify_queued', 0]);
 });
 
+test('what Chris confirmed about a job supports a claim, but only when they confirmed something', () => {
+  const output = { ...data.draft.output, claim_audit: [{ claim: 'Built this before', evidence_id: 'facts_confirmed_by_chris', level: 'L0' }] };
+  const analysis = new Analysis(null as never, null as never, null as never, { evidenceIds: new Set() } as never, { current: settings, version: 1 } as never, null as never);
+  const unknown = (facts: string[]) => analysis['problems']({ ...data.job, facts }, output as never, [data.draft.strategy_snapshot], data.assessment).filter((p) => p.includes('evidence ID')).length;
+  assert.deepEqual([unknown(['Built this before']), unknown([])], [0, 1]);
+});
+
+test('a job set aside comes back with its draft when the client invites Chris, and one without a draft is analyzed (LOOP-018)', async () => {
+  const invite = async (draft: unknown) => {
+    const job = { ...data.job, stage: 'awaiting_user', is_private: true } as JobRow;
+    const store = {
+      job: async () => job,
+      assessment: async () => data.assessment,
+      draft: async () => draft,
+      recordAction: async () => {},
+      cancelPreviews: async () => {},
+      allowAgain: async () => {},
+      sql: async () => [],
+      patch: async (_: string, patch: Partial<JobRow>) => void Object.assign(job, patch),
+      advance: async (_: string, from: string[], to: JobRow['stage'], patch: Partial<JobRow>) => from.includes(job.stage) && Boolean(Object.assign(job, patch, { stage: to })),
+    };
+    assert.equal(jobStep(job, data.assessment, data.draft), 'set_aside');
+    await new JobActions(store as never, null as never, 'U', null as never).setAside('1');
+    assert.deepEqual([job.stage, job.disposition], ['closed', 'invitation_only']);
+    const answers: Record<string, unknown> = { check: { data: { invitations: { count: 1 } } }, invitations: { data: { invitations: [{ id: 'i', jobPosting: { id: '1' } }] } } };
+    await new Discovery(store as never, { call: async (_: string, __: string, action: string) => answers[action] } as never, null as never).account();
+    return job;
+  };
+  const back = await invite(data.draft);
+  assert.deepEqual([back.stage, back.disposition, back.closed_reason, back.is_private], ['notify_queued', 'conditional_apply', null, false]);
+  assert.equal(jobStep({ ...back, stage: 'awaiting_user', answered: true }, data.assessment, data.draft), 'reply');
+  assert.equal((await invite(undefined)).stage, 'detail_queued');
+});
+
 test('reopening brings a job back as it was, with its draft and without another assessment (LOOP-007)', async () => {
   const reopen = async (assessment: unknown, draft: unknown) => {
     const job = { ...data.job, stage: 'closed', closed_reason: 'score below the threshold', disposition: 'skip' } as JobRow;
@@ -193,7 +227,7 @@ test('reopening brings a job back as it was, with its draft and without another 
       job: async () => job,
       applicationForJob: async () => undefined,
       recordAction: async () => {},
-      sql: async () => [],
+      allowAgain: async () => {},
       assessment: async () => assessment,
       draft: async () => draft,
       advance: async (_: string, __: unknown, to: JobRow['stage'], patch: Partial<JobRow>) => Boolean(Object.assign(job, patch, { stage: to })),

@@ -3,7 +3,7 @@ import type { StepName } from './claude/gateway.ts';
 import type { Assessment, Draft, Review } from './claude/schemas.ts';
 import type { Sql } from './db.ts';
 import { MessageLog } from './messages.ts';
-import { boostState, type BoostCase, type BoostRefusal, type BoostState, type ProposalEvent, type ProposalEventType } from './policy/proposals.ts';
+import { activeSince, boostState, type BoostCase, type BoostRefusal, type BoostState, type ProposalEvent, type ProposalEventType } from './policy/proposals.ts';
 import type { BoostTiming, Strategy } from './policy/strategy.ts';
 import { lateBoostLimit, type LiveBoost } from './policy/money.ts';
 import type { Disposition, ScoredVerdict } from './policy/score.ts';
@@ -44,10 +44,13 @@ export interface JobRow {
   priority: number;
   interest_level: number;
   invitation_uid: string | null;
+  /** Upwork could not read it when Chris wanted to apply, so probably only invited freelancers can. */
+  is_private: boolean;
   facts: string[];
   fixed_strategy_id: string | null;
   boost_timing: BoostTiming | null;
   attempts: number;
+  retry_at: Date | null;
   slack_channel: string | null;
   slack_ts: string | null;
   notified_at: Date | null;
@@ -69,8 +72,6 @@ export interface AssessmentRow {
   step: AssessmentStep;
 }
 
-/** A draft as stored; `boost_connects` is null until Chris fixes an amount, so live bids decide it. */
-export type StoredDraft = Draft & { boost_connects: number | null };
 export type StrategySnapshot = Omit<Strategy, 'body'>;
 
 export interface DraftRow {
@@ -83,7 +84,7 @@ export interface DraftRow {
   strategy_snapshot: StrategySnapshot;
   strategy_chosen_by: 'claude' | 'chris';
   applicable_strategy_ids: string[];
-  output: StoredDraft;
+  output: Draft;
   problems: string[];
   review: Review | null;
 }
@@ -134,6 +135,8 @@ export interface ProposalEventRow extends ProposalEvent {
   created_at: Date;
 }
 
+/** More than one look every hour until the auction ends. */
+const AUCTION_LOOKS = 200;
 const json = (sql: Sql, value: unknown) => sql.json(value as never);
 
 export class Store {
@@ -251,6 +254,11 @@ export class Store {
 
   async exclude(type: 'job' | 'client' | 'keyword', value: string, reason: string): Promise<void> {
     await this.sql`insert into exclusion (type, value, reason) values (${type}, ${value}, ${reason}) on conflict (type, value) do nothing`;
+  }
+
+  /** Takes back that a job was never to be shown again. */
+  async allowAgain(jobId: string): Promise<void> {
+    await this.sql`delete from exclusion where type = 'job' and value = ${jobId}`;
   }
 
   /** Whether only Chris may close this job: they did something with it, asked for it, or a client invited them. */
@@ -395,14 +403,15 @@ export class Store {
   /** What decides whether a proposal can still get a boost. */
   async boostCase(a: ApplicationRow, job: Pick<JobRow, 'published_at'> | undefined): Promise<BoostCase> {
     const posted_at = job?.published_at ?? createdAt(a.job_id) ?? a.submitted_at;
-    return { boosted: a.boosted, posted_at, refusal: a.boost_refusal, balance: await this.connectsBalance() };
+    const [balance, looks] = await Promise.all([this.connectsBalance(), this.proposalStates(a.proposal_id, AUCTION_LOOKS)]);
+    return { boosted: a.boosted, posted_at, refusal: a.boost_refusal, balance, active_since: activeSince(looks) };
   }
 
   /** Whether a proposal can still get a boost, for a limit that depends on the job. */
   async boostState(a: ApplicationRow, job: JobRow | undefined, state: ProposalState | null, settings: Settings): Promise<BoostState> {
     const facts = await this.boostCase(a, job);
     const limit = job ? lateBoostLimit(job, a, facts.balance, settings) : 0;
-    return boostState(facts, state, limit);
+    return boostState(facts, state, limit, settings.boost.client_active_within_hours);
   }
 
   async applicationForJob(jobId: string): Promise<ApplicationRow | undefined> {

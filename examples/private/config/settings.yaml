@@ -28,6 +28,8 @@ boost:
   budget: null
   reserve_applications: 10
   average_base_connects: 14
+  # No boost at submission, and later only while the client was seen opening or messaging proposals within this time.
+  client_active_within_hours: 24
   usd_per_connect: 0.15
 upwork:
   max_calls_per_minute: 6

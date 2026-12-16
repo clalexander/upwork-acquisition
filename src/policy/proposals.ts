@@ -26,8 +26,12 @@ const COUNTS = [
   ['hired', 'client_hired', 'hired'],
 ] as const;
 
-/** Signs that the client is working through the proposals right now. */
-const ACTIVITY: readonly ProposalEventType[] = ['client_reading', 'client_shortlisting', 'client_messaging', 'client_inviting', 'client_interviewing'];
+/**
+ * Signs that the client is working through the proposals. The others are not enough to spend Connects on: Upwork's own
+ * assistant also shortlists, often ten at a time while nothing was opened, and invitations and interviews mostly concern
+ * people whom the client looked for elsewhere.
+ */
+const ACTIVITY: readonly ProposalEventType[] = ['client_reading', 'client_messaging'];
 
 /** What changed between two looks. The first look is only a baseline, because nobody knows when those things happened. */
 export function detectEvents(before: ProposalState | null, after: ProposalState): ProposalEvent[] {
@@ -44,6 +48,15 @@ export function detectEvents(before: ProposalState | null, after: ProposalState)
 }
 
 export const clientIsActive = (events: { type: ProposalEventType }[]): boolean => events.some((e) => ACTIVITY.includes(e.type));
+
+/**
+ * The client did something after this moment, as far as the looks at a proposal show (newest first); null when nothing was
+ * seen. It is the look before the change, so that a long gap between two looks never passes for fresh activity.
+ */
+export function activeSince(looks: { state: ProposalState; observed_at: Date }[]): Date | null {
+  const at = looks.findIndex((look, i) => i + 1 < looks.length && clientIsActive(detectEvents(looks[i + 1].state, look.state)));
+  return at < 0 ? null : looks[at + 1].observed_at;
+}
 
 /** Upwork closes the auction seven days after the job is posted, or at the first hire. */
 const AUCTION_MS = 7 * 86_400_000;
@@ -72,12 +85,16 @@ export interface BoostCase {
   posted_at: Date | null;
   refusal: BoostRefusal | null;
   balance: number | null;
+  /** The last time the client was seen working through the proposals, as `activeSince` tells it. */
+  active_since: Date | null;
 }
 
 /** Whether a submitted proposal can still get a boost. */
 export interface BoostState {
   /** Why not any more, or null. */
   closed: string | null;
+  /** Why it is not the time for one, or null. Changes when the client opens or answers proposals. */
+  waiting: string | null;
   /** Why the last price Upwork named is out of reach, or null. Another look at the bids could still help. */
   too_dear: string | null;
   ends_at: Date | null;
@@ -87,7 +104,7 @@ export interface BoostState {
 export function boostClosed(p: BoostCase, state: ProposalState, now = Date.now()): string | null {
   if (p.boosted) return 'it already has a boost, and Upwork does not let a bid change';
   if (state.status !== SUBMITTED) return `its status is ${state.status}`;
-  if (state.viewed) return 'the client has already opened it';
+  if (state.viewed) return 'the client has already opened yours, so a better place in the list adds little';
   if (state.hired) return 'the client has already hired someone';
   if (state.job_open === false) return 'the listing is closed';
   if (p.posted_at && now > auctionEnd(p.posted_at).getTime()) return 'boosting ended seven days after the job was posted';
@@ -95,12 +112,22 @@ export function boostClosed(p: BoostCase, state: ProposalState, now = Date.now()
   return null;
 }
 
+/**
+ * Chris's rule: no boost without client activity. Upwork charges the top four at the end of the auction even when the
+ * client never opens anything, so a boost for a silent job pays for a place that nobody looks at.
+ */
+export function boostWaits(p: Pick<BoostCase, 'active_since'>, activeHours: number, now = Date.now()): string | null {
+  if (!p.active_since) return 'I have not seen this client open or answer a proposal since you applied';
+  return now - p.active_since.getTime() > activeHours * 3_600_000 ? `the client has not opened or answered a proposal in the last ${activeHours} hours` : null;
+}
+
 /** Bids rarely fall, so the last price Upwork named counts until Chris looks again. */
-export function boostState(p: BoostCase, state: ProposalState | null, limit: number, now = Date.now()): BoostState {
+export function boostState(p: BoostCase, state: ProposalState | null, limit: number, activeHours: number, now = Date.now()): BoostState {
   const needed = p.refusal?.needed ?? 0;
   const slot = `a top slot needed at least ${needed} Connects`;
   return {
     closed: state && boostClosed(p, state, now),
+    waiting: boostWaits(p, activeHours, now),
     too_dear: p.balance !== null && needed > p.balance ? `${slot}, and you have ${p.balance}` : needed > limit ? `${slot}, and the limit for this job is ${limit}` : null,
     ends_at: p.posted_at && auctionEnd(p.posted_at),
   };

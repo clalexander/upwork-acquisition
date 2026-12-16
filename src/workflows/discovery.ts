@@ -96,6 +96,10 @@ export class Discovery {
     if (data.invitations?.count > 0) await this.invitations();
   }
 
+  /**
+   * An invitation brings a job back, whatever became of it before. One with a draft returns to Chris at once as it was;
+   * any other goes through the analysis, because an invitation changes the odds.
+   */
   private async invitations(): Promise<void> {
     const response = await this.upwork.call('account', 'list_freelancer_proposals', 'invitations', { limit: 25 });
     for (const invitation of (response.data?.invitations ?? []) as Json[]) {
@@ -105,8 +109,15 @@ export class Discovery {
       const job = await this.store.job(id);
       if (job?.invitation_uid) continue;
       if (!job) await this.store.upsertJob(parseRow({ id, title: posting.title ?? posting.content?.title }), 'invitation', invitation);
-      await this.store.patch(id, { invitation_uid: String(invitation.id), priority: REQUESTED_PRIORITY });
-      await this.store.advance(id, ['new', 'triage_queued', 'closed'], 'detail_queued');
+      await this.store.patch(id, { invitation_uid: String(invitation.id), priority: REQUESTED_PRIORITY, is_private: false });
+      await this.store.cancelPreviews(id);
+      await this.store.allowAgain(id);
+      const [assessment, draft] = await Promise.all([this.store.assessment(id), this.store.draft(id)]);
+      const ready = assessment?.step === 'assess' && assessment.disposition !== 'skip' && draft;
+      await this.store.advance(id, ['new', 'triage_queued', 'closed', 'awaiting_user', 'preview_ready'], ready ? 'notify_queued' : 'detail_queued', {
+        closed_reason: null,
+        ...(ready ? { disposition: assessment.disposition, score: assessment.score } : {}),
+      });
     }
   }
 }

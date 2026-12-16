@@ -40,10 +40,12 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     priority: 10,
     interest_level: 3,
     invitation_uid: null,
+    is_private: false,
     facts: [],
     fixed_strategy_id: null,
     boost_timing: null,
     attempts: 0,
+    retry_at: null,
     slack_channel: null,
     slack_ts: null,
     notified_at: null,
@@ -94,7 +96,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     },
   };
   const strategy = {
-    id: 'sample_strategy', name: 'Sample strategy', default: true, bidding: { boost: 'when_eligible', share_of_ceiling: 1 },
+    id: 'sample_strategy', name: 'Sample strategy', default: true, bidding: { boost: 'when_client_active', share_of_ceiling: 1 },
   } as DraftRow['strategy_snapshot'];
   const draft: DraftRow = {
     job_id: SAMPLE_ID,
@@ -115,14 +117,13 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
         price_position: 'Inside the budget, above the average bid.',
         client_question: 'Ask for the slowest page during the last sale.',
       },
-      boost_assessment: 'Worth a modest boost now: few proposals, a good client, and one interview already running.',
+      boost_assessment: 'Worth a modest boost once the client starts reading: a good client, and few proposals so far.',
       terms: { contract_type: 'hourly', amount: 130, hours: { low: 60, base: 80, high: 120 }, duration: '1_to_3_months', milestones: [] },
       cover_letter: 'Timeouts that start the minute a sale opens usually mean that one query everybody runs at once, not a server that is too small.\n\nIn the first week I would replay the traffic of your last sale, find that query, and fix it before touching anything else. Then we agree on what is worth changing and what your two developers will own.\n\nWhich page did customers complain about first last time?',
       screening_answers: [{ question: 'Describe a similar system you made faster.', answer: 'This is an invented answer. A real one names the system, what was slow and what changed.' }],
       highlight_evidence_ids: ['E1'],
       claim_audit: [{ claim: 'Similar rescue work', evidence_id: 'E1', level: 'L1' }],
       notes_for_chris: 'The client asks for a start date. Add it yourself if you want to name one.',
-      boost_connects: null,
     },
   };
   return {

@@ -18,6 +18,8 @@ export interface NewsContent {
   result: string | null;
   /** How it ended. Takes the place of the question at the top. */
   outcome: string | null;
+  /** The client went quiet before Chris answered, so the same offer may come again. */
+  lapsed?: boolean;
 }
 
 export interface NewsData {
@@ -52,14 +54,14 @@ function newsButtons(data: NewsData): Block[] {
   if (preview) return [section('*Step 2 of 2.* Nothing is spent yet.'), ...boostPreview(preview, settings)];
   if (purpose === 'boost') {
     // An amount that Chris named is checked as it is, whatever was too much before.
-    if (open && content.connects !== null && !boost?.closed) {
+    if (open && content.connects !== null && !boost?.closed && !boost?.waiting) {
       return [row(button('prepare_boost', `Check a boost with ${content.connects} Connects`, `${a.proposal_id}|${content.connects}`, 'primary'), button('news_dismiss', 'Not now', a.proposal_id), page)];
     }
     const { buttons, note } = boostChoice(a, boost, open ? 'primary' : undefined);
     return [
       ...(note ? [context(note)] : []),
       row(...buttons, ...(open ? [button('news_dismiss', 'Not now', a.proposal_id)] : []), page),
-      ...(open ? [context('Step 1 of 2. You see the live bids and the price first. Nothing is spent by this.')] : []),
+      ...(open && buttons.length > 0 ? [context('Step 1 of 2. You see the live bids and the price first. Nothing is spent by this.')] : []),
     ];
   }
   if (!ACTIONABLE.includes(purpose)) return [row(page)];

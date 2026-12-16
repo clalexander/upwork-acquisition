@@ -4,7 +4,7 @@ import type { Sql } from './db.ts';
 import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
 import { isDay, type Settings, type SettingsStore } from './settings.ts';
 import type { ApplicationRow, JobRow, Store } from './store.ts';
-import { jobUrl, type ProposalState } from './upwork/parse.ts';
+import { jobUrl, PROPOSALS_URL, type ProposalState } from './upwork/parse.ts';
 import { pausedWorkflows, SOURCES, type Source, type Workflow } from './workflows/runner.ts';
 
 const clock = (at: Date | null) => (at ? `<!date^${Math.floor(at.getTime() / 1000)}^{time}|${at.toISOString()}>` : 'never');
@@ -130,7 +130,7 @@ export async function outstanding(store: Store, { policy }: Settings): Promise<O
     ...items.filter((i) => i !== null),
     ...messages.map((m): Outstanding => ({
       ask: m.purpose ? PURPOSE_ASKS[m.purpose].title : 'Solve a problem', title: m.job_title ?? m.text.slice(0, 150), urgency: m.urgency, since: m.created_at, channel: m.channel, ts: m.ts,
-      url: m.job_id ? jobUrl(m.job_id) : 'https://www.upwork.com/nx/proposals/',
+      url: m.job_id ? jobUrl(m.job_id) : PROPOSALS_URL,
     })),
   ].sort((a, b) => RANK[a.urgency] - RANK[b.urgency]);
 }
@@ -191,7 +191,7 @@ export async function listJobs(sql: Sql, list: JobList, limit: number): Promise<
     newest: sql`sources <> '{proposal}'`,
     in_progress: sql`stage not in ('awaiting_user', 'preview_ready', 'submitted', 'monitoring', 'closed')`,
     best: sql`score is not null and first_seen_at > now() - interval '7 days'`,
-    skipped: sql`stage = 'closed' and disposition = 'skip'`,
+    skipped: sql`stage = 'closed' and disposition in ('skip', 'invitation_only')`,
   }[list];
   const order = list === 'best' ? sql`score desc, published_at desc nulls last` : sql`published_at desc nulls last, first_seen_at desc`;
   const [jobs, [{ total }]] = await Promise.all([
