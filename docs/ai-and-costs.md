@@ -7,8 +7,8 @@ AI is used for two things only: judging text and writing text. Everything that c
 | AI does | Code does |
 | --- | --- |
 | Understand what a client really wants | Decide which jobs are worth asking about |
-| Rate how well proven experience matches | Compute the score and apply the limits |
-| Write a letter in the freelancer's voice | Check the letter for gaps, unproven claims and forbidden phrases |
+| Rate how well the freelancer would do the work | Compute the score and apply the limits |
+| Draft a letter in the freelancer's voice, for them to check, change and send | Check the letter for gaps, unproven claims and forbidden phrases |
 | Explain a client's message and suggest answers | Decide whether anything may go out, and when |
 | Turn "skip the Shopify one" into an action | Offer the list of allowed actions, and carry the action out |
 

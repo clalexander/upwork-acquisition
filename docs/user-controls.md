@@ -63,7 +63,7 @@ The folder [`examples/private/`](../examples/private) has an invented version of
 | Let the service answer clients itself where it is safe | `messages.automatic_reply: answer`. An answer then needs proof from the register or from what the freelancer already said, and may not decide anything. With `away`, the service shows in Slack what it would have answered |
 | Spend less on AI | Lower the monthly budget, or give a step a cheaper model |
 | Never see a client or a kind of job again | Exclude it when skipping, or `/upwork exclude` and a word |
-| Be left alone at night | Set the quiet hours |
+| Be left alone at night | Set the quiet hours. Clients who write then still get an away message, where that is switched on |
 
 ## Learning from decisions
 

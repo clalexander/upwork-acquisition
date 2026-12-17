@@ -20,7 +20,7 @@ Upwork offers an official interface for AI assistants, an [MCP server](https://m
 | Adding a boost to a submitted proposal | Only after a tap of the freelancer |
 | Answering in a conversation that a client has already taken part in | After the freelancer sends the answer, or as an automatic message under the rules in [When a client writes](how-it-works.md#when-a-client-writes) |
 
-**Limits are respected, and the freelancer comes first.** Upwork limits how often a program may ask. The service sets itself lower limits, per minute and per day. Requests run in lanes: searching, opening job pages, the account, and everything that the freelancer does. The background lanes share a smaller allowance and pause while the freelancer prepares or submits something. When Upwork refuses a lane, only that lane waits, longer each time.
+**Limits are respected, and the freelancer comes first.** Upwork limits how often a program may ask. The service sets itself lower limits, per minute and per day. Requests run in lanes: searching, opening job pages, the account, and everything that the freelancer does. The background lanes share a smaller allowance and pause while the freelancer prepares or submits something. When Upwork refuses a lane, only that lane waits, for as long as Upwork says or longer each time. Should Upwork restrict the account itself, the service stops asking and tells the freelancer at once.
 
 **Scarce things are used late.** Upwork opens only a limited number of job pages a day. The service therefore rates a job from its search result first, and opens the page only for promising ones.
 

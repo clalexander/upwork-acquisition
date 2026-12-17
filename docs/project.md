@@ -15,10 +15,10 @@ It watches for new jobs around the clock and does the reading, sorting, calculat
 1. A company posts a job. The service finds it on its next look, usually within minutes.
 2. Plain code drops it at once if it is too old, pays too little, or was applied to already. Most jobs end here, at no cost.
 3. A small, fast AI model reads what is left and rejects the jobs from other fields.
-4. The survivors get a rating in six areas, from "can this freelancer prove the experience?" to "how many others will have applied by then?". Only the promising ones are read in full by a stronger model.
+4. The survivors get a rating in six areas, from "would this freelancer do the work well?" to "how many others will have applied by then?". Only the promising ones are read in full by a stronger model.
 5. Code turns the ratings into a score and compares it with the freelancer's rules. About one job in a hundred becomes a message in Slack.
-6. The freelancer taps **Yes, write it**. The service picks one of the freelancer's own strategies, and drafts the letter, the price and the answers to the client's questions. The letter may only claim what stands in a register of proven experience.
-7. The freelancer changes what they like, by hand or by saying it in a sentence.
+6. The freelancer taps **Yes, write it**. The service picks one of the freelancer's own strategies, and drafts the letter, the price and the answers to the client's questions. The letter may only claim experience that stands in a register of what the freelancer has really done.
+7. The freelancer reads it, changes what they like, by hand or by saying it in a sentence, and decides. The letter is theirs, and it goes out under their name only when they say so.
 8. One tap prepares the official preview, a second tap sends exactly that preview. There is no other way for a proposal to go out.
 9. From then on the service watches: did the client open it, is the client choosing right now, has the client written?
 

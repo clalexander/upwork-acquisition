@@ -64,7 +64,9 @@ A small sample of the jobs that fail the first rating gets the full one anyway. 
 
 ### What the score is made of
 
-AI rates five areas from 0 to 5 and gives a reason for each: proven experience, pay, how credible the client is, how valuable and stable the work is, and whether the working arrangement fits. The sixth area, competition and timing, is a formula. It estimates how many proposals the job will have by the time this one could arrive, because "no proposals yet" two minutes after posting means nothing.
+AI rates five areas from 0 to 5 and gives a reason for each: how well the freelancer would do this work, pay, how credible the client is, how valuable and stable the work is, and whether the working arrangement fits. The sixth area, competition and timing, is a formula. It estimates how many proposals the job will have by the time this one could arrive, because "no proposals yet" two minutes after posting means nothing.
+
+Experience that can be shown raises the rating. Missing experience alone does not rule a job out, because clients list more than they need and good engineers learn new tools with every project. Only what nobody can learn in time does, such as a license or a security clearance.
 
 Code then applies weights, minimum ratings and firm rules, such as the lowest acceptable rate. The same ratings always lead to the same decision, and the card shows why.
 
@@ -88,7 +90,7 @@ In the first days of use, half of the new jobs were stored within about five min
 
 ### Quiet hours
 
-At night the service goes on working and keeps its news for the morning. The only thing it sends then is the result of something that the freelancer does themselves at that hour.
+At night the service goes on working and keeps its news for the morning. The only thing it sends to Slack then is the result of something that the freelancer does themselves at that hour. A client who writes at night does not have to wait for the morning, see below.
 
 ### Why timing has its own rules
 
@@ -122,6 +124,8 @@ sequenceDiagram
 Before anything is sent, the service reads the conversation once more. If the freelancer has answered on Upwork meanwhile, or the client wrote again, nothing goes out.
 
 The away message shows that the message was understood and promises nothing. Code rejects a text that names a price, a day or a time that the client did not mention, that sounds like an agreement, or that contains contact details or unknown links, and uses a plain sentence instead. A client gets one automatic message a day at most, and a conversation with several people gets none. Whether automatic messages are sent at all is a setting.
+
+At night the freelancer is not disturbed. The client gets the away message after the same time as by day, and in the morning Slack shows the conversation and what was sent.
 
 ## Changing your mind
 
