@@ -15,11 +15,14 @@ export const settings = {
     competition: { half_at_proposals: 100, half_at_hours: 50, steepness: 1.5, reply_minutes: 30, growth: { half_after_minutes: 20, steepness: 1.5, typical_proposals: 40, typical_weight: 0.1 } },
     minimum_rating: 3,
     apply_threshold: 70,
-    full_assessment_from: { score: 45, rating: 2 },
+    full_assessment_from: { score: 45, ratings: { evidence: 2, commercial: 2, credibility: 2, arrangement: 2 }, sample: { one_in: 10, score: 40 } },
     boost_threshold: 80,
     review_threshold: 80,
     max_age_hours: 36,
   },
+  weekend: { slower: 4, extra_points: 5 },
+  timezone: 'America/New_York',
+  schedule: { day_start_hour: 7, night_start_hour: 20, market_minutes: { day: 5, night: 30 }, proposals_minutes: { day: 60, night: 120 } },
   boost: {
     bands: [
       { min_score: 80, multiplier: 1, cap: 20 },
@@ -58,6 +61,8 @@ export function jobStore(known: Partial<JobRow> = {}) {
     isSubmitting: async () => false,
     allowAgain: async () => {},
     exclude: async () => {},
+    needsLetter: async () => job.wants_letter,
+    chrisDecides: async () => false,
   };
   return { job, moves, messages, store };
 }

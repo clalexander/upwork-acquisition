@@ -99,6 +99,18 @@ function about({ job, assessment }: CardData): Block {
 
 const price = ({ output: { terms } }: DraftRow) => (terms.contract_type === 'hourly' ? `${usd(terms.amount)}/h` : `${usd(terms.amount)} fixed`);
 
+/** Before there is a price, what the client offers times the hours the assessment expects. */
+function expected({ job: { detail, summary }, assessment, settings: { policy } }: Assessed): string {
+  const { expected_hours: hours } = assessment.output.facts;
+  const [min, max] = [detail?.budget_min ?? summary.budget_min, detail?.budget_max ?? summary.budget_max];
+  const time = hours > 0 ? `About ${hours} h of work` : 'Hours unknown';
+  if ((detail?.contract_type ?? summary.contract_type) === 'fixed') return `*${max ? `${range(min, max)} fixed` : 'Price open'}*\n${time}`;
+  if (hours <= 0) return time;
+  const total = (rate: number) => Math.round((hours * rate) / 10) * 10;
+  const rates = [Math.max(min ?? 0, policy.rate_floor), Math.max(max ?? policy.public_rate, policy.rate_floor)];
+  return `*${range(total(rates[0]), total(rates[1]))}*\n${time}, estimated`;
+}
+
 function opportunity(draft: DraftRow): string {
   const { terms } = draft.output;
   const t = termsOf(draft);
@@ -115,16 +127,19 @@ function boostOf({ job, draft, balance, settings }: Drafted) {
   return { base, text, planned, most: (base ?? 0) + plan.limit };
 }
 
-function overview(data: Drafted): Block {
+function overview(data: Assessed): Block {
   const { job, draft, balance, settings } = data;
   const { summary: s, detail: d } = job;
-  const boost = boostOf(data);
+  const boost = draft && boostOf({ ...data, draft });
+  const cost = boost
+    ? `${boost.base ?? 'Unknown'} to apply + ${boost.text}\nAt most ${usd(boost.most * settings.boost.usd_per_connect)}`
+    : d?.connects_cost ? `${d.connects_cost} to apply, ${usd(d.connects_cost * settings.boost.usd_per_connect)}` : 'Unknown until the job page opens';
   const budget = range(d?.budget_min ?? s.budget_min, d?.budget_max ?? s.budget_max);
   const spent = s.client.total_spent === null ? 'spend unknown' : `${usd(s.client.total_spent)} spent`;
   return fields([
-    ['Opportunity', opportunity(draft)],
+    ['Opportunity', draft ? opportunity(draft) : expected(data)],
     ['Client budget', budget ? `${budget}${job.contract_type === 'hourly' ? '/h' : ' fixed'}` : 'Not stated'],
-    ['Connects', `${boost.base ?? 'Unknown'} to apply + ${boost.text}\nAt most ${usd(boost.most * settings.boost.usd_per_connect)}${balance === null ? '' : `, balance ${balance}`}`],
+    ['Connects', `${cost}${balance === null ? '' : `, balance ${balance}`}`],
     ['Client', [s.client.rating ? `★ ${s.client.rating.toFixed(1)}` : 'No rating', spent, s.client.country ?? ''].filter(Boolean).join(', ')],
   ]);
 }
@@ -422,7 +437,7 @@ function decision(data: Assessed, step: JobAsk): Block[] {
   const { job, assessment, previous, draft, preview, settings } = data;
   const skip = button('skip', 'Skip', job.id);
   if (step === 'submit') {
-    return preview ? [section('*Step 2 of 2.* Submit sends exactly what is in *What the client gets* below, and nothing else. Nothing has been sent yet.'), ...proposalPreview(preview, settings)] : [];
+    return preview ? [section('*Last step.* Submit sends exactly what is in *What the client gets* below, and nothing else. Nothing has been sent yet.'), ...proposalPreview(preview, settings)] : [];
   }
   if (step === 'send_by_hand') {
     const { at, verified } = job.submit_failure!;
@@ -437,23 +452,28 @@ function decision(data: Assessed, step: JobAsk): Block[] {
       section(`*Why I would skip it*\n${matchText(assessment, previous)}`),
       actions(`job:${job.id}`, [
         button('skip', 'Yes, skip it', job.id, 'primary'),
-        button('write_anyway', draft ? 'No, write a new draft' : 'No, write the proposal', job.id),
+        button('write', draft ? 'No, write a new draft' : 'No, write the proposal', job.id),
         ...(draft ? [button('keep_draft', `No, go on with draft ${draft.version}`, job.id)] : []),
       ]),
     ];
   }
-  if (step === 'write') return [actions(`job:${job.id}`, [button('write_anyway', 'Yes, write it', job.id, 'primary'), skip])];
+  if (step === 'write') {
+    return [
+      actions(`job:${job.id}`, [button('write', 'Yes, write it', job.id, 'primary'), skip]),
+      context('The letter and the price are here a few minutes later, for you to check and change. Nothing is sent by this.'),
+    ];
+  }
   if (step === 'set_aside') {
     return [
       section('*Upwork cannot read this job any more.* The client has probably made it private, so that only invited freelancers can apply. Open it on Upwork to be sure.'),
       actions(`job:${job.id}`, [button('set_aside', 'Wait for an invitation', job.id, 'primary'), button('prepare', 'Try again', job.id), skip]),
-      context('Waiting takes it off your list. If the client invites you, it comes back here with its draft.'),
+      context('Waiting takes it off your list. If the client invites you, it comes back here as it is now.'),
     ];
   }
   if (step === 'reply') {
     return [
       actions(`job:${job.id}`, [{ ...link('Answer the invitation', PROPOSALS_URL), style: 'primary' }, button('change', 'Change something', job.id), skip]),
-      context('Upwork only takes the answer to an invitation on its own page. The draft below has the letter and the price to copy.'),
+      context('Upwork only takes the answer to an invitation on its own page. The letter and the price to copy are below.'),
     ];
   }
   const questions = openQuestions(job, assessment);
@@ -466,14 +486,14 @@ function decision(data: Assessed, step: JobAsk): Block[] {
   }
   return [
     ...(step === 'answer'
-      ? [section(`*My ${n} first, because the answers change the proposal*\n${bullets(questions.map((q) => q.question))}`)]
+      ? [section(`*My ${n} first, because the answers ${draft ? 'change' : 'go into'} the proposal*\n${bullets(questions.map((q) => q.question))}`)]
       : []),
     actions(`job:${job.id}`, [
       step === 'answer' ? button('answer', `Yes, answer ${n}`, job.id, 'primary') : button('prepare', 'Yes, prepare it', job.id, 'primary'),
-      button('change', 'Change something', job.id),
+      ...(draft ? [button('change', 'Change something', job.id)] : []),
       skip,
     ]),
-    context(step === 'answer' ? 'Step 1 of 2. You can leave questions open. Nothing is sent by this.' : 'Step 1 of 2. Next you see the official preview with the price in Connects. Nothing is sent by this.'),
+    context(step === 'answer' ? `You can leave questions open.${draft ? '' : ' Then I write the proposal, for you to check and change.'} Nothing is sent by this.` : 'Next you see the official preview with the price in Connects. Nothing is sent by this.'),
   ];
 }
 
@@ -499,7 +519,7 @@ export function jobCard(data: CardData): Pages {
   return paginate(
     [
       ...top,
-      ...(draft && step !== 'submit' ? [overview({ ...data, draft })] : []),
+      ...(step !== 'submit' ? [overview({ ...data, assessment })] : []),
       ...(draft && draft.problems.length > 0 && step !== 'skip' ? [section(`*🚧 Fix before sending*\n${bullets(draft.problems)}`)] : []),
       ...(missing.length > 0 && step !== 'skip' ? [section(`*🧩 The client also asks for this, and the proposal leaves it out*\n${bullets(missing)}\n_Tell me with *Change something*, or send it without._`)] : []),
       ...(busy || !step ? whileWorking(data) : decision({ ...data, assessment }, step)),

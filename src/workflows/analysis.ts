@@ -8,9 +8,9 @@ import { heldRating, proposalsOnArrival, rateCompetition, type CompetitionRating
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { boostPlan, termProblems } from '../policy/money.ts';
-import { decide, prefilter, underpaid, worthFullAssessment, type AssessmentInput, type Factor, type ScoredVerdict } from '../policy/score.ts';
+import { decide, isSampled, prefilter, underpaid, worthFullAssessment, type AssessmentInput, type Factor, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
-import { isQuiet, type SettingsStore } from '../settings.ts';
+import { isQuiet, policyAt, type Settings, type SettingsStore } from '../settings.ts';
 import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
@@ -204,16 +204,22 @@ export class Analysis implements DraftEditor {
       const rated = (await this.store.assessment(job.id)) !== undefined;
       const certain = rated || job.priority >= REQUESTED_PRIORITY || job.invitation_uid !== null;
       let { ratings, verdict } = await this.rate(job, certain ? 'assess' : 'quick_assess');
-      if (!certain && worthFullAssessment(ratings, this.settings.current.policy)) {
+      const policy = this.policyFor(job);
+      if (!certain && (worthFullAssessment(ratings, policy) || isSampled(job.id, ratings, policy))) {
         if (!job.detail) return void (await this.store.advance(job.id, 'assess_queued', 'detail_queued'));
         ({ verdict } = await this.rate(job, 'assess'));
       }
       const patch = { disposition: verdict.disposition, score: verdict.score };
-      if (verdict.disposition !== 'skip') await this.finish(job, 'draft_queued', patch);
+      if (verdict.disposition !== 'skip') await this.finish(job, await this.afterAssessment(job), patch);
       // What Chris has worked on, only Chris closes. The card then suggests to skip it, and no new draft is paid for until they say so.
       else if (await this.store.chrisDecides(job)) await this.finish(job, 'notify_queued', patch);
       else await this.skip(job, patch, verdict.reason);
     });
+
+  /** The letter costs more than the assessment, and most suggested jobs are never applied to, so it is only written when Chris wants it. */
+  private async afterAssessment({ id }: JobRow): Promise<Stage> {
+    return (await this.store.needsLetter(id)) ? 'draft_queued' : 'notify_queued';
+  }
 
   /** Ends a step, unless Chris has said something new about the job while it ran. */
   private async finish(job: JobRow, to: Stage, patch: Partial<JobRow>, said?: Move['said']): Promise<void> {
@@ -236,12 +242,25 @@ export class Analysis implements DraftEditor {
   }
 
   private async rate(job: JobRow, step: AssessmentStep): Promise<{ ratings: AssessmentInput['ratings']; verdict: ScoredVerdict }> {
-    const { value: judged } = await this.ask(step, job, AssessmentSchema, this.policy.assess, [this.describe(job)]);
+    const { minimum_rating } = this.settings.current.policy;
+    const content = [this.describe(job), ...((await this.store.chrisDecides(job)) ? [] : [trusted('how_to_answer', shortWhenRejected(minimum_rating))])];
+    const { value: judged } = await this.ask(step, job, AssessmentSchema, this.policy.assess, content);
     const output: Assessment = { ...judged, ratings: { ...judged.ratings, timing_competition: await this.competition(job) } };
     const input = scoreInput(job, output);
-    const verdict = decide(input, this.settings.current.policy);
+    const verdict = decide(input, this.policyFor(job));
     await this.store.saveAssessment(job.id, step, output, verdict, this.settings.version);
     return { ratings: input.ratings, verdict };
+  }
+
+  /** The bar for a job at the time of its assessment. A job that Chris knows, asked for or is invited to never meets the higher one of a weekend. */
+  private policyFor(job: JobRow, at = new Date()): Settings['policy'] {
+    return isRequested(job) || job.invitation_uid || job.notified_at ? this.settings.current.policy : policyAt(this.settings.current, at);
+  }
+
+  /** Keeps the long instructions of the assessment in Claude's cache while no job comes in. */
+  async keepWarm(): Promise<void> {
+    if ((await pausedWorkflows(this.store.sql)).includes('analysis')) return;
+    await this.claude.keepWarm('assess', AssessmentSchema, this.policy.assess).catch((error) => log('keep_warm_failed', { error: errorText(error) }));
   }
 
   /** Rates competition and timing from the latest numbers. A job that Chris already has a card for keeps at least the rating it was suggested with. */
@@ -353,8 +372,8 @@ export class Analysis implements DraftEditor {
           and not exists (select 1 from user_action a where a.job_id = job.id and a.type = 'skip'))`;
     const result = { opened: 0, changed: 0, skipped: 0 };
     for (const job of jobs) {
-      const { output, step } = (await this.store.assessment(job.id))!;
-      const verdict = decide(scoreInput(job, { ...output, ratings: { ...output.ratings, timing_competition: await this.competition(job) } }), policy);
+      const { output, step, created_at } = (await this.store.assessment(job.id))!;
+      const verdict = decide(scoreInput(job, { ...output, ratings: { ...output.ratings, timing_competition: await this.competition(job) } }), this.policyFor(job, created_at));
       const patch = { disposition: verdict.disposition, score: verdict.score };
       if (job.stage === 'awaiting_user' && verdict.disposition === 'skip' && !(await this.store.chrisDecides(job))) {
         await this.skip(job, patch, verdict.reason);
@@ -365,7 +384,7 @@ export class Analysis implements DraftEditor {
         result.changed++;
       } else if (verdict.disposition !== 'skip' && job.stage === 'closed') {
         // The cheap first pass is not enough to write a proposal on.
-        await this.store.advance(job.id, 'closed', step === 'assess' ? 'draft_queued' : 'detail_queued', { ...patch, closed_reason: null });
+        await this.store.advance(job.id, 'closed', step === 'assess' ? await this.afterAssessment(job) : 'detail_queued', { ...patch, closed_reason: null });
         result.opened++;
       }
     }
@@ -560,6 +579,11 @@ export class Analysis implements DraftEditor {
 
 const NOT_OPENED = `The job page was not opened, so this comes from the search result. The client's hires and reviews, the bids, the
 screening questions, the Connects cost and how many people are wanted are unknown. That says nothing against the job or the client.`;
+
+/** Most assessed jobs are closed without anybody reading about them, and what is written costs the most. */
+const shortWhenRejected = (least: number): string => `Nobody reads about this job unless it is suggested. If one of these holds, leave conditions, ai_gaps, reasons_to_apply,
+soft_downsides and risks empty: evidence, commercial, credibility or arrangement is rated below ${least}; or exclusivity_required, azure_centered_build,
+ai_training_data_work, unpaid_or_speculative, survey_or_recruiting or openings_filled is true; or mandatory_non_ai_gap is not empty. Otherwise fill them in as usual.`;
 
 const EARLIER_WISHES = `What Chris asked for in that conversation applies to this draft as well, unless they said something else later or chose another strategy since.`;
 

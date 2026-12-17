@@ -6,7 +6,7 @@ import { jobUrgency, placeNews, PURPOSE_ASKS, type Urgency } from '../policy/att
 import type { PolicyLibrary } from '../policy/library.ts';
 import { funnel, listJobs, newestProposals, outstanding, periods, serviceState, statusText, summary, type JobList, type Outstanding } from '../report.ts';
 import type { Settings, SettingsStore } from '../settings.ts';
-import type { JobRow, PreviewRow, Store } from '../store.ts';
+import type { DraftRow, JobRow, PreviewRow, Store } from '../store.ts';
 import type { SubmissionService } from '../submission.ts';
 import { cut } from '../text.ts';
 import type { Commands } from '../workflows/commands.ts';
@@ -32,7 +32,7 @@ const HELP = [
 ].join('\n');
 
 /** Raise it when the buttons or the layout of cards change, so that no card keeps old ones. */
-const CARD_LOOK = 4;
+const CARD_LOOK = 5;
 
 export interface SlackConfig {
   botToken: string;
@@ -201,6 +201,8 @@ export class SlackInterface implements Notifier {
     if (assessed && !written && job!.disposition === 'skip') {
       news = `*I would ${previous?.disposition === 'skip' ? 'still skip this one' : 'skip this one now'}.* ${matchText(assessment, previous)}\nNothing is closed. You decide on the card.`;
       await store.patch(jobId, { last_result: `Assessed again with what you told me, ${slackTime(new Date())}.` });
+    } else if (assessed && !written) {
+      news = `*I would ${previous && previous.disposition !== 'skip' ? 'still ' : ''}apply.* ${matchText(assessment, previous)}`;
     } else if (written) {
       news = `*Draft ${draft!.version} is on the card.* ${assessed ? matchText(assessment, previous) : (job!.last_result ?? '')}`;
       if (assessed) await store.patch(jobId, { last_result: `Draft ${draft!.version} is written with what you told me, ${slackTime(new Date())}.` });
@@ -441,13 +443,16 @@ export class SlackInterface implements Notifier {
     return { result: 'You went back. Nothing was sent, and no Connects were spent.' };
   }
 
-  /** Goes on after the questions: with answers through a new assessment, without any with the proposal as it is. */
+  /** Goes on after the questions: with answers through a new assessment, without any with the proposal as it is, or by writing it. */
   private async answered(jobId: string, changes: JobChanges): Promise<void> {
     const { store, jobs } = this.services;
     const { slack_ts } = (await store.job(jobId))!;
     await store.patch(jobId, { answered: true });
     const given = [...changes.answers.map((a) => `• ${escape(a.question)} *${escape(a.answer)}*`), ...(changes.facts ? [`• ${escape(changes.facts)}`] : [])];
-    if (given.length === 0) return this.onJob(jobId, slack_ts, 'go on without answers', () => this.prepare(jobId));
+    if (given.length === 0) {
+      const written = (await store.draft(jobId)) !== undefined;
+      return this.onJob(jobId, slack_ts, 'go on without answers', written ? () => this.prepare(jobId) : async () => ({ result: await jobs.write(jobId) }));
+    }
     await this.onJob(jobId, slack_ts, 'answer the questions', async () => ({ result: await jobs.respond(jobId, changes), detail: given.join('\n') }));
   }
 
@@ -601,10 +606,10 @@ export class SlackInterface implements Notifier {
     const open = (trigger_id: string, view: Block) => this.app.client.views.open({ trigger_id, view: view as never });
 
     on('answer', async ({ value, trigger }) => open(trigger, answersModal(await this.formData(value))), { opens: true });
-    on('change', async ({ value, trigger }) => open(trigger, changeModal(await this.formData(value))), { opens: true });
+    on('change', async ({ value, trigger }) => open(trigger, changeModal(withDraft(await this.formData(value)))), { opens: true });
     on('skip', async ({ value, trigger }) => open(trigger, skipModal(isSample(value) ? this.sample().job : (await store.job(value))!)), { opens: true });
     on('prepare', ({ value, thread }) => this.onJob(value, thread, 'Yes, prepare it', () => this.prepare(value)));
-    on('write_anyway', ({ value, thread }) => this.onJob(value, thread, 'write the proposal', async () => ({ result: await jobs.writeAnyway(value) })));
+    on('write', ({ value, thread }) => this.onJob(value, thread, 'write the proposal', async () => ({ result: await jobs.write(value) })));
     on('stop', ({ value, thread }) => this.onJob(value, thread, 'Stop', async () => ({ result: await jobs.stop(value) })), { interrupts: true });
     on('keep_draft', ({ value, thread }) => this.onJob(value, thread, 'go on with the draft', async () => ({ result: await jobs.keepDraft(value) })));
     on('set_aside', ({ value, thread }) => this.onJob(value, thread, 'wait for an invitation', async () => ({ result: await jobs.setAside(value) })));
@@ -664,9 +669,9 @@ export class SlackInterface implements Notifier {
 
   private async formData(jobId: string) {
     if (isSample(jobId)) return this.sample();
-    const { assessment, draft, ...data } = await this.cardData((await this.services.store.job(jobId))!);
-    if (!assessment || !draft) throw new Error('This job has no draft yet.');
-    return { ...data, assessment, draft };
+    const { assessment, ...data } = await this.cardData((await this.services.store.job(jobId))!);
+    if (!assessment) throw new Error('This job has not been assessed yet.');
+    return { ...data, assessment };
   }
 
   private registerModals(): void {
@@ -766,6 +771,12 @@ export class SlackInterface implements Notifier {
     const { store, claude, settings } = this.services;
     return statusText(store, claude, settings);
   }
+}
+
+function withDraft<T extends { draft: DraftRow | undefined }>(data: T): T & { draft: DraftRow } {
+  const { draft } = data;
+  if (!draft) throw new Error('This job has no proposal yet. Tap "Yes, write it" on its card first.');
+  return { ...data, draft };
 }
 
 const detailsTitle = (page: Block[]) => `More details: ${page.map((b) => b.title.text).join(', ')}`;

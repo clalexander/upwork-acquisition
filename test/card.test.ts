@@ -44,8 +44,11 @@ test('a card asks one thing at a time, with one row of buttons and no form (LOOP
   assert.deepEqual(rows(data), [['answer', 'change', 'skip']]);
   assert.deepEqual(rows(at({ answered: true })), [['prepare', 'change', 'skip']]);
   const worse = { ...data.assessment, version: 2, score: 64 };
-  assert.deepEqual(rows(at({ answered: true, disposition: 'skip' }, { assessment: worse, previous: data.assessment })), [['skip', 'write_anyway', 'keep_draft']]);
-  assert.deepEqual(rows(at({ disposition: 'skip' }, { draft: undefined })), [['skip', 'write_anyway']]);
+  assert.deepEqual(rows(at({ answered: true, disposition: 'skip' }, { assessment: worse, previous: data.assessment })), [['skip', 'write', 'keep_draft']]);
+  assert.deepEqual(rows(at({ disposition: 'skip' }, { draft: undefined })), [['skip', 'write']]);
+  // Until Chris wants a proposal there is none, so there is nothing to change or prepare yet (DEC-062).
+  assert.deepEqual(rows({ ...data, draft: undefined }), [['answer', 'skip']]);
+  assert.deepEqual(rows(at({ answered: true }, { draft: undefined })), [['write', 'skip']]);
   assert.deepEqual(rows(at({ stage: 'closed', disposition: 'skip' })), [['reopen']]);
   for (const stage of ['assess_queued', 'draft_queued', 'revise_queued', 'preview_pending'] as const) assert.deepEqual(rows(at({ stage })), [['stop', 'skip']]);
   assert.deepEqual(rows({ ...data, busy: 'You chose *Skip*' }), []);
@@ -207,10 +210,30 @@ test('what Chris confirmed about a job supports a claim, but only when they conf
   assert.deepEqual([unknown(['Built this before']), unknown([])], [0, 1]);
 });
 
-test('a job set aside comes back with its draft when the client invites Chris, and one without a draft is analyzed (LOOP-018)', async () => {
-  const invite = async (draft: unknown) => {
+test('a suggestion comes without a letter until Chris asks for one (DEC-062)', async () => {
+  const assess = async (known: Partial<JobRow>) => {
+    const { job, store: known_job } = jobStore({ stage: 'assess_queued', priority: 100, ...known });
+    const store = { ...known_job, suggestedCompetition: async () => null, assessment: async () => data.assessment, saveAssessment: async () => {} };
+    const claude = { ask: async () => ({ value: data.assessment.output, trace: {} }) };
+    await new Analysis(store as never, null as never, claude as never, { assess: '' } as never, { current: settings, version: 1 } as never, { card: async () => {} } as never, new JobWork()).assess();
+    return job.stage;
+  };
+  assert.equal(await assess({ wants_letter: false }), 'notify_queued');
+  assert.equal(await assess({ wants_letter: true }), 'draft_queued');
+  const { job, moves, store } = jobStore({ wants_letter: false });
+  const actions = new JobActions({ ...store, draft: async () => undefined } as never, { card: async () => {} } as never, 'U', null as never, new JobWork());
+  await actions.discuss('1', 'Mention the audit');
+  assert.deepEqual([moves, job.wants_letter, job.facts.length], [['draft_queued'], true, 1]);
+  // The window with the questions also works before there is a proposal.
+  const empty = { ...data, draft: undefined };
+  const state = Object.fromEntries((answersModal(empty).blocks as Block[]).filter((b) => b.type === 'input').map((b) => [b.block_id, { value: { value: null, selected_option: null, selected_options: [] } }]));
+  assert.deepEqual(readForm(state as never, empty), NOTHING);
+});
+
+test('a job set aside comes back as it was when the client invites Chris, and one that was never assessed is analyzed (LOOP-018)', async () => {
+  const invite = async (assessment: unknown) => {
     const { job, store: known_job } = jobStore({ stage: 'awaiting_user', is_private: true });
-    const store = { ...known_job, assessment: async () => data.assessment, draft: async () => draft, sql: async () => [] };
+    const store = { ...known_job, assessment: async () => assessment, sql: async () => [] };
     assert.equal(jobStep(job, data.assessment, data.draft), 'set_aside');
     await new JobActions(store as never, { card: async () => {} } as never, 'U', null as never, new JobWork()).setAside('1');
     assert.deepEqual([job.stage, job.disposition], ['closed', 'invitation_only']);
@@ -218,7 +241,7 @@ test('a job set aside comes back with its draft when the client invites Chris, a
     await new Discovery(store as never, { call: async (_: string, __: string, action: string) => answers[action] } as never, null as never).account();
     return job;
   };
-  const back = await invite(data.draft);
+  const back = await invite(data.assessment);
   assert.deepEqual([back.stage, back.disposition, back.closed_reason, back.is_private], ['notify_queued', 'conditional_apply', null, false]);
   assert.equal(jobStep({ ...back, stage: 'awaiting_user', answered: true }, data.assessment, data.draft), 'reply');
   assert.equal((await invite(undefined)).stage, 'detail_queued');

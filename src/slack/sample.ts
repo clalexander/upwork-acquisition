@@ -55,6 +55,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     notified_at: null,
     last_result: null,
     answered: false,
+    wants_letter: true,
     submit_failure: null,
   };
   const rating = (value: number, why: string) => ({ rating: value, why });
@@ -64,6 +65,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     score: 87,
     disposition: 'conditional_apply',
     reason: null,
+    created_at: hoursAgo(1),
     output: {
       summary: {
         outcome: 'Orders go through during sales, and two in-house developers can keep it that way.',

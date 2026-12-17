@@ -70,6 +70,8 @@ export interface JobRow {
   last_result: string | null;
   /** Chris has seen the questions of the assessment. */
   answered: boolean;
+  /** Chris asked for a proposal. Without that, a suggestion comes without a letter. */
+  wants_letter: boolean;
   /** Upwork's last failure to submit a proposal that Chris had confirmed. */
   submit_failure: SubmitFailure | null;
 }
@@ -122,6 +124,7 @@ export interface AssessmentRow {
   disposition: Disposition;
   reason: string | null;
   step: AssessmentStep;
+  created_at: Date;
 }
 
 export type StrategySnapshot = Omit<Strategy, 'body'>;
@@ -395,6 +398,11 @@ export class Store {
   async draft(jobId: string): Promise<DraftRow | undefined> {
     const [row] = await this.sql<DraftRow[]>`select * from draft where job_id = ${jobId} order by version desc limit 1`;
     return row;
+  }
+
+  /** Whether a job gets a new letter after its assessment: Chris asked for one, or it has one that is now outdated. */
+  async needsLetter(jobId: string): Promise<boolean> {
+    return (await this.sql`select 1 from job where id = ${jobId} and (wants_letter or exists (select 1 from draft where job_id = job.id))`).length > 0;
   }
 
   async draftVersion(jobId: string, version: number): Promise<DraftRow | undefined> {

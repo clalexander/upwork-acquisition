@@ -70,7 +70,8 @@ const PROMPT = `You run Chris's Upwork service from Slack. Chris writes what the
 - Act on what Chris asks, and only on that. If it is a question, look the answer up with the read actions. If an important detail is missing or several jobs could be meant, ask one short question instead of guessing.
 - When Chris replies in a thread, \`job_of_this_thread\` and \`message_chris_replies_to\` say what it is about. Never ask which job or proposal is meant when they answer that. Outside a thread, \`recent_messages\` are the ones Chris has just seen, newest first, and "this one" or "it" usually means the first.
 - Questions about a submitted proposal, its Connects or its client: answer from the facts of the proposal and from Upwork's rules below. Look in Upwork's help center when they do not settle it, and say so when that does not either. Never guess about money or Connects.
-- Questions about a draft or its job, and requests to change a draft, go to \`discuss_draft\` with Chris's own words. That step answers in the thread itself.
+- A suggestion comes without a letter until Chris wants to apply. While \`draft\` of a job is null, answer questions about that job yourself from \`get_job\`, and use \`write_proposal\` only when Chris wants to apply or asks for the letter. What Chris tells about themselves or the job is a fact for \`add_fact\`.
+- Once there is a draft, questions about it or its job, and requests to change it, go to \`discuss_draft\` with Chris's own words. That step answers in the thread itself.
 - Work you start runs in the background and reports by itself. Say that it started, not that it is done.
 - Chris's newest word wins. An action on a job that is being worked on stops that work and takes its place, so never tell Chris to wait until something is finished. \`stop_work\` only stops it. Several messages at once were written one after the other before you could answer: do what they ask together, and where two contradict each other, only the later one.
 - When Chris asks where something is, or says that it hangs, look at the job first. \`work\` says what runs, since when, and why it waits. Tell Chris that, never only that it is in a queue.
@@ -234,7 +235,7 @@ export class Commands {
       });
 
     return [
-      action('analyze_job', 'Start the full analysis of a job: details, assessment and, if it qualifies, a draft. Works for any Upwork job link or job number, also one that no search found or that was skipped before.',
+      action('analyze_job', 'Start the full analysis of a job: details and assessment. The card that follows asks whether to write the proposal. Works for any Upwork job link or job number, also one that no search found or that was skipped before.',
         z.object({ job: z.string().describe('The Upwork link or the job number'), note: z.string().describe('What Chris said about this job that the analysis should know; empty if nothing') }),
         ({ job, note }) => jobs.analyze(job, note)),
       action('search_upwork', 'Search Upwork job titles now and store what is new. New jobs are then analyzed like any others.',
@@ -268,7 +269,7 @@ export class Commands {
         }),
       action('discuss_draft', 'Pass a question or a change request about a draft to the writing step, in the words Chris used.',
         z.object({ job_id: JOB_ID, message: z.string() }), ({ job_id, message }) => jobs.discuss(job_id, message)),
-      action('redraft', 'Write a completely new draft, optionally with another strategy.',
+      action('write_proposal', 'Write the proposal for a job, or a completely new draft of it, optionally with a certain strategy.',
         z.object({ job_id: JOB_ID, strategy_id: z.string().nullable() }),
         async ({ job_id, strategy_id }) => {
           if (strategy_id && !this.services.policy.strategies.some((s) => s.id === strategy_id)) throw new Error('There is no active strategy with that ID.');
@@ -373,6 +374,7 @@ export class Commands {
       description: (job.detail?.description || job.summary.description).slice(0, 4000),
       first_screen: triage ?? null,
       assessment: assessment?.output ?? null,
+      letter_wanted: job.wants_letter,
       draft: draft ? { version: draft.version, strategy: draft.strategy_snapshot.name, terms: draft.output.terms, cover_letter: draft.output.cover_letter, problems: draft.problems } : null,
       proposal: application ? await this.proposalFacts(application, job) : null,
     };

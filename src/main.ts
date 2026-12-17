@@ -4,7 +4,7 @@ import { ClaudeGateway } from './claude/gateway.ts';
 import { IssueLog } from './claude/issues.ts';
 import { connect, errorText, getValue, log, migrate, setValue } from './db.ts';
 import { fingerprint, PolicyLibrary } from './policy/library.ts';
-import { isDay, localTime, SettingsStore } from './settings.ts';
+import { localTime, minutesBetween, SettingsStore } from './settings.ts';
 import { SlackInterface } from './slack/app.ts';
 import { Store } from './store.ts';
 import { SubmissionService } from './submission.ts';
@@ -89,7 +89,7 @@ async function readFailed(source: Source, error: unknown, lastSuccess: Date | nu
 }
 
 function poll(source: Source, tick: () => Promise<void>): Promise<void> {
-  const minutes = () => settings.current.schedule[`${source}_minutes`][isDay(settings.current) ? 'day' : 'night'];
+  const minutes = () => minutesBetween(settings.current, source);
   const read = async () => {
     await tick();
     await slack.resolve('upwork_auth');
@@ -133,6 +133,7 @@ async function sweep(): Promise<boolean> {
   sweptAt = Date.now();
   await slack.sweep();
   await analysis.watch();
+  await analysis.keepWarm();
   return false;
 }
 
@@ -181,7 +182,7 @@ const server = createServer(async (_, res) => {
   try {
     const sources = await sql`select source, last_success_at, last_error from source_state`;
     const feed = sources.find((s) => s.source === 'feed');
-    const limit = 3 * settings.current.schedule.feed_minutes.night * 60_000;
+    const limit = 3 * minutesBetween(settings.current, 'feed', new Date(), 'night') * 60_000;
     const paused = await pausedWorkflows(sql);
     const healthy = paused.includes('discovery') || Boolean(feed?.last_success_at && Date.now() - feed.last_success_at.getTime() < limit);
     res.writeHead(healthy ? 200 : 503, { 'content-type': 'application/json' }).end(JSON.stringify({ healthy, paused, sources }));

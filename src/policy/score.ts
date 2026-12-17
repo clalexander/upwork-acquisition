@@ -3,7 +3,7 @@ import type { JobSummary } from '../upwork/parse.ts';
 
 export const FACTORS = ['evidence', 'commercial', 'credibility', 'timing_competition', 'value_stability', 'arrangement'] as const;
 export type Factor = (typeof FACTORS)[number];
-const MINIMUM_FACTORS: readonly Factor[] = ['evidence', 'commercial', 'credibility', 'arrangement'];
+const MINIMUM_FACTORS = ['evidence', 'commercial', 'credibility', 'arrangement'] as const satisfies readonly Factor[];
 
 /** `invitation_only`: Chris put the job aside until its client invites them. */
 export type Disposition = 'apply' | 'optional_apply' | 'conditional_apply' | 'skip' | 'already_applied' | 'closed' | 'expired' | 'invitation_only';
@@ -96,8 +96,17 @@ export interface AssessmentInput {
  * `decide`, and it ignores the hard gates, because the cheap model is less exact: the full assessment confirms those.
  */
 export function worthFullAssessment(ratings: Record<Factor, number>, policy: Settings['policy']): boolean {
-  const { score, rating } = policy.full_assessment_from;
-  return totalScore(ratings, policy) >= score && MINIMUM_FACTORS.every((f) => ratings[f] >= rating);
+  const { score, ratings: least } = policy.full_assessment_from;
+  return totalScore(ratings, policy) >= score && MINIMUM_FACTORS.every((f) => ratings[f] >= least[f]);
+}
+
+/**
+ * Whether a job that the first pass gave up on is assessed in full all the same, to see whether good ones get lost.
+ * It goes by the job ID, so that the answer is the same each time. Such a job has both kinds of assessment.
+ */
+export function isSampled(jobId: string, ratings: Record<Factor, number>, policy: Settings['policy']): boolean {
+  const { one_in, score } = policy.full_assessment_from.sample;
+  return totalScore(ratings, policy) >= score && BigInt(jobId) % BigInt(one_in) === 0n;
 }
 
 interface Rated {

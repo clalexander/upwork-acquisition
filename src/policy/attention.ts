@@ -32,7 +32,7 @@ export type JobAsk = 'apply' | 'answer' | 'write' | 'skip' | 'submit' | 'send_by
 const JOB_TITLES: Record<JobAsk, string> = {
   apply: 'Apply to this job?',
   answer: 'Apply to this job? I have questions first',
-  write: 'Write a proposal for this job?',
+  write: 'Apply to this job? Then I write the proposal',
   skip: 'I would skip this job. Your call',
   submit: 'Ready to submit. Check it and send',
   send_by_hand: 'Upwork failed to send it. Submit it by hand?',
@@ -53,9 +53,10 @@ export function jobStep(
   if (job.is_private && !job.invitation_uid) return 'set_aside';
   // A draft written after the assessment means that Chris wanted it in spite of the suggestion.
   if (job.disposition === 'skip' && (!draft || draft.assessment_version < assessment.version)) return 'skip';
-  if (!draft) return 'write';
+  const questions = openQuestions(job, assessment).length > 0;
+  if (!draft) return questions ? 'answer' : 'write';
   if (job.submit_failure && !job.invitation_uid) return 'send_by_hand';
-  if (openQuestions(job, assessment).length > 0) return 'answer';
+  if (questions) return 'answer';
   return job.invitation_uid ? 'reply' : 'apply';
 }
 

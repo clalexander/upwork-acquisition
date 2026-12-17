@@ -1,5 +1,5 @@
 import { getValue, setValue, type Sql } from '../db.ts';
-import type { SettingsStore } from '../settings.ts';
+import { minutesBetween, type SettingsStore } from '../settings.ts';
 import { REQUESTED_PRIORITY, type Store } from '../store.ts';
 import type { Json, UpworkGateway } from '../upwork/gateway.ts';
 import { parseRow } from '../upwork/parse.ts';
@@ -66,7 +66,7 @@ export class Discovery {
   private async pageLimit(source: 'feed' | 'market', usual: number): Promise<number> {
     const [state] = await this.sql`select last_success_at from source_state where source = ${source}`;
     const gapMinutes = state?.last_success_at ? (Date.now() - state.last_success_at.getTime()) / 60_000 : Infinity;
-    return gapMinutes > 2 * this.settings.current.schedule[`${source}_minutes`].night ? MAX_CATCH_UP_PAGES : usual;
+    return gapMinutes > 2 * minutesBetween(this.settings.current, source, new Date(), 'night') ? MAX_CATCH_UP_PAGES : usual;
   }
 
   /** Reads pages, newest first, until one shows jobs that are already known or too old. */
@@ -100,7 +100,7 @@ export class Discovery {
   }
 
   /**
-   * An invitation brings a job back, whatever became of it before. One with a draft returns to Chris at once as it was;
+   * An invitation brings a job back, whatever became of it before. One that qualified returns to Chris at once as it was;
    * any other goes through the analysis, because an invitation changes the odds.
    */
   private async invitations(): Promise<void> {
@@ -115,8 +115,8 @@ export class Discovery {
       await this.store.patch(id, { invitation_uid: String(invitation.id), priority: REQUESTED_PRIORITY, is_private: false });
       await this.store.cancelPreviews(id);
       await this.store.allowAgain(id);
-      const [assessment, draft] = await Promise.all([this.store.assessment(id), this.store.draft(id)]);
-      const ready = assessment?.step === 'assess' && assessment.disposition !== 'skip' && draft;
+      const assessment = await this.store.assessment(id);
+      const ready = assessment?.step === 'assess' && assessment.disposition !== 'skip';
       await this.store.advance(id, ['new', 'triage_queued', 'closed', 'awaiting_user', 'preview_ready'], ready ? 'notify_queued' : 'detail_queued', {
         closed_reason: null,
         ...(ready ? { disposition: assessment.disposition, score: assessment.score } : {}),

@@ -9,6 +9,15 @@ import { daysLeftInMonth, todaysLimit, type Spending } from './budget.ts';
 import { LoggedError, type CallTrace, type IssueLog } from './issues.ts';
 
 export type StepName = 'triage' | 'quick_assess' | 'assess' | 'draft' | 'review' | 'revise' | 'advise' | 'command';
+/**
+ * Steps whose instructions stay in Claude's cache for an hour instead of five minutes, because their requests come every
+ * few minutes to half an hour. Writing to it costs more, so a step that runs rarely is better off without.
+ */
+const HOUR_CACHE: readonly StepName[] = ['assess'];
+/** Every use starts the hour anew, so a tiny request before its end keeps the instructions there for a fraction of writing them again. */
+const KEEP_WARM_MS = 50 * 60_000;
+const CACHE_MS = 60 * 60_000;
+
 export type UnavailableType = 'not_configured' | 'budget' | 'api_down';
 
 export interface AskOptions {
@@ -47,19 +56,31 @@ interface Price {
   output: number;
   cache_read: number;
   cache_write: number;
+  cache_write_hour: number;
 }
 
 // USD per million tokens.
 const PRICES: Record<string, Price> = {
-  'claude-opus-5-5': { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
-  'claude-sonnet-5-5': { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
-  'claude-haiku-5-5': { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125 },
+  'claude-opus-5-5': { input: 4, output: 20, cache_read: 0.2, cache_write: 5, cache_write_hour: 8 },
+  'claude-sonnet-5-5': { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5, cache_write_hour: 4 },
+  'claude-haiku-5-5': { input: 0.1, output: 0.5, cache_read: 0.01, cache_write: 0.125, cache_write_hour: 0.2 },
 };
 /** Used for models a refusal fallback may pick; deliberately on the high side. */
-const OTHER_MODEL: Price = { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 };
+const OTHER_MODEL: Price = { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25, cache_write_hour: 10 };
 const MAX_ACTION_ROUNDS = 8;
 
 type Message = Anthropic.Beta.Messages.BetaMessage;
+
+/** USD for one answer. */
+export function costOf(model: string, u: Message['usage']): number {
+  const price = PRICES[model] ?? OTHER_MODEL;
+  const hour = u.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+  const short = (u.cache_creation_input_tokens ?? 0) - hour;
+  const read = u.cache_read_input_tokens ?? 0;
+  return (u.input_tokens * price.input + u.output_tokens * price.output + read * price.cache_read + short * price.cache_write + hour * price.cache_write_hour) / 1e6;
+}
+
+const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 16);
 
 /** The only code that calls Claude: cost recorded, budget kept, every problem logged with its context. */
 export class ClaudeGateway {
@@ -67,6 +88,8 @@ export class ClaudeGateway {
   private readonly sql: Sql;
   private readonly settings: SettingsStore;
   private readonly client: Anthropic | null;
+  /** When the cached instructions of a step were last used, and which ones. */
+  private readonly cached = new Map<StepName, { at: number; prompt_hash: string }>();
 
   constructor(sql: Sql, settings: SettingsStore, issues: IssueLog, apiKey: string | undefined) {
     this.sql = sql;
@@ -127,6 +150,28 @@ export class ClaudeGateway {
     throw new LoggedError(`Claude's answer on ${step} could not be read`);
   }
 
+  /**
+   * Keeps the instructions of a step in Claude's cache while no request comes. They are read and nothing is answered, so
+   * this costs a fraction of a cent. Instructions that have changed or already left the cache wait for the next real request.
+   */
+  async keepWarm<T>(step: StepName, schema: z.ZodType<T>, policy: string): Promise<void> {
+    const last = this.cached.get(step);
+    const idle = Date.now() - (last?.at ?? 0);
+    if (!last || idle < KEEP_WARM_MS || idle >= CACHE_MS || last.prompt_hash !== hashOf(policy)) return;
+    // Whatever becomes of it, it is not tried again before the next real request.
+    this.cached.delete(step);
+    const content = 'Keep these instructions ready. No answer is needed.';
+    const { client, trace, request } = await this.begin(step, null, policy, content, false);
+    const started = Date.now();
+    const message = await client.beta.messages.create({
+      ...request,
+      max_tokens: 1,
+      messages: [{ role: 'user', content }],
+      output_config: { effort: request.output_config.effort, format: { type: 'json_schema', schema: zodOutputFormat(schema).schema } },
+    });
+    await this.recordCall(message, trace, started, 'kept_warm');
+  }
+
   /** Lets Claude choose from a fixed set of actions until it has a reply for Chris. */
   async act(jobId: string | null, policy: string, messages: Anthropic.Beta.Messages.BetaMessageParam[], tools: BetaRunnableTool<any>[], signal?: AbortSignal): Promise<Answer<string>> {
     const { client, trace, request } = await this.begin('command', jobId, policy, messages, true);
@@ -163,7 +208,7 @@ export class ClaudeGateway {
     const { model, effort } = this.settings.current.claude.steps[step];
     const trace: CallTrace = {
       step, job_id: jobId, model, effort, input,
-      prompt_hash: createHash('sha256').update(policy).digest('hex').slice(0, 16),
+      prompt_hash: hashOf(policy),
       settings_version: this.settings.version,
       output: null, request_id: null, stop_reason: null,
     };
@@ -173,18 +218,18 @@ export class ClaudeGateway {
     const request = {
       model,
       ...fallback,
-      system: [{ type: 'text' as const, text: policy, cache_control: { type: 'ephemeral' as const } }],
+      system: [{ type: 'text' as const, text: policy, cache_control: { type: 'ephemeral' as const, ttl: HOUR_CACHE.includes(step) ? ('1h' as const) : ('5m' as const) } }],
       output_config: { effort },
     };
     return { client: this.client, trace, request };
   }
 
   private async recordCall(message: Message, trace: CallTrace, started: number, stop: string | null = message.stop_reason): Promise<void> {
-    const price = PRICES[message.model] ?? OTHER_MODEL;
     const u = message.usage;
     const read = u.cache_read_input_tokens ?? 0;
     const write = u.cache_creation_input_tokens ?? 0;
-    const cost = (u.input_tokens * price.input + u.output_tokens * price.output + read * price.cache_read + write * price.cache_write) / 1e6;
+    const cost = costOf(message.model, u);
+    if (HOUR_CACHE.includes(trace.step) && read + write > 0) this.cached.set(trace.step, { at: started, prompt_hash: trace.prompt_hash });
     const ms = Date.now() - started;
     await this.sql`
       insert into llm_call (step, job_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, stop_reason)

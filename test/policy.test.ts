@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { draftProblems } from '../src/policy/draft-checks.ts';
-import { decide, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
+import { decide, isSampled, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
+import { minutesBetween, policyAt } from '../src/settings.ts';
 import { settings } from './fixtures.ts';
 
 const { policy } = settings;
@@ -86,6 +87,22 @@ test('the cheap first pass drops only jobs that are clearly below the full bound
   assert.ok(!worth({ commercial: 1.5 }));
   assert.ok(worth({ timing_competition: 0 }), 'timing has no minimum');
   assert.ok(!worth({ evidence: 2, commercial: 2, credibility: 2, timing_competition: 2, value_stability: 2, arrangement: 2 }), 'score too low');
+});
+
+test('one in so many jobs that just miss the full assessment gets it all the same (DISP-014)', () => {
+  const near = { ...good.ratings, evidence: 1.5, commercial: 2, credibility: 2, value_stability: 2, arrangement: 2 };
+  assert.ok(!worthFullAssessment(near, policy));
+  assert.deepEqual(['1230', '1231'].map((id) => isSampled(id, near, policy)), [true, false]);
+  assert.ok(!isSampled('1230', { ...near, commercial: 1, timing_competition: 1 }, policy), 'too far below');
+});
+
+test('on a weekend new jobs are looked for less often and have to be better (DEC-063)', () => {
+  // Friday 23:30 and Saturday 00:30 in New York.
+  const [friday, saturday] = [new Date('2026-01-10T04:30:00Z'), new Date('2026-01-10T05:30:00Z')];
+  assert.equal(policyAt(settings, friday).apply_threshold, 70);
+  assert.deepEqual([policyAt(settings, saturday).apply_threshold, policyAt(settings, saturday).full_assessment_from.score], [75, 50]);
+  assert.deepEqual([minutesBetween(settings, 'market', friday), minutesBetween(settings, 'market', saturday)], [30, 120]);
+  assert.equal(minutesBetween(settings, 'proposals', saturday), 120);
 });
 
 test('conditions outrank downsides, and an AI gap is only ever a condition (DISP-008 to DISP-010)', () => {

@@ -2,7 +2,7 @@ import type { Spending } from './claude/budget.ts';
 import type { ClaudeGateway } from './claude/gateway.ts';
 import type { Sql } from './db.ts';
 import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
-import { isDay, type Settings, type SettingsStore } from './settings.ts';
+import { minutesBetween, type Settings, type SettingsStore } from './settings.ts';
 import type { ApplicationRow, JobRow, Store } from './store.ts';
 import { jobUrl, PROPOSALS_URL, type ProposalState } from './upwork/parse.ts';
 import { callsToday, type DailyCalls } from './upwork/quota.ts';
@@ -44,7 +44,7 @@ export interface ServiceState {
 /** What the service is doing right now. */
 export async function serviceState(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<ServiceState> {
   const { sql } = store;
-  const { schedule, boost } = settings.current;
+  const { boost } = settings.current;
   const [stages, rows, paused, connects, spending, open_issues, [live], found, [refused], calls] = await Promise.all([
     sql<ServiceState['stages']>`select stage, count(*)::int as n from job where stage not in ('closed', 'monitoring') group by stage order by stage`,
     sql<Omit<SourceState, 'every_minutes' | 'jobs'>[]>`select source, last_run_at, last_success_at, last_error from source_state`,
@@ -61,10 +61,9 @@ export async function serviceState(store: Store, claude: ClaudeGateway, settings
         and id > coalesce((select max(id) from upwork_call where tool = 'find_jobs' and action = 'get' and status = 'ok'), 0)`,
     callsToday(sql),
   ]);
-  const time = isDay(settings.current) ? 'day' : 'night';
   const sources = (Object.keys(SOURCES) as Source[]).map((source) => ({
     last_run_at: null, last_success_at: null, last_error: null, ...rows.find((r) => r.source === source),
-    source, every_minutes: schedule[`${source}_minutes`][time], jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
+    source, every_minutes: minutesBetween(settings.current, source), jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
   }));
   return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages_refused_since: refused.since, calls, calls_limit: settings.current.upwork.background_calls_per_day };
 }

@@ -19,13 +19,15 @@ const MAX_HIGHLIGHTS = 4;
 export interface FormData {
   job: JobRow;
   assessment: AssessmentRow;
-  draft: DraftRow;
+  /** None until Chris has asked for a proposal. */
+  draft: DraftRow | undefined;
   strategies: Strategy[];
   evidence: Evidence[];
 }
+type DraftData = FormData & { draft: DraftRow };
 
 /** Versions are part of every block ID: a new draft starts with fresh inputs, and an old form is never misread. */
-const formId = ({ assessment, draft }: FormData, name: string) => `f:${assessment.version}.${draft.version}:${name}`;
+const formId = ({ assessment, draft }: FormData, name: string) => `f:${assessment.version}.${draft?.version ?? 0}:${name}`;
 
 const questionsOf = ({ assessment }: FormData): Question[] => [...assessment.output.conditions, ...assessment.output.ai_gaps].slice(0, 8);
 const optionsOf = (q: Question): string[] => (q.type === 'yes_no' ? ['Yes', 'No'] : q.type === 'text' ? [] : q.options);
@@ -46,7 +48,7 @@ function answerTo(state: FormState, id: string, q: Question): string {
 }
 
 /** Evidence that can be attached as an Upwork highlight, the chosen ones first. */
-function highlights({ evidence, draft }: FormData): Option[] {
+function highlights({ evidence, draft }: DraftData): Option[] {
   const chosen = draft.output.highlight_evidence_ids;
   return evidence
     .filter((e) => e.portfolio_project_id ?? e.work_history_id ?? e.certificate_id)
@@ -58,16 +60,16 @@ const milestoneText = (draft: DraftRow) => draft.output.terms.milestones.map((m)
 
 const questionInputs = (data: FormData): Block[] => questionsOf(data).map((q, i) => questionInput(formId(data, `q${i}`), q));
 
-/** The questions that come before the proposal. Sent empty, the proposal goes on as it is. */
+/** The questions that come before the proposal. Sent empty, it is written without the answers, or goes on as it is. */
 export const answersModal = (data: FormData): Block =>
   modal('answer', 'Questions for you', data.job.id, [
-    context(`*${escape(cut(data.job.title, 150))}*\nWith answers I assess the job again and write a new draft, which takes a few minutes. Leave everything empty to go on with the proposal as it is.`),
+    context(`*${escape(cut(data.job.title, 150))}*\nWith answers I assess the job again and then write the proposal, which takes a few minutes. Leave everything empty to ${data.draft ? 'go on with the proposal as it is' : 'have it written without them'}.`),
     ...questionInputs(data),
     textInput(formId(data, 'facts'), 'Anything else I should know', '', { multiline: true }),
   ], 'Continue');
 
 /** Everything about a proposal that can be changed, in one window. */
-export function changeModal(data: FormData): Block {
+export function changeModal(data: DraftData): Block {
   const { job, draft, strategies } = data;
   const id = (name: string) => formId(data, name);
   const { terms, cover_letter, screening_answers } = draft.output;
@@ -133,7 +135,7 @@ function aboveZero(text: string, name: string): number {
 const sameSet = (a: string[], b: string[]) => [...a].sort().join() === [...b].sort().join();
 
 /** Only what Slack sent and what differs from the stored draft. An input that was not sent counts as unchanged. */
-function readEdit(state: FormState, data: FormData): DraftEdit {
+function readEdit(state: FormState, data: DraftData): DraftEdit {
   const { draft } = data;
   const { terms, highlight_evidence_ids, cover_letter, screening_answers } = draft.output;
   const read = (name: string) => readOne(state, formId(data, name));
@@ -176,8 +178,8 @@ export function readForm(state: FormState, data: FormData): JobChanges {
     answers: questionsOf(data).map((q, i) => ({ question: q.question, answer: answerTo(state, formId(data, `q${i}`), q) })).filter((a) => a.answer),
     facts: read('facts') ?? '',
     instruction: read('instruction') ?? '',
-    edit: readEdit(state, data),
-    ...(strategy && strategy !== draft.strategy_id ? { strategy_id: strategy } : {}),
+    edit: draft ? readEdit(state, { ...data, draft }) : {},
+    ...(strategy && strategy !== draft?.strategy_id ? { strategy_id: strategy } : {}),
     ...(interest !== job.interest_level ? { interest_level: interest } : {}),
     ...(timing !== job.boost_timing ? { boost_timing: timing } : {}),
   };

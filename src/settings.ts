@@ -45,7 +45,12 @@ export const SettingsSchema = z.object({
     minimum_rating: z.number().min(0).max(5),
     apply_threshold: z.number(),
     /** What the cheap first pass must find before the full assessment is worth its cost. */
-    full_assessment_from: z.object({ score: z.number(), rating: z.number().min(0).max(5) }),
+    full_assessment_from: z.object({
+      score: z.number(),
+      ratings: z.object({ evidence: z.number(), commercial: z.number(), credibility: z.number(), arrangement: z.number() }),
+      /** One of so many jobs that just miss this, down to `score`, is assessed all the same, to see whether good ones get lost. */
+      sample: z.object({ one_in: z.number().int().positive(), score: z.number() }),
+    }),
     boost_threshold: z.number(),
     review_threshold: z.number(),
     max_age_hours: z.number().positive(),
@@ -66,6 +71,13 @@ export const SettingsSchema = z.object({
     detail_calls_per_minute: z.number().int().positive(),
     /** Where background work stops for the day, so that Upwork's own daily limits are never reached. */
     background_calls_per_day: z.object({ search: z.number().int().positive(), read: z.number().int().positive(), job_page: z.number().int().positive() }),
+  }),
+  /** Saturday and Sunday. Jobs that Chris asked for or is invited to are not affected. */
+  weekend: z.object({
+    /** New jobs are looked for so many times less often. */
+    slower: z.number().min(1),
+    /** So many points more are needed for a full assessment and for a suggestion. */
+    extra_points: z.number().min(0),
   }),
   schedule: z.object({
     day_start_hour: z.number().int().min(0).max(23),
@@ -135,6 +147,8 @@ export class SettingsStore {
 export interface LocalTime {
   hour: number;
   date: string;
+  /** Such as `Sat`. */
+  weekday: string;
 }
 
 /** Wall-clock hour and date in the configured timezone. */
@@ -145,13 +159,14 @@ export function localTime(timezone: string, at = new Date()): LocalTime {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
+      weekday: 'short',
       hour: '2-digit',
       hourCycle: 'h23',
     })
       .formatToParts(at)
       .map((p) => [p.type, p.value]),
   );
-  return { hour: Number(parts.hour), date: `${parts.year}-${parts.month}-${parts.day}` };
+  return { hour: Number(parts.hour), date: `${parts.year}-${parts.month}-${parts.day}`, weekday: parts.weekday.slice(0, 3) };
 }
 
 /** True when `hour` falls in the window [start, end), which may cross midnight. */
@@ -161,6 +176,32 @@ export function inWindow(hour: number, start: number, end: number): boolean {
 
 export function isDay(s: Settings, at = new Date()): boolean {
   return inWindow(localTime(s.timezone, at).hour, s.schedule.day_start_hour, s.schedule.night_start_hour);
+}
+
+export function isWeekend(s: Settings, at = new Date()): boolean {
+  return ['Sat', 'Sun'].includes(localTime(s.timezone, at).weekday);
+}
+
+/** The policy for jobs that nobody asked for. Its bar is higher on a weekend, when Chris answers later. */
+export function policyAt(s: Settings, at = new Date()): Settings['policy'] {
+  if (!isWeekend(s, at)) return s.policy;
+  const { policy, weekend: { extra_points: extra } } = s;
+  const from = policy.full_assessment_from;
+  return {
+    ...policy,
+    apply_threshold: policy.apply_threshold + extra,
+    full_assessment_from: { ...from, score: from.score + extra, sample: { ...from.sample, score: from.sample.score + extra } },
+  };
+}
+
+/** The regular reads of Upwork that look for new jobs. */
+const JOB_SEARCHES = ['market', 'feed', 'search'] as const;
+type ReadMinutes = keyof { [K in keyof Settings['schedule'] as K extends `${infer S}_minutes` ? S : never]: true };
+
+/** How many minutes lie between two reads of a source at a time. */
+export function minutesBetween(s: Settings, source: ReadMinutes, at = new Date(), time: 'day' | 'night' = isDay(s, at) ? 'day' : 'night'): number {
+  const slower = isWeekend(s, at) && (JOB_SEARCHES as readonly string[]).includes(source) ? s.weekend.slower : 1;
+  return s.schedule[`${source}_minutes`][time] * slower;
 }
 
 export function isQuiet(s: Settings, at = new Date()): boolean {

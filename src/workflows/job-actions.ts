@@ -144,9 +144,10 @@ export class JobActions {
         ...(edited ? [keepEdit(edit)] : []),
         ...(instruction ? [askForDraft(instruction)] : []),
       ];
-      const patch = { ...(answers.length > 0 ? { answered: true } : {}), ...(strategy_id ? { fixed_strategy_id: strategy_id } : {}) };
+      // Whoever answers wants to apply, so the letter follows when the job still fits.
+      const patch = { wants_letter: true, ...(answers.length > 0 ? { answered: true } : {}), ...(strategy_id ? { fixed_strategy_id: strategy_id } : {}) };
       if (!answered) return this.newDraft(jobId, patch, told, 'I write a new draft with that strategy and tell you here when it is ready.');
-      return this.assessAgain(jobId, patch, told, 'Thanks. I assess the job again with that and tell you here what I would do now. The decision stays with you.');
+      return this.assessAgain(jobId, patch, told, 'Thanks. I assess the job again with that, and write the proposal if it still fits. I tell you here when it is ready. The decision stays with you.');
     }
     if (instruction) return this.discuss(jobId, edited ? `${instruction}\n${keepEdit(edit)}` : instruction);
     if (!edited) {
@@ -184,10 +185,11 @@ export class JobActions {
     return draft ? `Reopened, with draft ${draft.version}.` : 'Reopened. There is no draft yet.';
   }
 
-  /** Writes a proposal although the suggestion is to skip the job. */
-  async writeAnyway(jobId: string): Promise<string> {
+  /** Chris wants to apply, also when the suggestion is to skip the job. */
+  async write(jobId: string): Promise<string> {
+    // The name is from when this only existed against a suggestion to skip. The suggestion is kept along with it.
     await this.store.recordAction(this.userId, 'write_anyway', jobId);
-    return this.newDraft(jobId, {}, [], 'I write the proposal and tell you here when it is ready.');
+    return this.newDraft(jobId, {}, [], 'I write the proposal and tell you here when it is ready, in a few minutes.');
   }
 
   /** Puts the client's formal questions, which only showed up at Upwork's preview, into a new draft. */
@@ -199,7 +201,7 @@ export class JobActions {
   private async newDraft(jobId: string, patch: Partial<JobRow>, told: string[], done: string): Promise<string> {
     const before = await this.redirect(jobId, (job) => {
       const early = BEFORE_DRAFT.includes(this.open(job).stage);
-      return { to: early ? job.stage : 'draft_queued', patch: { ...patch, priority: REQUESTED_PRIORITY }, told, restart: !early };
+      return { to: early ? job.stage : 'draft_queued', patch: { ...patch, wants_letter: true, priority: REQUESTED_PRIORITY }, told, restart: !early };
     });
     return BEFORE_DRAFT.includes(before.stage) ? 'Noted. I still assess this job, and the draft after that takes it in.' : instead(before, done);
   }
@@ -218,7 +220,7 @@ export class JobActions {
   private async giveBack(jobId: string): Promise<void> {
     await this.redirect(jobId, (job) => {
       const answering = this.open(job).stage === 'revise_queued';
-      return { to: 'awaiting_user', ...(answering ? { said: { author: 'claude', text: 'Chris stopped this, so what they asked for last no longer counts.' } } : {}) };
+      return { to: 'awaiting_user', patch: { wants_letter: false }, ...(answering ? { said: { author: 'claude', text: 'Chris stopped this, so what they asked for last no longer counts.' } } : {}) };
     });
   }
 
@@ -285,7 +287,7 @@ export class JobActions {
   async discuss(jobId: string, text: string): Promise<string> {
     await this.existing(jobId);
     await this.store.recordAction(this.userId, 'thread_reply', jobId);
-    const draft = await this.store.draft(jobId);
+    if (!(await this.store.draft(jobId))) return this.newDraft(jobId, {}, [askForDraft(text)], 'I write the proposal with that and tell you here when it is ready.');
     const before = await this.redirect(jobId, (job) => {
       const { stage } = this.open(job);
       const patch = { priority: REQUESTED_PRIORITY };
@@ -293,7 +295,6 @@ export class JobActions {
       if (BEFORE_DRAFT.includes(stage)) return { to: stage, patch, told, restart: false };
       // A draft that is being written, or that Chris has not seen, is written again with the wish.
       if (stage === 'draft_queued' || (stage === 'notify_queued' && !job.notified_at)) return { to: 'draft_queued', patch, told };
-      if (!draft) throw new Error('This job has no draft yet.');
       return { to: 'revise_queued', patch, said: { author: 'chris', text } };
     });
     if (BEFORE_DRAFT.includes(before.stage)) return 'Noted. The next draft of this job takes that in.';
