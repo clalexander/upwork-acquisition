@@ -4,7 +4,7 @@
 >
 > Plan version: 0.5
 >
-> Revision: 24
+> Revision: 25
 >
 > Last updated: 2026-12-17
 >
@@ -551,6 +551,7 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 | DEC-063 | On Saturday and Sunday new jobs are looked for less often and need more points, both for the full assessment and for a suggestion (`weekend`) | Chris answers later on weekends, and thinks that those jobs are worse on average (SRC-030) | No search at all, which loses good jobs; holding jobs back until Monday, when they are too old | A good job may be found later or not suggested | The comparison of P5-T013 |
 | DEC-064 | A client gets a message without Chris only when all of this holds: the setting allows it, Chris was told in Slack and did not react with a button or a reply for `messages.automatic_after_minutes`, the room was read again and nothing has changed, and code found nothing wrong with the text (SR-013). An answer needs evidence from the register or from what Chris already said; everything else gets the away message. Shipped switched off | Chris asked for it (SRC-030). Upwork's terms require the disclosure and forbid that an agent commits anybody (SRC-031), so the safe text decides nothing | An answer in Chris's name without disclosure, which the terms forbid; no automatic message at all, which leaves clients waiting | The disclosure tells clients that Chris uses an AI assistant | Clients react badly, or Upwork objects |
 | DEC-065 | The instructions of the assessment stay in Claude's cache for one hour, and a request of one token renews them after 50 idle minutes, as long as something was assessed before | One hour is the longest the API offers, but each use starts the hour again for a tenth of the price of writing it or less. Simulated on the calls of a day and a half, keeping them warm costs about a third to a half of writing them again after each gap | Five minutes, as before; one hour without renewal | A renewal is wasted when no further job comes | Jobs to assess become rare, such as fewer than one in several hours |
+| DEC-066 | The full assessment stays on Opus 5.5 at high effort for now. When the budget needs more savings, it moves to Sonnet 5.5 at high effort, and not to a lower effort on Opus | Compared on 24 invented postings, because Upwork's terms forbid evaluating models with its content (SRC-031). Two runs of today's setting agreed on suggest or skip in 23 of 24. Sonnet agreed with them in 21 and 22, at 44% of the price. Opus at medium effort agreed in 19 and 20, at 80% of the price, and suggested clearly fewer jobs. All differences of Sonnet were on jobs close to the bar | Opus at medium effort; Sonnet right away | 24 postings show large differences only | The cost of a full week shows that a month does not fit the budget, or the models change |
 | DEC-030 | The service commits accepted strategy changes to the private clone | — | — | — | SUPERSEDED by DEC-041 (revision 10): working sessions edit and commit the files |
 
 ## Domain Model
@@ -1119,7 +1120,7 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T030 | Links from the evidence register (FR-037); a proposal sent by hand keeps the strategy of its draft, and its thread says when the service has seen it | SRC-026 | BUILT |
 | P3-T031 | Competition rated by code (FR-038, DEC-058), input at any time (FR-039, DEC-059), a place near the client in the letter, a larger share of the daily searches for background work | SRC-027 | BUILT; REPLAYED ON ALL STORED ASSESSMENTS |
 | P3-T032 | Work for Chris does not stop at the daily share (DEC-060), several messages at once and the newest word wins (FR-040, DEC-061, LOOP-020, SUB-025), reasons for waiting and a button to stop on the card, notice of a standstill (N-013) | SRC-028 | BUILT; STOPPING A RUNNING REQUEST NOT YET SEEN LIVE |
-| P3-T033 | Lower cost of Claude: one-hour cache kept warm (DEC-065), bounds per factor and a sample (DISP-013, DISP-014), short answers for rejected jobs, letter on request (FR-041, DEC-062); weekend mode (DEC-063, DISP-015); migration 007 | SRC-029, SRC-030 | RUNNING; SAVINGS NOT YET MEASURED OVER A WEEK |
+| P3-T033 | Lower cost of Claude: one-hour cache kept warm (DEC-065), bounds per factor and a sample (DISP-013, DISP-014), short answers for rejected jobs, letter on request (FR-041, DEC-062); weekend mode (DEC-063, DISP-015); migration 007 | SRC-029, SRC-030 | RUNNING; THE RENEWED CACHE IS READ BY THE NEXT ASSESSMENT (CHECKED WITH REAL REQUESTS); SAVINGS NOT YET MEASURED OVER A WEEK |
 | P3-T034 | Client messages (FR-042, FR-043, DEC-064, MSG cases, SR-012, SR-013), TST-011, migration 008 | SRC-030 | RUNNING; ROOMS ARE READ; SENDING NOT TRIED ON A REAL CLIENT; AUTOMATIC REPLIES OFF (Q-014) |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
@@ -1141,7 +1142,7 @@ Merged into Phase 3 in revision 2 because Chris wants assisted submission from t
 | --- | --- | --- | --- |
 | P5-T001 | Evaluation set from Chris's decisions and outcomes | — | NOT STARTED |
 | P5-T002 | Triage recall and assessment agreement measurements | DEC-007 | NOT STARTED |
-| P5-T003 | Model and effort tuning per step; cost review | AR-004 | NOT STARTED |
+| P5-T003 | Model and effort tuning per step; cost review | AR-004 | FULL ASSESSMENT COMPARED ON 2026-12-17 (DEC-066); OTHER STEPS NOT STARTED |
 | P5-T004 | Cadence and search-category tuning from source yield | OR-009 | NOT STARTED |
 | P5-T005 | Aggregates for analysis: market and outcomes by strategy and features, with sample sizes (ANL-002, -003) | FR-017 | NOT STARTED |
 | P5-T006 | Weekly strategy memo | — | SUPERSEDED by P5-T008 (revision 3) |
@@ -1223,3 +1224,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 22 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-027: competition and timing rated by a curve in code and held once a card is out (FR-038, DEC-058, which reverses a rejected alternative of DEC-051), and what Chris says is taken in while a job is worked on (FR-039, DEC-059, LOOP-019). TST-009, P3-T031. Weights and the threshold removed from this public document | Claude, with Chris |
 | 23 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-028: a draft that Chris waited for hung, because the daily share of the Claude budget was used (DEC-060, OR-005). Several messages at the same time, and the newest action on a job replaces the one that runs (FR-040, DEC-061 extends DEC-059, LOOP-020, SUB-025, N-013). TST-010, P3-T032 | Claude, with Chris |
 | 24 | 0.5 | 2026-12-17 | IN PROGRESS | SRC-029 to SRC-031: Claude costs lowered (DEC-062, DEC-065, DISP-013, DISP-014, P3-T033), with the letter only on request (FR-041, which changes FR-023); weekends slower and stricter (DEC-063, DISP-015, P5-T013 for the evidence); urgent client messages in Slack with answers to choose from (FR-042, MSG cases, TST-011, P3-T034), and automatic replies built but off (FR-043, DEC-064, SR-012, SR-013), an exception to SR-001, SR-007 and XR-001. Upwork's terms for agents read; questions Q-014 and Q-015 for Chris | Claude, with Chris |
+| 25 | 0.5 | 2026-12-17 | IN PROGRESS | Comparison of cheaper settings for the full assessment (DEC-066, P5-T003), and the renewed cache checked with real requests (DEC-065) | Claude, with Chris |
