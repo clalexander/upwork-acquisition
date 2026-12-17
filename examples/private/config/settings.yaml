@@ -14,8 +14,18 @@ policy:
     timing_competition: 15
     value_stability: 10
     arrangement: 10
+  competition:
+    half_at_proposals: 50
+    half_at_hours: 20
+    steepness: 1
+    reply_minutes: 30
+    growth: { half_after_minutes: 20, steepness: 1, typical_proposals: 25, typical_weight: 0.5 }
   minimum_rating: 3
   apply_threshold: 70
+  full_assessment_from:
+    score: 60
+    ratings: { evidence: 2, commercial: 2, credibility: 2, arrangement: 2 }
+    sample: { one_in: 20, score: 55 }
   boost_threshold: 80
   review_threshold: 80
   max_age_hours: 36
@@ -35,6 +45,9 @@ upwork:
   max_calls_per_minute: 6
   background_calls_per_minute: 4
   detail_calls_per_minute: 1
+  background_calls_per_day: { search: 500, read: 500, job_page: 20 }
+# Saturday and Sunday: new jobs are looked for less often, and need more points.
+weekend: { slower: 2, extra_points: 5 }
 schedule:
   day_start_hour: 7
   night_start_hour: 23
@@ -43,11 +56,19 @@ schedule:
   search_minutes: { day: 5, night: 30 }
   account_minutes: { day: 15, night: 30 }
   proposals_minutes: { day: 60, night: 120 }
+  messages_minutes: { day: 10, night: 30 }
 monitor:
   fresh_days: 7
   fresh_minutes: 60
   older_minutes: 720
   max_age_days: 30
+  looks_per_day: 300
+# `automatic_reply` is none, away or answer: what a client gets when you react neither on Upwork nor in Slack.
+messages:
+  unanswered_minutes: 20
+  max_age_hours: 48
+  automatic_reply: none
+  automatic_after_minutes: 90
 market_searches:
   - { name: software, params: { category: "Web, Mobile & Software Dev", job_type: hourly, rate_min: 30 } }
 search_titles:
@@ -59,13 +80,14 @@ slack:
   # Hours of the day for a summary. After the first, one is only sent when there is something to say.
   summary_hours: [8, 18]
 claude:
-  daily_cap_usd: 15
-  alert_usd: 10
+  monthly_budget_usd: 50
   steps:
     triage: { model: claude-haiku-5-5, effort: low }
+    quick_assess: { model: claude-haiku-5-5, effort: medium }
     assess: { model: claude-opus-5-5, effort: high }
     draft: { model: claude-opus-5-5, effort: high }
     review: { model: claude-sonnet-5-5, effort: medium }
     revise: { model: claude-opus-5-5, effort: high }
     advise: { model: claude-opus-5-5, effort: medium }
+    reply: { model: claude-opus-5-5, effort: high }
     command: { model: claude-opus-5-5, effort: low }

@@ -4,9 +4,9 @@
 >
 > Plan version: 0.5
 >
-> Revision: 23
+> Revision: 24
 >
-> Last updated: 2026-12-16
+> Last updated: 2026-12-17
 >
 > Repository/workspace: `C:\Users\clale\Projects\Work\Self\upwork-acquisition` (git repository; remote `https://github.com/clalexander/upwork-acquisition`, public; private companion `https://github.com/clalexander/upwork-acquisition-private` cloned into `private/`)
 >
@@ -20,7 +20,7 @@
 >
 > Current phase: Phases 1 to 3, first run
 >
-> Implementation authorization: all phases, in order, without stopping at acceptance gates; stop only when Chris's input is needed (Chris, 2026-12-15, SRC-011). Commits and pushes, packages for this project, and rebuilding and restarting the Compose stack at any time are approved (SRC-011, SRC-012; Chris, 2026-12-15). Every Upwork write still needs Chris's tap in Slack
+> Implementation authorization: all phases, in order, without stopping at acceptance gates; stop only when Chris's input is needed (Chris, 2026-12-15, SRC-011). Commits and pushes, packages for this project, and rebuilding and restarting the Compose stack at any time are approved (SRC-011, SRC-012; Chris, 2026-12-15). Every Upwork write still needs Chris's tap in Slack; the only exception that Chris asked for, automatic answers to urgent client messages, is built and switched off (DEC-064, Q-014)
 >
 > Supersedes: the ChatGPT "Upwork Acquisition Agent v9.1" (instructions only, not a plan)
 
@@ -52,7 +52,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 
 ### Success Outcomes
 
-- Strong jobs reach Chris in Slack with the applied strategy and a ready draft within about 10 minutes of appearing in the feed during the day (target confirmed after Phase 1 measurement).
+- Strong jobs reach Chris in Slack with the applied strategy and an assessment, and a draft once Chris asks for it (DEC-062), within about 10 minutes of appearing in the feed during the day (target confirmed after Phase 1 measurement).
 - Chris submits from Slack in two taps (prepare the official preview, then confirm it).
 - Chris spends their time on decisions and edits, not on searching or research.
 - Every submission records which strategy and version it used, so the analysis workflow can learn what wins.
@@ -67,6 +67,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 - A separate strategy analysis workflow with its own state, which drafts strategies and develops them with Chris in Slack.
 - Deterministic gates, scoring, economics, Connects and boost math, strategy applicability and parameter validation, and draft style checks.
 - Boost advice on every qualified job.
+- Client messages: urgent unanswered ones come to Slack with an analysis and answers to choose from (FR-042).
 - Slack (a workspace only for Chris) for notifications, feedback, approvals and starting workflows: job cards, threads, modals, App Home dashboard, `/upwork` command. Everything that develops the service (strategies, settings, policy, documents, code) happens in working sessions with Claude Code.
 - Assisted submission from the start: official Upwork preview, then a separate confirm.
 - Settings changeable from Slack with re-evaluation of active jobs.
@@ -78,7 +79,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 ### Out of Scope
 
 - Any Upwork write without Chris's per-action approval (never).
-- Withdrawing or editing submitted proposals, messaging clients, accepting offers (manual on Upwork).
+- Withdrawing or editing submitted proposals, accepting offers, starting a conversation with a client (manual on Upwork). Answers in existing conversations are in scope since revision 24 (FR-042).
 - Any change to the Upwork profile, public rate, ads or account settings (suggestions only).
 - Web scraping or non-official data sources.
 - Importing ChatGPT-era state (fresh data model; history rebuilt from Upwork).
@@ -93,6 +94,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 - Accepting or declining invitations through the same two-step preview flow.
 - A web UI, only if Slack proves too limited.
 - Message Batches API for non-urgent re-evaluation at lower cost.
+- A higher or lower bar for weekend jobs from evidence (P5-T013).
 - Automatically proposed writing-guide updates from accumulated feedback, applied only after Chris approves.
 
 ## Execution Protocol
@@ -168,6 +170,9 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | SRC-026 | Chris, 2026-12-16 (fifth message) | Initiative | The same proposal with the same terms failed here and in ChatGPT, and went through on upwork.com. Letters may link to Chris's public code and its documentation where it is relevant |
 | SRC-027 | Chris, 2026-12-16 (sixth message, and words in Slack) | Initiative | Timing weighs too much, or is calculated wrongly: a job suggested with no proposals minutes after its posting had 40 when Chris had answered, and was then advised against. Wanted: something like an inverted logistic curve over the number of proposals and the time since posting. The development notes are to be handled: Chris lives in Christiansburg, VA, and wants a brief mention when a client is close by |
 | SRC-028 | Chris, 2026-12-16 (seventh message) | Initiative | A job hung. The service must handle several messages at the same time, for different jobs and for the same one. A second action on a job may have to cancel the first and take its place, above all when both do the same work, such as preparing a proposal |
+| SRC-029 | Chris, 2026-12-17 | Initiative | The daily Claude limit stays. Claude usage is analyzed for savings |
+| SRC-030 | Chris, 2026-12-17 (second message) | Initiative | Yes to the proposed savings: a longer cache, a stricter first pass with a sample, short answers for rejected jobs, the letter only on request, and a paid comparison of cheaper settings. Look less often and ask for more on weekends, when Chris answers later and the jobs are probably worse (to be investigated later). Watch the Upwork messages: an urgent one that Chris did not answer comes to Slack with an analysis and options; when Chris does not react there either, the client gets a reasonable answer if it is certain enough, otherwise a smart away message |
+| SRC-031 | Upwork, API & MCP Terms of Use (PDF of 2026-08-13, read on 2026-12-17) | External | The rules for agents: disclosure of AI in content that a user would take for human (9.7), no impersonation (5.8), no consequential action without a specific direction (5.9), no ranking or recommending of postings by criteria of the agent (5.9), no continuous monitoring of the content corpus (4.1), no evaluation of AI models with Upwork content (5.3), outputs of the MCP server kept for 30 days at most (8.6) |
 
 ## Active Requirements
 
@@ -185,7 +190,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | FR-008 | Assisted submission: Chris's first tap creates the official Upwork preview, their second tap confirms that exact preview | SRC-003, SRC-007 | Phase 3 acceptance; TST-003 | ACTIVE (reactivated in revision 2) |
 | FR-009 | Revision loop: before submission Chris can revise a draft by instruction or direct edit, change terms, switch strategy, provide a fact, skip, reopen, or change settings; only affected steps rerun | SRC-007 | Phase 3 acceptance, LOOP cases | ACTIVE |
 | FR-010 | Strategy analysis for every qualified job producing 2–3 new options | SRC-007 | — | SUPERSEDED by FR-015 and FR-016 (revision 3: strategies are chosen from a catalog, not created per job) |
-| FR-011 | Boost advice is on: every qualified job gets an assessment of a later boost within the policy ceiling, with rationale; the boost itself waits for the client (FR-022). With no boost budget set (Chris's choice), ceilings come from the per-score caps (BOOST-006) | SRC-007, SRC-008, SRC-023 | Phase 2 acceptance; TST-002 | ACTIVE |
+| FR-011 | Boost advice is on: every job with a draft gets an assessment of a later boost within the policy ceiling, with rationale; the boost itself waits for the client (FR-022). With no boost budget set (Chris's choice), ceilings come from the per-score caps (BOOST-006) | SRC-007, SRC-008, SRC-023 | Phase 2 acceptance; TST-002 | ACTIVE |
 | FR-012 | Slack is where Chris is notified, gives feedback, approves and starts workflows: job cards with buttons and forms, threads for drafts and conversation, modals for longer edits, App Home dashboard, `/upwork` command. It runs in a workspace only for Chris, and messages go to them directly. Nothing that develops the service happens in Slack (revision 10) | SRC-007, SRC-014 | Phase 1–3 acceptance | ACTIVE |
 | FR-013 | Settings, policy, strategies and the documents about Chris are files in the private repository. The running service applies a changed file within half a minute, keeps the last good version when a file has a mistake, versions every settings change and re-evaluates active jobs (revision 10; before, settings were edited in Slack) | SRC-007, SRC-014 | Changing a file while the service runs | ACTIVE |
 | FR-014 | Weekly strategy review with recommendations | SRC-007 | — | SUPERSEDED by FR-016 (revision 3) |
@@ -215,6 +220,9 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | FR-038 | Code rates competition and timing in one smooth number from the proposals to expect when Chris's could arrive and the age of the job. More proposals since the card never turn a suggestion into a skip; the card and the thread show how many came | SRC-027 | TST-009; replay of all stored assessments | ACTIVE |
 | FR-039 | What Chris says about a job is taken in at any time, also while a step works on it | SRC-027 (issue log) | TST-009 | ACTIVE |
 | FR-040 | Several messages and actions of Chris are handled at the same time. On the same job the newest one wins: it stops what runs for the job and takes its place, and what Chris wrote before is taken in as well. The card says what runs or why it waits and until when, and has a button to stop it. Only a proposal that is being submitted cannot be stopped | SRC-028 | TST-010; TST-003 (SUB-025); queries run on temporary tables | ACTIVE |
+| FR-041 | A suggestion comes with the assessment and without a letter. The letter is written when Chris asks for it, by button or in words, or when the job had one already. This replaces the draft in every suggestion (FR-023) | SRC-030 | TST-006; first real suggestion | ACTIVE |
+| FR-042 | The service reads Chris's conversations on Upwork. When a client waits for longer than `messages.unanswered_minutes` and it is urgent, Chris gets it in Slack with an analysis and two or three answers, can change and send one from there, write their own, or take it over on Upwork. What is not urgent is only listed among what waits | SRC-030 | TST-011; first real message | ACTIVE |
+| FR-043 | When Chris does not react to such a message within `messages.automatic_after_minutes`, the client gets an answer if it is safe (`answer`), otherwise an away message that fits what they wrote (`away`). At most one in 24 hours per conversation, never in a group | SRC-030 | TST-011 | BUILT, OFF until Q-014 is answered (`messages.automatic_reply: none`) |
 
 ### Domain and Data Requirements
 
@@ -274,17 +282,19 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 
 | ID | Requirement | Source | Verification | Status |
 | --- | --- | --- | --- | --- |
-| SR-001 | No Upwork write without Chris's explicit approval of that action; preview and submit are separate approvals; no Connects spent without approval | SRC-003 | Review; TST-003 | ACTIVE |
+| SR-001 | No Upwork write without Chris's explicit approval of that action; preview and submit are separate approvals; no Connects spent without approval. One exception, which Chris asked for (SRC-030) and which is off until they confirm it (Q-014): an automatic, openly marked message to a client under the rules of DEC-064 | SRC-003, SRC-030 | Review; TST-003; TST-011 | ACTIVE |
 | SR-002 | Background code in V1 holds no write path to Upwork | SRC-003 | — | SUPERSEDED by SR-007 (revision 2) |
 | SR-003 | Job and client text is untrusted data and is marked as such in every prompt. Workflow steps have no tools. The command step's tools can read stored data, start workflows and change how the service treats a job, but nothing on Upwork (revision 8). Outputs are schema-validated | SRC-006, SRC-012 | Review | ACTIVE |
 | SR-004 | Secrets (Anthropic key, Upwork OAuth tokens, Slack tokens) stay out of the repo and logs | SRC-005 | Review; `.gitignore` | ACTIVE |
 | SR-005 | Only Chris's Slack user ID can trigger actions | SRC-002 | Review; TST-003 | ACTIVE |
 | SR-006 | Drafts never invent claims; every factual claim maps to the evidence register | SRC-003 | Draft check in code | ACTIVE |
-| SR-007 | Upwork writes happen only on the interactive submission path, from Chris's Slack button presses. Its allowlist is the reads Upwork requires first (`find_jobs get`, `list_freelancer_proposals invitations` and `list`), `manage_proposals create` (preview, never with a boost since revision 19), `manage_proposals edit` with nothing but a proposal and a boost (preview, revision 8), and `confirm_preview` with type `proposal` or `proposal_edit_terms`. Every other write, `acknowledge_policy` included, is refused in code. Background code and Claude's actions cannot call any of these write operations | SRC-003, SRC-007, SRC-012 | Review; TST-003 | ACTIVE |
+| SR-007 | Upwork writes happen only on the interactive path, from Chris's Slack button presses, and for messages also by the rules of DEC-064. Its allowlist is the reads Upwork requires first (`find_jobs get`, `list_freelancer_proposals invitations` and `list`), `manage_proposals create` (preview, never with a boost since revision 19), `manage_proposals edit` with nothing but a proposal and a boost (preview, revision 8), `confirm_preview` with type `proposal` or `proposal_edit_terms`, and `send_message send` with nothing but an existing room and a text (revision 24). Every other write, `acknowledge_policy` included, is refused in code. Background code and Claude's actions cannot call any of these write operations | SRC-003, SRC-007, SRC-012, SRC-030 | Review; TST-003 | ACTIVE |
 | SR-008 | Free-text Slack messages never trigger an Upwork write or Connects spend; only buttons bound to a specific preview do | SRC-007 | Review; TST-003 | ACTIVE |
 | SR-009 | A preview is confirmed at most once, only while unexpired, and only if the stored terms hash equals the terms Chris was shown | SRC-003 | TST-003 | ACTIVE |
 | SR-010 | The public repository holds code, templates, synthetic fixtures and docs only: no secrets, no real policy, evidence register, settings values, strategies or analysis context, and no real Upwork job or client data (third-party personal data) | SRC-008 | Review before every push; secret scan | ACTIVE |
 | SR-011 | Real Upwork job and client data (observations, fixtures, database backups) stays on the local machine, in the database and the gitignored local data folder, and is never committed to either repository | SRC-009 | `.gitignore` review; repository check at phase closeout | ACTIVE |
+| SR-012 | Conversations with clients are stored only while a message waits or was answered, and deleted after 30 days, also from the messages to Chris and from the issue log | SRC-030, SRC-031 | `forget()` in `src/client-messages.ts` | ACTIVE |
+| SR-013 | A message that goes to a client without Chris says in its first sentence that it is automatic and comes from an AI assistant. Code adds that sentence, and refuses a text with a price, day or time that the client did not name, words that could bind Chris, contact details, unknown links or gaps | SRC-030, SRC-031 | TST-011 | ACTIVE |
 
 ### Testing and Validation Requirements
 
@@ -292,7 +302,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | --- | --- | --- | --- | --- |
 | TR-001 | Each phase's test scope is set by Chris before that phase starts | SRC-005 | Answered: minimal, necessary only (SRC-007) | ACTIVE |
 | TR-002 | Build, typecheck, lint and format run at phase gates even though V1 code is not reviewed closely | SRC-005 | Gate evidence | ACTIVE |
-| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation, TST-005 proposal monitoring rules (revision 8), TST-007 Claude budget (revision 13), TST-008 job pages (revision 15), TST-006 job card and form (revision 9), TST-009 competition (revision 22), TST-010 newest word (revision 23). Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
+| TR-003 | Tests are limited to what is necessary: TST-001 policy engine, TST-002 money math (economics, Connects, boost, strategy applicability and parameter validation, analysis guardrails), TST-003 submission guard, TST-004 rate lane reservation, TST-005 proposal monitoring rules (revision 8), TST-007 Claude budget (revision 13), TST-008 job pages (revision 15), TST-006 job card and form (revision 9), TST-009 competition (revision 22), TST-010 newest word (revision 23), TST-011 client messages (revision 24). Nothing else is unit tested in V1 | SRC-007, SRC-008 | Test inventory | ACTIVE |
 
 ### Process Requirements
 
@@ -311,7 +321,7 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 
 | ID | Exclusion | Source |
 | --- | --- | --- |
-| XR-001 | No Upwork submission, withdrawal, invitation reply, message or Connects spend without Chris's per-action approval | SRC-003 |
+| XR-001 | No Upwork submission, withdrawal, invitation reply, message or Connects spend without Chris's per-action approval. For messages see the exception in SR-001 | SRC-003, SRC-030 |
 | XR-002 | No ChatGPT Library mechanics, stage narration or six-section report | Review 2026-12-14 |
 | XR-003 | No Upwork profile, rate, ads or account changes (the analysis workflow may suggest them) | SRC-003 |
 | XR-004 | No scraping or non-official sources | SRC-003 |
@@ -350,13 +360,14 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | ASM-001 | A custom Node MCP client can complete Upwork's OAuth (dynamic registration, localhost redirect) and refresh tokens headless | Upwork documents OAuth 2.1 with dynamic client registration; Claude Code does the same flow | Core access path fails | Phase 0 go/no-go |
 | ASM-002 | Upwork tool results are JSON that code can parse reliably | Tool help describes structured fields | Fragile parsing | Phase 0 fixtures; tolerant schemas |
 | ASM-003 | Search and feed calls tolerate ~6 calls/minute sustained | Prior observation of ~12/min in v9 discovery guide | Slower discovery | Phase 1 measurement; settings |
-| ASM-004 | Upwork's native alerts keep covering client messages and offers | v9 business policy | Missed replies | Mirror messages in a later phase |
+| ASM-004 | Upwork's native alerts keep covering client messages and offers | v9 business policy | Missed replies | Resolved for messages in revision 24 (FR-042); offers still rely on Upwork |
 | ASM-005 | Volume is roughly 100–300 new distinct jobs/day across sources | Inference | Cost and cadence estimates off | Phase 1 measurement |
 | ASM-006 | Upwork's per-account browse throttle may be shared with Chris's own use of upwork.com | Tool help calls it a per-account throttle | Background use could block manual browsing | Treated as shared; background detail kept ≤ 1/min, and few pages opened at all (DEC-048) |
 | ASM-007 | Chris can create a custom Slack app with Socket Mode in the Synaptech workspace, and since revision 10 in a workspace of their own | Chris confirmed, 2026-12-14 | — | Resolved |
 | ASM-008 | Upwork previews expire; expiry is readable from `get_preview` | v9 policy mentions preview expiry | Confirm on stale preview | Phase 0 tool help; SUB-006 |
 | ASM-009 | A strategy analysis needs no exploratory data fetching: code-computed aggregates plus rate insights are enough for one Claude call | Design | Analysis too shallow | Drift guard; revisit in Phase 5 |
 | ASM-010 | A boost can still be added after a proposal was submitted, once per proposal | Chris has done it (SRC-014), and the MCP server documents `manage_proposals edit` with a boost "for a limited time after a proposal is submitted"; the Help Center says it is not possible. How long the time is, and the limit of one, are not documented | No boost is possible through the service at all, because none is sent with a proposal any more (DEC-054). Then the offer becomes a hint to boost on upwork.com, or boosts stop | Confirmed by Chris for the website; two attempts through the API were refused because of the price, not because of the time, and none has succeeded yet. The service already refuses a second boost |
+| ASM-011 | Reading a conversation through the MCP server does not mark it as read on upwork.com | The tool is declared read-only; not checked | Chris misses the unread mark of a new message | Chris tells when marks disappear; the service then reads a room only after `messages.unanswered_minutes` |
 
 ## Material Open Questions
 
@@ -375,6 +386,8 @@ Win more well-paid Upwork engagements (target 40+ billable hours/week) by being 
 | Q-011 | The repository is public. Where do the private files live: policy prose, evidence register, settings seed, strategy context and real Upwork fixtures? Options: (a) a private companion repository cloned into a gitignored folder and mounted into the container (recommended: versioned and private); (b) a local folder outside git, backed up with the database; (c) in the public repository | The v9 policy includes the rate floor, pricing bands, boost rules, the Upwork org ID, a past contract ID, portfolio IDs and claim restrictions; fixtures contain client data and client feedback comments. This plan also states the rate floor, minimum engagement and boost caps, so it would move to the private location too, or have those numbers replaced by references to the settings seed | Chris | Phase 0 | ANSWERED: (a), a private companion repository, together with the local database. Real Upwork data stays local only (SR-011); this plan stays in the public repository with policy numbers replaced by setting names (DEC-028) |
 | Q-012 | Strategy analysis workflow: confirm the interpretation (separate scheduled workflow that maintains the strategy context; the job pipeline only chooses and applies from it), and whether a new strategy context version needs Chris's one-tap activation (recommended) or activates automatically within code guardrails | Strategies set prices and Connects spend | Chris | Phase 2 (seed) and Phase 5 | ANSWERED: interpretation confirmed. Strategies are developed with Chris; they may be drafted autonomously but are raised with them, and never become active without their acceptance (DEC-029). Details to be worked through with Chris before Phase 5 |
 | Q-013 | May the service commit to the private repository's local clone when Chris accepts a strategy draft and when an analysis run updates the context document (local commits only; pushing stays with Chris)? Recommended: yes, so every strategy change has history and can be reverted without manual steps | Strategy history and rollback (DEC-030) | Chris | Phase 5 | ANSWERED: yes (Chris, 2026-12-14); local commits only, pushing stays with Chris. Not needed since revision 10: files change in working sessions, which commit them |
+| Q-014 | May automatic replies be switched on, in view of Upwork's terms (SRC-031)? Upwork requires that such a message says at its start that it comes from an AI, and forbids consequential actions without a specific direction | A message goes to a client without Chris having seen it, and Upwork may suspend access without notice | Chris | Switching on FR-043 | OPEN. Recommended: `away`, never `answer`, at first |
+| Q-015 | Upwork's terms also touch parts that run since the start: the steady search for jobs (4.1), scoring and recommending postings (5.9), responses kept longer than 30 days (8.6), and letters written by Claude without a word about it (9.7) | A suspension of the access, or of the account, would stop the service and could hurt Chris's standing | Chris | — | OPEN. Recommended: delete raw responses after 30 days, and ask Upwork about the other points |
 
 ## Terminology
 
@@ -432,15 +445,16 @@ flowchart LR
     DIS["Discovery: feed, searches, invitations"] --> DB[(Postgres)]
     ANA["Analysis: screen, triage, detail, assess, draft, notify"] <--> DB
     PRO["Proposals: sync, watch, advise"] <--> DB
+    MSG["Messages: read rooms, judge, answer"] <--> DB
     CMD["Commands: Chris's messages to actions"] <--> DB
-    DIS & ANA & PRO --> GW[Upwork gateway: lanes, reservation, allowlists]
-    ANA & PRO & CMD --> LLM[Claude gateway: structured outputs, caching, monthly budget]
+    DIS & ANA & PRO & MSG --> GW[Upwork gateway: lanes, reservation, allowlists]
+    ANA & PRO & MSG & CMD --> LLM[Claude gateway: structured outputs, caching, monthly budget]
     LLM --> ISS[(AI issue log)]
     ANA --> PE[Policy engine and money math]
     PRO --> PE
     ANA -->|reads active strategies| SC[(Private repo: policy, strategies, documents, settings)]
     SL[Slack adapter] --> CMD
-    ANA & PRO & CMD --> SL
+    ANA & PRO & MSG & CMD --> SL
     SL -->|buttons only| SUB[Submission service: interactive lane]
     SUB --> GW
   end
@@ -456,6 +470,7 @@ Components:
 - **Upwork gateway**: the only code that talks to Upwork. One MCP client session, OAuth token storage and refresh, per-lane allowlists (background lanes: read tools only; interactive lane: SR-007 list), lane budgets with interactive priority, cooldown handling, and a call audit row per request.
 - **Analysis**: claims jobs by stage and runs the next step, wherever the job came from. Steps are idempotent and resumable. Reads, never writes, the strategy catalog.
 - **Proposals**: syncs the proposal list, looks at each live proposal when it is due, records changes as events, and has Claude advise on them (MON cases).
+- **Messages**: looks for conversations that moved, has Claude judge the newest message of a client that Chris left unanswered, brings an urgent one to Slack, and sends the answer that Chris chose (MSG cases).
 - **Commands**: turns Chris's Slack messages into actions (FR-020). The same action code serves buttons and `/upwork` commands.
 - **AI issue log**: every problem of a Claude step, with its context (FR-019).
 - **Strategy aggregates** (Phase 5): a script that computes market and outcome numbers from the database for working sessions on strategies.
@@ -463,7 +478,7 @@ Components:
 - **Claude gateway**: the only code that calls Anthropic. Structured outputs validated against schemas, prompt caching of the static policy prefix, refusal fallback, usage and cost per call, monthly budget (OR-005).
 - **Policy engine and money math**: pure functions for gates, score, disposition, economics, Connects, boost ceiling, strategy applicability, parameter validation, analysis guardrails and draft checks. No I/O.
 - **Slack adapter and action handlers**: render cards, threads, modals and App Home; receive button presses, modal submissions, thread replies and `/upwork` commands; check that the actor is Chris.
-- **Submission service**: the only code that calls Upwork write operations, reachable only from action handlers.
+- **Submission service**: the only code that submits or boosts proposals, reachable only from action handlers. The only other write, an answer to a client, lives in the messages workflow.
 - **Private files**: policy, evidence, documents, strategies and settings are loaded together and reloaded when a file changes (DEC-040). Settings are versioned in the database; a change triggers re-evaluation (LOOP-008).
 
 Dependency direction: workflows and Slack handlers depend on the gateways, the policy engine, settings and the strategy store; the policy engine depends on nothing.
@@ -532,6 +547,10 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 | DEC-059 | What Chris says while a job is being assessed or drafted starts that work over with it. A step only moves a job on when nothing was added since it began | On 2026-12-16 the questions of a client, pasted 25 seconds after Chris's answers, were refused with "try again in a minute", which cost eight minutes on a job that got 40 proposals in that time | Queueing the words until the draft is done, which pays for a draft that is thrown away as well and takes longer | A started step is sometimes paid for in vain | — |
 | DEC-060 | The daily share of the Claude budget only stops background work. A job that Chris asked for or answered about, and a step that is already paid for in part, go on until the monthly budget is used | On 2026-12-16 the share ran out between the first and the second request of a draft that Chris waited for. The paid request was thrown away, and the job was tried again every 30 minutes, which could not work before midnight | A higher share, which only moves the moment | A day with many answers from Chris can cost more than its share; new jobs then wait earlier | The monthly budget runs out before the month does |
 | DEC-061 | Every job has a turn (`job.turn`), which goes up with each new word of Chris. A step moves a job on only in the turn it began in, and a running Claude request is stopped at once. Messages are sorted into lanes: one per job or thread, handled side by side, and one for messages that start a thread, which keep their order because they can refer to each other. Messages that wait in the same lane are answered together | Chris should never wait for, or be refused because of, work that is no longer wanted. A number that only goes up is easy to check in the same statement that moves the job | Queueing actions behind the running step; locks, which keep Chris waiting; counting the facts, as DEC-059 did, which misses other actions | A stopped request is paid for up to that moment. Its cost is an estimate, because the API reports it only at the end | More than one app instance: stopping a request works within one process only |
+| DEC-062 | The letter is written only when Chris asks for it | Letters were about a quarter of the cost, and most of them were for jobs that Chris then skipped. The assessment alone is enough to decide | Writing it for the best scores only; a cheaper model for a first version | Chris waits one to two minutes for a letter on a job they want, which costs time on jobs where being early counts | Chris misses the letter when deciding, or applies to most suggestions |
+| DEC-063 | On Saturday and Sunday new jobs are looked for less often and need more points, both for the full assessment and for a suggestion (`weekend`) | Chris answers later on weekends, and thinks that those jobs are worse on average (SRC-030) | No search at all, which loses good jobs; holding jobs back until Monday, when they are too old | A good job may be found later or not suggested | The comparison of P5-T013 |
+| DEC-064 | A client gets a message without Chris only when all of this holds: the setting allows it, Chris was told in Slack and did not react with a button or a reply for `messages.automatic_after_minutes`, the room was read again and nothing has changed, and code found nothing wrong with the text (SR-013). An answer needs evidence from the register or from what Chris already said; everything else gets the away message. Shipped switched off | Chris asked for it (SRC-030). Upwork's terms require the disclosure and forbid that an agent commits anybody (SRC-031), so the safe text decides nothing | An answer in Chris's name without disclosure, which the terms forbid; no automatic message at all, which leaves clients waiting | The disclosure tells clients that Chris uses an AI assistant | Clients react badly, or Upwork objects |
+| DEC-065 | The instructions of the assessment stay in Claude's cache for one hour, and a request of one token renews them after 50 idle minutes, as long as something was assessed before | One hour is the longest the API offers, but each use starts the hour again for a tenth of the price of writing it or less. Simulated on the calls of a day and a half, keeping them warm costs about a third to a half of writing them again after each gap | Five minutes, as before; one hour without renewal | A renewal is wasted when no further job comes | Jobs to assess become rare, such as fewer than one in several hours |
 | DEC-030 | The service commits accepted strategy changes to the private clone | — | — | — | SUPERSEDED by DEC-041 (revision 10): working sessions edit and commit the files |
 
 ## Domain Model
@@ -540,7 +559,7 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 
 | Entity | Responsibility | Key fields |
 | --- | --- | --- |
-| `job` | One Upwork posting and its processing state | `id` (Upwork job ID), `url`, `title`, `published_at`, `first_seen_at`, `last_seen_at`, `sources[]`, `contract_type`, budget fields, `proposals_tier`, `proposals_count`, `applied`, `marketplace_status`, `stage`, `disposition`, `priority`, `interest_level` (1–5, default 3), `retry_at`, `attempts`, `last_error`, `closed_reason`, `expires_at`, `slack_card_ref`, `last_result` (of Chris's last action), `answered` (the questions were asked) |
+| `job` | One Upwork posting and its processing state | `id` (Upwork job ID), `url`, `title`, `published_at`, `first_seen_at`, `last_seen_at`, `sources[]`, `contract_type`, budget fields, `proposals_tier`, `proposals_count`, `applied`, `marketplace_status`, `stage`, `disposition`, `priority`, `interest_level` (1–5, default 3), `retry_at`, `attempts`, `last_error`, `closed_reason`, `expires_at`, `slack_card_ref`, `last_result` (of Chris's last action), `answered` (the questions were asked), `wants_letter` (Chris asked for a proposal) |
 | `observation` | Immutable Upwork response slice | `id`, `job_id`, `type` (`feed_row`, `search_row`, `detail`, `invitation`), `source`, `request_params`, `observed_at`, `payload` (JSONB), `payload_hash` |
 | `triage` | Claude's screen | `job_id`, `verdict` (`reject`, `plausible`, `strong`), `reason_code`, `reason`, `red_flags[]`, `model`, `prompt_version` |
 | `assessment` | Claude's qualification plus code results | `job_id`, `version`, `facts`, `requirements[]`, `ratings`, `score`, `gates`, `disposition`, `conditions[]`, `soft_downsides[]`, `ai_gaps[]`, `summary`, `settings_version`, `policy_version`, `model` |
@@ -557,7 +576,8 @@ Dependency direction: workflows and Slack handlers depend on the gateways, the p
 | `proposal_snapshot` | What Upwork showed for a proposal at one look | `proposal_id`, `state` (JSONB: status, viewed, counts of proposals, opened, shortlisted, messaged, interviewing, offers, hires), `observed_at` |
 | `proposal_event` | A change between two looks, or a review Chris asked for | `proposal_id`, `type`, `detail`, `created_at`, `handled_at` |
 | `command` | A message from Chris and what was done with it | `text`, `thread_ts`, `job_id`, `about` (what the message said that Chris replied to), `status`, `actions`, `reply`, `finished_at` |
-| `slack_message` | A message to Chris that is not a current job card | `channel`, `ts`, `type` (`proposal_news`, `review`, `alert`, `summary`, `card` for a replaced one), `key` (one current message each), `job_id`, `proposal_id`, `purpose`, `urgency` (`now`, `decide`, `info`), `text`, `content` (JSONB, to draw it again), `status` (`open`, `done`, `replaced`) |
+| `slack_message` | A message to Chris that is not a current job card | `channel`, `ts`, `type` (`proposal_news`, `client_message`, `review`, `alert`, `summary`, `card` for a replaced one), `key` (one current message each), `job_id`, `proposal_id`, `purpose`, `urgency` (`now`, `decide`, `info`), `text`, `content` (JSONB, to draw it again), `status` (`open`, `done`, `replaced`) |
+| `client_message` | The newest message of a client that waited for an answer | `room_id`, `story_id`, `room_type`, `client`, `job_id`, `topic`, `received_at`, `thread` (JSONB), `status` (`new`, `waiting`, `later`, `chris_answers`, `sending`, `answered`, `no_reply_needed`, `replaced`), `analysis`, `automatic` (what may go out without Chris), `held` (Chris reacted), `alerted_at`, `reply`, `reply_type` (`chris`, `on_upwork`, `automatic_answer`, `automatic_away`), `replied_at`, `result` |
 | `ai_issue`, `ai_prompt` | Problems of Claude steps (FR-019), and the prompts they happened with | `type`, `step`, `job_id`, `message`, `context` (JSONB), `fingerprint`, `occurrences`, `status`, `resolution` |
 | `analysis_run` | Audit of analysis workflow runs | Not built: superseded in revision 10 (DEC-041) |
 | `strategy_draft` | A strategy change under discussion | Not built: superseded in revision 10 (DEC-041) |
@@ -641,7 +661,7 @@ Seeded from the v9 commercial policy; evidence and sample sizes are added as out
 | `new` | Prefilter (code) | `triage_queued`, or `closed` with reason | — |
 | `triage_queued` | Triage (Claude, batched per discovery page) | `assess_queued`; `detail_queued` when only the feed's first lines are known; `closed` (skip) | `retry_at` with backoff, max 3 |
 | `detail_queued` | `find_jobs get` (detail lane) | `assess_queued` | Cooldown: goes on without the page when the whole text is known, otherwise `retry_at` = cooldown end |
-| `assess_queued` | First pass, then full assessment (Claude), then policy engine | `detail_queued` between the two when the page is not open yet, `draft_queued`, or `closed` (skip); `notify_queued` with the suggestion to skip when only Chris may close the job (DEC-051) | Retry max 2, then `closed` with `needs_manual_review`, or `awaiting_user` when it has a card |
+| `assess_queued` | First pass, then full assessment (Claude), then policy engine | `detail_queued` between the two when the page is not open yet, `notify_queued` with the suggestion and no letter, `draft_queued` when Chris asked for the letter or there is one already (DEC-062), or `closed` (skip); `notify_queued` with the suggestion to skip when only Chris may close the job (DEC-051) | Retry max 2, then `closed` with `needs_manual_review`, or `awaiting_user` when it has a card |
 | `draft_queued` | Applicability filter (code); draft with strategy selection and application (Claude); validation and checks (code); client-lens review if score ≥ 80; at most one revise | `notify_queued` | Retry max 2 |
 | `notify_queued` | Post or update the Slack card | `awaiting_user` | Retry with backoff; never blocks other jobs |
 | `awaiting_user` | Chris acts (LOOP cases) | `revise_queued`, `draft_queued`, `assess_queued`, `preview_pending`, `closed` | — |
@@ -678,7 +698,9 @@ Score = Σ (weight × rating ÷ 5) over six factors: evidence, commercial, credi
 | DISP-010 | Passes otherwise | `apply` | Yes |
 | DISP-011 | Score ≥ 80 | Adds `boost_consideration` (see BOOST cases) | — |
 | DISP-012 | The highest advertised pay is below `policy.skip_hourly_below`, or at most `policy.skip_fixed_up_to` in total; checked on discovery and again with the job details. Not for invitations and jobs Chris asked for; unknown pay passes | `skip` (pay) | No |
-| DISP-013 | The first pass scores below `policy.full_assessment_from.score`, or rates evidence, commercial, credibility or arrangement below `policy.full_assessment_from.rating`. Its hard gates do not count here. Not for invitations and jobs Chris asked for | Result of the first pass by DISP-005 to DISP-007 | First pass only |
+| DISP-013 | The first pass scores below `policy.full_assessment_from.score`, or rates evidence, commercial, credibility or arrangement below its own bound in `policy.full_assessment_from.ratings` (one bound per factor since revision 24). Its hard gates do not count here. Not for invitations and jobs Chris asked for | Result of the first pass by DISP-005 to DISP-007 | First pass only |
+| DISP-014 | DISP-013 applies, but the score reaches `policy.full_assessment_from.sample.score` and the job ID falls into the sample (one in `sample.one_in`) | Full assessment all the same, to measure what the first pass loses | Yes |
+| DISP-015 | Saturday or Sunday, and Chris neither asked for the job, nor was invited, nor has a card for it | `weekend.extra_points` are added to every bound on the score in DISP-007, DISP-013 and DISP-014 (DEC-063) | — |
 
 AI override (policy): a perceived AI gap never lowers a rating or causes a skip; it becomes a condition (DISP-008), except where a posting requires a long list of proof (DEC-049). The assessment schema records AI gaps separately so code can enforce this.
 
@@ -781,6 +803,20 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | MON-009 | The moment of an open boost offer passes | The message says that it is too late, and why; its button is gone. When only the client went quiet, the offer may come again with new activity |
 | MON-010 | No activity (MON-002) was seen since the submission, or the last was seen longer ago than `boost.client_active_within_hours`. Activity counts from the look before the rise, so a long gap between two looks never makes it fresh | No boost is suggested or prepared. The card says what the service waits for |
 
+### Client Message Rules (messages workflow)
+
+| Case ID | Situation | Result |
+| --- | --- | --- |
+| MSG-001 | A room moved since the last look | Its messages are read. The newest one is from a client: stored as `new`. From Chris or their side: what was open in the room becomes `answered` |
+| MSG-002 | A stored message is unanswered for `messages.unanswered_minutes` | The room is read again, then Claude judges the message. Urgent: a message in Slack (`waiting`). Not urgent: on the list of what waits (`later`). No answer needed: settled |
+| MSG-003 | Claude is not available or fails three times | The message comes to Slack without an analysis |
+| MSG-004 | Chris sends an answer from the window | The message is claimed, the room is read once more, and the answer goes out once |
+| MSG-005 | The client wrote again, or Chris answered on Upwork, before the answer goes out | Nothing is sent. The newer message is judged anew, or the old one is settled |
+| MSG-006 | The result of sending is lost | The room is read. The text is there: `answered`. It is not, or that cannot be read: back to Chris with the reason, never sent again without them |
+| MSG-007 | Chris taps a button, opens a window or replies in the thread | `held`: nothing goes out without Chris any more for this message |
+| MSG-008 | No reaction for `messages.automatic_after_minutes` after the message in Slack | By `messages.automatic_reply`: nothing, the away message, or the answer where there is a safe one (DEC-064) |
+| MSG-009 | The message is older than `messages.max_age_hours` | Left alone |
+
 ### Revision Loop Rules (action handlers)
 
 | Case ID | Chris's action | Result |
@@ -805,6 +841,7 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | LOOP-018 | Sets a job aside until an invitation, with the button or in words, also after skipping it | Closed as `invitation_only`, without an exclusion and without a mark. When the invitation comes, a job with an accepted assessment and a draft returns at once as a new message, marked as urgent (SUB-022); any other is analyzed first |
 | LOOP-019 | Says something about a job while it is being worked on | A fact before the assessment is noted and read by it. During or after the assessment, the job is assessed again with it. A wish for the draft goes into the one being written, which starts over (DEC-059) |
 | LOOP-020 | Sends a second message or taps another button on the same job before the first is done | The first is stopped and the second takes its place (DEC-061). A message about the draft is kept, so the answer covers both, and the later one counts where they contradict each other. "Stop" gives the job back with the draft it had |
+| LOOP-021 | Taps "Write the proposal" on a suggestion, or asks for it in words | The letter is written with what was said so far, and the card comes back with it. In words, the wish is part of the first draft (DEC-062) |
 
 ## Upwork Access
 
@@ -819,9 +856,12 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | account | `get_freelancer_dashboard check` | Every 15 min | Every 30 min | — | account |
 | invitations | `list_freelancer_proposals invitations` | When the dashboard shows new invitations | Same | — | account |
 | proposals | `list_freelancer_proposals list` (plus other statuses as needed) | Every 60 min | Every 120 min | Follow cursor until known rows | account |
+| messages | `get_messages list_rooms`, then `list_messages` only for rooms that moved since the last look | `schedule.messages_minutes` (10 min) | 30 min | The 20 rooms that moved last | account |
 | profile and exemplars | `get_profile`; `list_freelancer_proposals` Offered/Hired | Daily / weekly | — | — | account |
 | rate insights | `get_rate_insights` for key categories | Not available: the tool answers client accounts only (checked 2026-12-15) | — | — | — |
 | Chris's actions | SR-007 operations | On demand | On demand | — | interactive |
+
+On Saturday and Sunday, `feed`, `market` and `search` run `weekend.slower` times less often (DEC-063). Messages, proposals and the account keep their pace.
 
 ### Rate Reservation (OR-008)
 
@@ -848,17 +888,18 @@ USD cost is shown at $0.15 per Connect (setting). Base reserve = average base Co
 | --- | --- | --- | --- | --- | --- | --- |
 | Triage | Job pipeline | `claude-haiku-5-5` | low | Up to 10 job rows from one discovery page + triage rubric (cached) | Per job: `verdict`, `reason_code`, `reason`, `red_flags[]` | New jobs after prefilter |
 | First pass (`quick_assess`) | Job pipeline | `claude-haiku-5-5` | medium | Same as Assess | Same as Assess | Detail fetched for a `plausible` or `strong` job (DEC-045) |
-| Assess | Job pipeline | `claude-opus-5-5` | high | Job detail, client record, profile and evidence, qualification rubric (cached prefix) | `facts`, `requirements[]`, five `ratings` with rationale (code adds timing and competition, DEC-058), `delivery` (Chris or team), `conditions[]` and `ai_gaps[]` (each a question with its answer type and options), `reasons_to_apply[]`, `soft_downsides[]`, `risks[]`, `summary` (outcome, problem, why now) | First pass reached the bounds (DISP-013); invitations; again on material change, a new fact, or when Chris asks for it |
-| Draft (select and apply strategy) | Job pipeline | `claude-opus-5-5` | high | Job, assessment, code-computed `strategy_facts` (effective hourly at the advertised budget, client's comparable paid rates from sampled contracts labeled as a sample, raw bid statistics with units flagged, proposals tier, interviews, invites, hires, minutes since posting, Connects cost and balance, boost ceiling), the applicable strategies (STRAT-001), writing guide, evidence register, exemplar proposals, Chris's facts; a fixed strategy when Chris switched | `strategy_id`, `fit_rationale`, `parameters`, `cover_letter`, `screening_answers[]`, `terms`, `highlights[]` (evidence IDs), `claim_audit[]` | Qualified job; LOOP-002, -003, -005; STRAT-006 re-apply |
+| Assess | Job pipeline | `claude-opus-5-5` | high | Job detail, client record, profile and evidence, qualification rubric (cached prefix) | `facts`, `requirements[]`, five `ratings` with rationale (code adds timing and competition, DEC-058), `delivery` (Chris or team), `conditions[]` and `ai_gaps[]` (each a question with its answer type and options), `reasons_to_apply[]`, `soft_downsides[]`, `risks[]`, `summary` (outcome, problem, why now) | First pass reached the bounds (DISP-013) or the job is in the sample (DISP-014); invitations; again on material change, a new fact, or when Chris asks for it. A job that fails a minimum or a gate gets a short answer, because nobody reads it |
+| Draft (select and apply strategy) | Job pipeline | `claude-opus-5-5` | high | Job, assessment, code-computed `strategy_facts` (effective hourly at the advertised budget, client's comparable paid rates from sampled contracts labeled as a sample, raw bid statistics with units flagged, proposals tier, interviews, invites, hires, minutes since posting, Connects cost and balance, boost ceiling), the applicable strategies (STRAT-001), writing guide, evidence register, exemplar proposals, Chris's facts; a fixed strategy when Chris switched | `strategy_id`, `fit_rationale`, `parameters`, `cover_letter`, `screening_answers[]`, `terms`, `highlights[]` (evidence IDs), `claim_audit[]` | Chris asks for the letter (DEC-062); LOOP-002, -003, -005; STRAT-006 re-apply |
 | Client-lens review | Job pipeline | `claude-sonnet-5-5` | medium | Draft, job, typical competing-proposal patterns | `stands_out[]`, `generic_parts[]`, `missing[]`, `verdict` (`send`, `revise`) | Score ≥ 80 (DEC-020) |
 | Revise | Job pipeline | `claude-opus-5-5` | high | Current draft, applied strategy, job, thread history, Chris's reply | `type` (`answer`, `revision`), answer text or revised draft fields | LOOP-001; check or review failure |
 | Strategy analysis | — | — | — | — | — | SUPERSEDED (revision 10, DEC-041) |
 | Strategy revise | — | — | — | — | — | SUPERSEDED (revision 10, DEC-041) |
 | Advise | Proposals | `claude-opus-5-5` | medium | The changes on up to a batch of proposals, their last looks, terms, letter, job and the boost limit from code | Per proposal: action, reason, whether it is worth telling Chris | MON-006 |
+| Reply | Messages | `claude-opus-5-5` | high | The conversation, the job, background, evidence, commercial rules, voice, the rules for client messages | `needs_reply`, `urgent`, `headline`, `about`, `analysis`, two or three `options[]`, and what could go out without Chris: `can_answer`, `answer`, `evidence_ids[]`, `away` | MSG-002 |
 | Command | Commands | `claude-opus-5-5` | low | Chris's message, the conversation, the job of the thread | Action calls (FR-020) and a short reply | A Slack message |
 
 - Except for the command step (AR-015), requests use structured outputs (`output_config.format`), never forced tool choice. Opus requests set effort explicitly (its default is `medium`), enable server-side refusal fallback, and check `stop_reason` before reading content. Long outputs stream.
-- The static prefix (policy, profile, evidence, writing guide, active strategies) comes first and is cached; per-job content follows. An accepted strategy change changes the prefix once.
+- The static prefix (policy, profile, evidence, writing guide, active strategies) comes first and is cached; per-job content follows. An accepted strategy change changes the prefix once. The instructions of the assessment are cached for an hour, and a request of one token renews them after 50 idle minutes (DEC-065).
 - Draft checks in code: no em dashes; no "not only … but also"; word count only against extremes (under 50 or over 350; the writing guide aims for 80 to 200, client instructions override); every claim in `claim_audit` references an evidence ID at level L0–L2; the opening does not start with title, years, JSS or earnings; no gap left to fill in; no other weekly hours than the register states (Q-006). A failure triggers one revise call listing the violations.
 - Credentials: the container reads `ANTHROPIC_API_KEY` from `.env`. For local scripts outside the container, `ant auth login` also works. If Claude Code warns that its own `/login` is expiring, run `/login` first so Claude Code does not switch to the Console sign-in.
 
@@ -877,6 +918,8 @@ A weekday brings about 145 jobs with a known posting time, of which about 50 pas
 
 Without the first pass the full assessments alone would cost about $4.50 per weekday. To be checked against `llm_call` after a full week.
 
+Since 2026-12-17 (revision 24) the letter is only written when Chris asks for it, fewer jobs reach the full assessment, rejected jobs get a short one, and the instructions stay in the cache. Measured over a day and a half before that, assessments were about 60% and drafts about a quarter of the cost. The effect is to be measured over a full week in `llm_call`.
+
 ## Slack Interface
 
 - **Where:** a workspace only for Chris (DEC-042). Job cards, summaries and system alerts go to Chris directly from the app.
@@ -887,6 +930,7 @@ Without the first pass the full assessments alone would cost about $4.50 per wee
 - **After a tap (FR-030):** the buttons give way to what Chris chose, then to the result and what is possible next. The same result goes to the thread. A step that takes minutes ends with a mention in the thread, because Slack is silent about updates.
 - **Windows:** answer (open questions), change (terms, whether a boost may come later, strategy, highlights, interest, letter, answers, instruction, facts), skip (reason, exclude client or keyword).
 - **News about a proposal:** one current message per proposal (MON-008), with the purpose on top: boost now, answer the client, get ready for a call, withdraw, over, nothing to do. A boost goes through "Check boost price" and then "Boost with N Connects" on the same message.
+- **Messages from clients (FR-042):** one current message per conversation: what the client wrote, what it means, two or three answers, each with a button that opens it in a window where Chris can change and send it, "Write my own", "I answer on Upwork", and what would go out without Chris.
 - **Problems:** one message per problem while it lasts, updated in place, marked as over when it ends; "Got it" takes it off the list.
 - **Summary (FR-007) and Home (FR-033)** show the same list of what waits for Chris.
 - **Threads:** history, details and conversation, never buttons. A reply is about the message it stands under (FR-031). A message anywhere else in the conversation is a request in plain words (FR-020), and the newest messages about jobs go along as context.
@@ -913,6 +957,7 @@ Without the first pass the full assessments alone would cost about $4.50 per wee
 | N-011 | Time for a planned boost (MON-005) | High | Immediate |
 | N-012 | A new suggestion or draft after Chris answered or asked for something | High | Card update, and a reply with a mention |
 | N-013 | A job that Chris waits for has to wait, or has not moved for 15 minutes | High | Once, in its thread, with the reason; without a known reason also an entry in the issue log |
+| N-014 | An urgent message of a client that Chris left unanswered (MSG-002) | High | Immediate, also in quiet hours |
 
 ## Hosting and Uptime
 
@@ -956,7 +1001,7 @@ Test scope (answered by Chris: minimal, necessary only):
 
 | Test ID | Covers | Phase | Why it is necessary |
 | --- | --- | --- | --- |
-| TST-001 | Policy engine: DISP-001 to DISP-013, score math | 2 | Wrong results silently mis-rank or skip jobs |
+| TST-001 | Policy engine: DISP-001 to DISP-015, score math | 2 | Wrong results silently mis-rank or skip jobs |
 | TST-002 | Money math: economics, BOOST-001 to BOOST-010, Connects reserve, STRAT-001 and STRAT-004 (applicability and parameter validation), ANL-004 guardrails | 2 (ANL-004 in 5) | Wrong results spend Connects or underprice |
 | TST-003 | Submission guard: SUB-001 to SUB-011, SUB-014 to SUB-018, write operations unreachable from background code, actor check | 3 | Prevents unapproved writes and double submission |
 | TST-004 | Lane reservation: background pauses and yields to interactive calls | 1 | Chris must never be blocked from submitting |
@@ -966,6 +1011,7 @@ Test scope (answered by Chris: minimal, necessary only):
 | TST-008 | Job pages: a refusal is a limit, jobs go on or wait, and none counts as failed | 2 | Good jobs were lost without anyone noticing |
 | TST-009 | The competition curve: smooth, projected from early counts, held once a card is out; old counts; what Chris says during a step (LOOP-019) | 3 | A jump in this number took back suggestions while Chris was answering them |
 | TST-010 | The newest word wins: a second action stops the first, both messages are kept, a late answer does not count, no job is worked on twice at once | 3 | Chris was refused or kept waiting while the service worked on a job |
+| TST-011 | Client messages: one answer at most, none after Chris answered or the client wrote again, nothing automatic while it is off or Chris reacted, what an automatic text may say | 3 | A wrong message goes to a client under Chris's name and cannot be taken back |
 
 No other unit tests in V1. Phase 5 builds an evaluation set for the Claude steps.
 
@@ -1073,6 +1119,8 @@ Commands: `pnpm test`, then `pnpm typecheck` (no build step, DEC-033). Lint and 
 | P3-T030 | Links from the evidence register (FR-037); a proposal sent by hand keeps the strategy of its draft, and its thread says when the service has seen it | SRC-026 | BUILT |
 | P3-T031 | Competition rated by code (FR-038, DEC-058), input at any time (FR-039, DEC-059), a place near the client in the letter, a larger share of the daily searches for background work | SRC-027 | BUILT; REPLAYED ON ALL STORED ASSESSMENTS |
 | P3-T032 | Work for Chris does not stop at the daily share (DEC-060), several messages at once and the newest word wins (FR-040, DEC-061, LOOP-020, SUB-025), reasons for waiting and a button to stop on the card, notice of a standstill (N-013) | SRC-028 | BUILT; STOPPING A RUNNING REQUEST NOT YET SEEN LIVE |
+| P3-T033 | Lower cost of Claude: one-hour cache kept warm (DEC-065), bounds per factor and a sample (DISP-013, DISP-014), short answers for rejected jobs, letter on request (FR-041, DEC-062); weekend mode (DEC-063, DISP-015); migration 007 | SRC-029, SRC-030 | RUNNING; SAVINGS NOT YET MEASURED OVER A WEEK |
+| P3-T034 | Client messages (FR-042, FR-043, DEC-064, MSG cases, SR-012, SR-013), TST-011, migration 008 | SRC-030 | RUNNING; ROOMS ARE READ; SENDING NOT TRIED ON A REAL CLIENT; AUTOMATIC REPLIES OFF (Q-014) |
 
 ### Phase 4: Assisted Submission (SUPERSEDED)
 
@@ -1103,6 +1151,7 @@ Merged into Phase 3 in revision 2 because Chris wants assisted submission from t
 | P5-T010 | Strategy development in Slack | — | SUPERSEDED (revision 10, DEC-041) |
 | P5-T011 | When Chris asks for it: analyse all proposals together for trends that can go into the strategies, such as price position, age at submission, opening, boost and the answers to news. Likely a working session over the database instead of a workflow. The data is kept: applications with their strategy, drafts and jobs, proposal snapshots and events, previews, and every action of Chris. Proposals whose job is closed are only synced when they were live before; Upwork lists the older ones under the status `Archived`, and the Connects history has every charge and refund | SRC-021 | NOT STARTED, WAITS FOR CHRIS |
 | P5-T012 | After a boost auction ends, read the Connects history and say in the proposal's message whether the boost was refunded or kept, and why; mark a charge that the visible activity does not explain | SRC-022 | PROPOSED, WAITS FOR CHRIS |
+| P5-T013 | Compare jobs posted on weekends with those of weekdays: pay, client record, score, how many proposals they collect, and what became of the ones Chris applied to. Until then the higher bar rests on Chris's impression. Needs several weekends; two days of data were too few on 2026-12-17. The slower search on weekends does not lose jobs, it only finds them later | SRC-030 | NOT STARTED, WAITS FOR DATA |
 
 File allowlists, denylists and staged steps for Phases 1–5 are written before each phase is authorized, once the repository layout exists (P1-T001).
 
@@ -1111,7 +1160,7 @@ File allowlists, denylists and staged steps for Phases 1–5 are written before 
 Stop and revise the plan if:
 
 - a step seems to need Claude with tools or an agent loop (including the analysis workflow, ASM-009);
-- any Upwork write is needed outside the submission service (SR-007);
+- any Upwork write is needed outside the submission service and the answer to a client (SR-007);
 - any interactive call is throttled because of background usage;
 - Phase 0 shows OAuth from code does not work, results are not parseable, or the preview flow differs from SUB cases;
 - measured Upwork limits are below the planned cadence;
@@ -1173,3 +1222,4 @@ All phases Chris authorizes are accepted; active requirements are met with evide
 | 21 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-026: the failed proposal went through on upwork.com unchanged, so the fault lies in Upwork's MCP path (DEC-056 updated). Links to public code in letters (FR-037). Proposals sent by hand keep their strategy (P3-T030) | Claude, with Chris |
 | 22 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-027: competition and timing rated by a curve in code and held once a card is out (FR-038, DEC-058, which reverses a rejected alternative of DEC-051), and what Chris says is taken in while a job is worked on (FR-039, DEC-059, LOOP-019). TST-009, P3-T031. Weights and the threshold removed from this public document | Claude, with Chris |
 | 23 | 0.5 | 2026-12-16 | IN PROGRESS | SRC-028: a draft that Chris waited for hung, because the daily share of the Claude budget was used (DEC-060, OR-005). Several messages at the same time, and the newest action on a job replaces the one that runs (FR-040, DEC-061 extends DEC-059, LOOP-020, SUB-025, N-013). TST-010, P3-T032 | Claude, with Chris |
+| 24 | 0.5 | 2026-12-17 | IN PROGRESS | SRC-029 to SRC-031: Claude costs lowered (DEC-062, DEC-065, DISP-013, DISP-014, P3-T033), with the letter only on request (FR-041, which changes FR-023); weekends slower and stricter (DEC-063, DISP-015, P5-T013 for the evidence); urgent client messages in Slack with answers to choose from (FR-042, MSG cases, TST-011, P3-T034), and automatic replies built but off (FR-043, DEC-064, SR-012, SR-013), an exception to SR-001, SR-007 and XR-001. Upwork's terms for agents read; questions Q-014 and Q-015 for Chris | Claude, with Chris |
