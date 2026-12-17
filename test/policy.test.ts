@@ -75,7 +75,7 @@ test('small jobs need the public rate to qualify', () => {
 });
 
 test('factor minimums and the threshold skip weak jobs (DISP-006, DISP-007)', () => {
-  assert.match(withRatings({ credibility: 2, evidence: 5, commercial: 5 }).reason!, /credibility/);
+  assert.match(withRatings({ credibility: 2, evidence: 5, commercial: 5 }).reason!, /client rated/);
   assert.equal(withRatings({ timing_competition: 1 }).disposition, 'apply');
   assert.match(withRatings({ evidence: 3, commercial: 3, credibility: 3 }).reason!, /threshold/);
 });

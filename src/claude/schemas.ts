@@ -17,7 +17,7 @@ export const TriageSchema = z.object({
   ),
 });
 
-const rating = z.object({ rating: z.number().describe('0 to 5'), why: z.string().describe('One sentence of evidence') });
+const rating = z.object({ rating: z.number().describe('0 to 5'), why: z.string().describe('One sentence with the reason') });
 
 const question = z.object({
   question: z.string().describe('One clear question or request to Chris, at most 150 characters'),
@@ -45,7 +45,7 @@ export const AssessmentSchema = z.object({
     unpaid_or_speculative: z.boolean(),
     survey_or_recruiting: z.boolean(),
     openings_filled: z.boolean(),
-    mandatory_non_ai_gap: z.string().describe('A mandatory, non-AI requirement Chris clearly cannot meet; empty if none'),
+    mandatory_non_ai_gap: z.string().describe('A mandatory requirement that no learning can meet, such as a citizenship, a clearance, a license or a place; empty if none. Never missing experience'),
     client_sets_proposal_length: z.boolean().describe('True if the client asks for a proposal length or format that overrides the default'),
   }),
   requirements: z.array(

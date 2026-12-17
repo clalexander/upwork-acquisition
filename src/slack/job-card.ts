@@ -4,7 +4,7 @@ import type { Strategy } from '../policy/strategy.ts';
 import { headlineOf, jobAsk, jobStep, jobUrgency, openQuestions, type Ask, type JobAsk } from '../policy/attention.ts';
 import type { BoostState } from '../policy/proposals.ts';
 import { proposalsOnArrival } from '../policy/competition.ts';
-import { changedRatings, weakRatings } from '../policy/score.ts';
+import { changedRatings, FACTOR_NAMES, FACTORS, weakRatings } from '../policy/score.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
 import { RETRY_AFTER_MS, termsOf } from '../submission.ts';
@@ -232,7 +232,7 @@ function forChrisFold({ job, assessment, draft }: Assessed): Block[] {
 function matchFold(data: Assessed): Block {
   const a = data.assessment.output;
   return fold('dart', 'Match', [matchTag(data) ?? ['Not scored', 'gray']], [
-    table([['Factor', '0 to 5', 'Why'], ...Object.entries(a.ratings).map(([k, r]) => [words(k), [String(r.rating), ratingColor(r.rating)] as Tag, r.why])]),
+    table([['Factor', '0 to 5', 'Why'], ...FACTORS.map((f) => [FACTOR_NAMES[f], [String(a.ratings[f].rating), ratingColor(a.ratings[f].rating)] as Tag, a.ratings[f].why])]),
     ...(a.requirements.length > 0
       ? [table([['Requirement', 'Importance', 'Support'], ...a.requirements.slice(0, 15).map((r) => [r.requirement, r.type, SUPPORT[r.support]])])]
       : []),
@@ -426,7 +426,7 @@ export function matchText(assessment: AssessmentRow, previous: AssessmentRow | u
   const changes = previous ? changedRatings(previous.output.ratings, assessment.output.ratings) : [];
   const weak = assessment.disposition === 'skip' ? weakRatings(assessment.output.ratings) : [];
   const was = previous && Math.round(previous.score) !== Math.round(assessment.score) ? `, it was ${Math.round(previous.score)}` : '';
-  const lines = changes.length > 0 ? changes.map((c) => `${words(c.factor)} ${c.before} to ${c.after}: ${c.why}`) : weak.map((r) => `${words(r.factor)} ${r.rating}: ${r.why}`);
+  const lines = changes.length > 0 ? changes.map((c) => `${FACTOR_NAMES[c.factor]} ${c.before} to ${c.after}: ${c.why}`) : weak.map((r) => `${FACTOR_NAMES[r.factor]} ${r.rating}: ${r.why}`);
   const [then, now] = [previous?.output.ratings.timing_competition.proposals, assessment.output.ratings.timing_competition.proposals];
   if (typeof then === 'number' && typeof now === 'number' && now > then) lines.push(`Proposals went from ${then} to ${now} meanwhile. That alone changes nothing in what I suggest.`);
   return `The match is ${Math.round(assessment.score)}${was}${assessment.reason ? ` (${escape(assessment.reason)})` : ''}.${lines.length > 0 ? `\n${bullets(lines)}` : ''}`;

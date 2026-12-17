@@ -3,6 +3,10 @@ import type { JobSummary } from '../upwork/parse.ts';
 
 export const FACTORS = ['evidence', 'commercial', 'credibility', 'timing_competition', 'value_stability', 'arrangement'] as const;
 export type Factor = (typeof FACTORS)[number];
+/** How Chris reads them. `evidence` says how well Chris would do the work; proof only raises it (DEC-068). */
+export const FACTOR_NAMES: Record<Factor, string> = {
+  evidence: 'experience fit', commercial: 'pay', credibility: 'client', timing_competition: 'timing and competition', value_stability: 'value and stability', arrangement: 'arrangement',
+};
 const MINIMUM_FACTORS = ['evidence', 'commercial', 'credibility', 'arrangement'] as const satisfies readonly Factor[];
 
 /** `invitation_only`: Chris put the job aside until its client invites them. */
@@ -135,7 +139,7 @@ export function decide(a: AssessmentInput, policy: Settings['policy']): ScoredVe
   const gate = failedGate(a.facts, policy);
   if (gate) return { disposition: 'skip', reason: gate, score };
   const weak = MINIMUM_FACTORS.find((f) => a.ratings[f] < policy.minimum_rating);
-  if (weak) return { disposition: 'skip', reason: `${weak} rated below the minimum`, score };
+  if (weak) return { disposition: 'skip', reason: `${FACTOR_NAMES[weak]} rated below the minimum`, score };
   if (score < policy.apply_threshold) return { disposition: 'skip', reason: 'score below the threshold', score };
   if (a.conditions.length + a.ai_gaps.length > 0) return { disposition: 'conditional_apply', reason: null, score };
   if (a.soft_downsides.length > 0) return { disposition: 'optional_apply', reason: null, score };
