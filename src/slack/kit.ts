@@ -12,6 +12,9 @@ export const usd = (n: number) => `$${n.toLocaleString('en-US', { maximumFractio
 export const bullets = (items: string[]) => items.map((i) => `• ${escape(i)}`).join('\n');
 export const slackTime = (d: Date) => `<!date^${Math.floor(d.getTime() / 1000)}^{time}|${d.toISOString()}>`;
 
+/** A day and a time, such as "today at 2:34 PM". */
+export const slackDay = (d: Date) => `<!date^${Math.floor(d.getTime() / 1000)}^{date_short_pretty} at {time}|${d.toISOString()}>`;
+
 export function ago(d: Date, now = Date.now()): string {
   const minutes = Math.max(0, Math.round((now - d.getTime()) / 60_000));
   return minutes < 90 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;

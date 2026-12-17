@@ -36,6 +36,7 @@ interface Content {
   assess: string;
   write: string;
   advise: string;
+  reply: string;
   evidence: Evidence[];
   evidenceIds: Set<string>;
 }
@@ -76,11 +77,13 @@ export class PolicyLibrary {
       `# Evidence register\n\n${evidenceText}`,
       ...background.map((d) => `# Background document, evidence ID "${d.id}"\n\n${d.text}`),
     ];
+    const voice = this.documents('voice').map((d) => `# Voice: ${d.id}\n\n${d.text}`);
     this.content = {
       triage: [read('profile.md'), read('triage.md')].join('\n\n'),
       assess: [...shared, read('qualification.md'), read('commercial.md')].join('\n\n'),
-      write: [...shared, read('commercial.md'), read('writing.md'), ...this.documents('voice').map((d) => `# Voice: ${d.id}\n\n${d.text}`)].join('\n\n'),
+      write: [...shared, read('commercial.md'), read('writing.md'), ...voice].join('\n\n'),
       advise: [read('profile.md'), read('monitoring.md'), UPWORK_RULES].join('\n\n'),
+      reply: [...shared, read('commercial.md'), read('client_messages.md'), ...voice].join('\n\n'),
       evidence,
       evidenceIds,
     };
@@ -113,6 +116,9 @@ export class PolicyLibrary {
   }
   get advise(): string {
     return this.content.advise;
+  }
+  get reply(): string {
+    return this.content.reply;
   }
   get evidence(): Evidence[] {
     return this.content.evidence;

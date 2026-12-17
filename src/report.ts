@@ -1,10 +1,11 @@
 import type { Spending } from './claude/budget.ts';
 import type { ClaudeGateway } from './claude/gateway.ts';
 import type { Sql } from './db.ts';
+import { roomKey } from './messages.ts';
 import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
 import { minutesBetween, type Settings, type SettingsStore } from './settings.ts';
 import type { ApplicationRow, JobRow, Store } from './store.ts';
-import { jobUrl, PROPOSALS_URL, type ProposalState } from './upwork/parse.ts';
+import { jobUrl, PROPOSALS_URL, roomUrl, type ProposalState } from './upwork/parse.ts';
 import { callsToday, type DailyCalls } from './upwork/quota.ts';
 import { pausedWorkflows, SOURCES, type Source, type Workflow } from './workflows/runner.ts';
 
@@ -123,9 +124,23 @@ export interface Outstanding {
 
 const RANK: Record<Urgency, number> = { now: 0, decide: 1, info: 2 };
 
-/** Everything that waits for Chris, most urgent first: jobs to decide, news about proposals, and problems. */
+/** Clients who wait for an answer. One without a message in Slack, because it is not urgent, leads to Upwork. */
+async function unanswered(store: Store): Promise<Outstanding[]> {
+  const rows = (await store.clientMessages.open()).filter((m) => m.status !== 'new');
+  return Promise.all(rows.map(async (m): Promise<Outstanding> => {
+    const urgent = m.status === 'waiting' || m.status === 'sending';
+    const message = m.alerted_at ? await store.messages.current(roomKey(m.room_id)) : undefined;
+    return {
+      ask: urgent ? 'Answer this client' : 'Answer this client, no hurry', title: [m.client, m.topic ?? m.analysis?.about].filter(Boolean).join(': '),
+      urgency: urgent ? 'now' : 'decide', since: m.received_at, channel: message?.channel ?? null, ts: message?.ts ?? null, url: roomUrl(m.room_id),
+    };
+  }));
+}
+
+/** Everything that waits for Chris, most urgent first: clients, jobs to decide, news about proposals, and problems. */
 export async function outstanding(store: Store, { policy }: Settings): Promise<Outstanding[]> {
-  const [jobs, messages] = await Promise.all([
+  const [clients, jobs, messages] = await Promise.all([
+    unanswered(store),
     store.sql<JobRow[]>`select * from job where stage in ('awaiting_user', 'preview_ready') order by score desc nulls last limit 15`,
     store.messages.waiting(),
   ]);
@@ -136,6 +151,7 @@ export async function outstanding(store: Store, { policy }: Settings): Promise<O
     return { ask: title, title: job.title, urgency, since: job.notified_at ?? job.first_seen_at, channel: job.slack_channel, ts: job.slack_ts, url: job.url };
   }));
   return [
+    ...clients,
     ...items.filter((i) => i !== null),
     ...messages.map((m): Outstanding => ({
       ask: m.purpose ? PURPOSE_ASKS[m.purpose].title : 'Solve a problem', title: m.job_title ?? m.text.slice(0, 150), urgency: m.urgency, since: m.created_at, channel: m.channel, ts: m.ts,

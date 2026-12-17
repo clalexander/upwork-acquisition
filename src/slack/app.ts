@@ -1,8 +1,10 @@
 import bolt from '@slack/bolt';
 import type { ClaudeGateway } from '../claude/gateway.ts';
 import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
-import { MessageLog, newsKey } from '../messages.ts';
+import { isAutomatic } from '../client-messages.ts';
+import { MessageLog, newsKey, roomKey } from '../messages.ts';
 import { jobUrgency, placeNews, PURPOSE_ASKS, type Urgency } from '../policy/attention.ts';
+import { missingParts } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { funnel, listJobs, newestProposals, outstanding, periods, serviceState, statusText, summary, type JobList, type Outstanding } from '../report.ts';
 import type { Settings, SettingsStore } from '../settings.ts';
@@ -10,11 +12,13 @@ import type { DraftRow, JobRow, PreviewRow, Store } from '../store.ts';
 import type { SubmissionService } from '../submission.ts';
 import { cut } from '../text.ts';
 import type { Commands } from '../workflows/commands.ts';
+import type { Conversations } from '../workflows/conversations.ts';
 import type { JobActions, JobChanges } from '../workflows/job-actions.ts';
 import type { Notifier, ProposalNews } from '../workflows/notifier.ts';
 import type { Proposals } from '../workflows/proposals.ts';
 import { readNow, setPaused, WORKFLOWS, type Workflow } from '../workflows/runner.ts';
 import { answersModal, changeModal, readForm, skipModal } from './card-form.ts';
+import { clientMessageBlocks, clientMessageText, clientMessageTitle, REPLY_ACTIONS, replyModal } from './client-message.ts';
 import { homeBlocks } from './home.ts';
 import { cardTitle, earlierDraft, jobCard, matchText, type CardData } from './job-card.ts';
 import { escape, escapeText, readOne, slackTime, type Block, type FormState } from './kit.ts';
@@ -28,7 +32,7 @@ const HELP = [
   'Write to me in plain words, for example: "analyze <job link>", "how are my proposals doing?", "skip the Shopify job, too small", "boost the AWS one with 40".',
   'Reply in the thread of any message to ask about that job or proposal, or to change a draft.',
   'Tell me when a result is wrong, and I keep it with everything needed to fix it.',
-  '`/upwork` status, summary, analyze <job link>, proposals, exclude <keyword>, pause or resume [discovery, analysis, proposals]',
+  '`/upwork` status, summary, analyze <job link>, proposals, exclude <keyword>, pause or resume [discovery, analysis, proposals, messages]',
 ].join('\n');
 
 /** Raise it when the buttons or the layout of cards change, so that no card keeps old ones. */
@@ -46,6 +50,7 @@ export interface SlackServices {
   settings: SettingsStore;
   claude: ClaudeGateway;
   proposals: Proposals;
+  conversations: Conversations;
   jobs: JobActions;
   commands: Commands;
   submission: SubmissionService;
@@ -114,6 +119,7 @@ export class SlackInterface implements Notifier {
     for (const { proposal_id } of await this.services.store.messages.waiting()) {
       if (proposal_id) await this.drawNews(proposal_id).catch((error) => log('news_failed', { proposal_id, error: errorText(error) }));
     }
+    for (const { id } of await this.services.store.clientMessages.open()) await this.clientMessage(id).catch((error) => log('client_message_failed', { id, error: errorText(error) }));
     if (newLook) await setValue(this.sql, 'card_look', CARD_LOOK);
   }
 
@@ -299,6 +305,34 @@ export class SlackInterface implements Notifier {
   /** Draws the news message of a proposal again, when there is one. */
   private drawNews(proposalId: string, busy?: string): Promise<void> {
     return this.outbox.inTurn(newsKey(proposalId), () => this.draw(proposalId, busy));
+  }
+
+  // Messages from clients
+
+  async clientMessage(id: number, { told }: { told?: string } = {}): Promise<void> {
+    const { store, settings } = this.services;
+    const { messages } = store;
+    const room = (await store.clientMessages.get(id))?.room_id;
+    if (!room) return;
+    const key = roomKey(room);
+    await this.outbox.inTurn(key, async () => {
+      const message = (await store.clientMessages.get(id))!;
+      const current = await messages.current(key);
+      const known = current?.content.id === id ? current : undefined;
+      const open = message.status === 'waiting' || message.status === 'chris_answers' || message.status === 'sending';
+      const [title, blocks] = [clientMessageTitle(message), clientMessageBlocks(message, settings.current.messages)];
+      if (known) {
+        await this.outbox.update(known, title, blocks);
+        await messages.change(known, { status: open ? 'open' : 'done', text: clientMessageText(message) });
+      } else if (message.status === 'waiting') {
+        const sent = await this.outbox.send(title, blocks);
+        if (current) await messages.change(current, { status: 'replaced' });
+        await messages.add({ ...sent, type: 'client_message', key, job_id: message.job_id, proposal_id: null, purpose: null, urgency: 'now', text: clientMessageText(message), content: { id }, status: 'open' });
+        if (current) await this.outbox.shrink(current, `An earlier message from ${message.client}`, sent);
+      }
+      const thread = (await messages.current(key))?.ts;
+      if (told && thread) await this.outbox.reply(thread, told, { mention: isAutomatic(message.reply_type) || message.status === 'waiting' });
+    });
   }
 
   async review(items: ProposalNews[]): Promise<void> {
@@ -510,7 +544,9 @@ export class SlackInterface implements Notifier {
     this.app.message(async ({ message }) => {
       const m = message as Record<string, any>;
       if (m.subtype || m.bot_id || !m.text) return;
-      const { job, about } = m.thread_ts ? await this.subjectOf(m.thread_ts) : { job: undefined, about: null };
+      const { job, about, client_message } = m.thread_ts ? await this.subjectOf(m.thread_ts) : { job: undefined, about: null };
+      // Chris is there, so nothing may go to the client on its own any more.
+      if (client_message) await this.holdReply(client_message);
       await this.services.commands.receive(m.text, { thread: m.thread_ts ?? m.ts, starts_thread: !m.thread_ts, job_id: job?.id ?? null, about });
     });
 
@@ -531,9 +567,10 @@ export class SlackInterface implements Notifier {
   }
 
   /** What a thread is about: its job, and what its first message says when that is more than a job card. */
-  private async subjectOf(thread: string): Promise<{ job: JobRow | undefined; about: string | null }> {
+  private async subjectOf(thread: string): Promise<{ job: JobRow | undefined; about: string | null; client_message?: number }> {
     const { store, commands } = this.services;
     const [logged, job] = await Promise.all([store.messages.at(thread), store.jobByThread(thread)]);
+    if (logged?.type === 'client_message') return { job: logged.job_id ? await store.job(logged.job_id) : undefined, about: logged.text, client_message: logged.content.id };
     if (job || logged) return { job, about: logged?.text ?? null };
     // Chris's own messages start threads too. Their text is already part of the conversation.
     const own = await commands.threadOf(thread);
@@ -647,6 +684,26 @@ export class SlackInterface implements Notifier {
     settle('news_reopen', 'Not done yet', { result: 'It is back on your list.' });
     on('alert_done', ({ value }) => this.outbox.resolve(value, 'Seen'));
 
+    const { conversations } = this.services;
+    /** The value is the message, and which of the suggested answers to start from. */
+    for (const id of REPLY_ACTIONS) on(id, async ({ value, trigger }) => {
+      const [messageId, option] = value.split('|');
+      const message = await store.clientMessages.get(Number(messageId));
+      if (!message) throw new Error('This message is more than 30 days old, so I do not have it any more.');
+      const held = await store.clientMessages.change(message.id, ['waiting'], { held: true });
+      await open(trigger, replyModal(message, option === undefined ? undefined : message.analysis?.options[Number(option)]));
+      if (held) await this.clientMessage(message.id);
+    }, { opens: true });
+    on('client_leave', async ({ value }) => {
+      await conversations.leaveToChris(Number(value));
+      await store.recordAction(this.userId, 'client_leave', null, { client_message: Number(value) });
+      await this.clientMessage(Number(value));
+    });
+    on('client_back', async ({ value }) => {
+      await conversations.bringBack(Number(value));
+      await this.clientMessage(Number(value));
+    });
+
     /** A button on the Home tab: do it, then show the result there. */
     const onHome = (id: string, run: (value: string) => Promise<void> | void) =>
       on(id, async ({ value }) => {
@@ -667,6 +724,11 @@ export class SlackInterface implements Notifier {
     return sampleCard(this.services.settings.current);
   }
 
+  /** Chris reacted to a client's message, so it is theirs from now on. */
+  private async holdReply(id: number): Promise<void> {
+    if (await this.services.store.clientMessages.change(id, ['waiting'], { held: true })) await this.clientMessage(id);
+  }
+
   private async formData(jobId: string) {
     if (isSample(jobId)) return this.sample();
     const { assessment, ...data } = await this.cardData((await this.services.store.job(jobId))!);
@@ -675,7 +737,18 @@ export class SlackInterface implements Notifier {
   }
 
   private registerModals(): void {
-    const { store, jobs } = this.services;
+    const { store, jobs, conversations } = this.services;
+    this.app.view('client_reply', async ({ ack, view }) => {
+      const text = readOne(view.state.values as unknown as FormState, 'reply') ?? '';
+      const gaps = missingParts({ cover_letter: text, screening_answers: [] });
+      const problem = !text ? 'Write the answer first, or use Cancel.' : gaps.length > 0 ? `Fill this in first: ${gaps.join(', ')}` : null;
+      if (problem) return ack({ response_action: 'errors', errors: { reply: cut(problem, 300) } });
+      await ack();
+      const id = Number(view.private_metadata);
+      const told = await conversations.send(id, text, 'chris').catch((error) => failure(error));
+      await store.recordAction(this.userId, 'client_reply', null, { client_message: id, text });
+      await this.clientMessage(id, { told });
+    });
     /**
      * `check` reads the window and throws what is wrong with it, which then shows there. `run` does the work after the
      * window has closed, because Slack waits only three seconds.

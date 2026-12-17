@@ -5,7 +5,7 @@ export interface MessageRow {
   channel: string;
   ts: string;
   /** `card` is only for a job card that a newer one has replaced. */
-  type: 'proposal_news' | 'review' | 'alert' | 'summary' | 'card';
+  type: 'proposal_news' | 'client_message' | 'review' | 'alert' | 'summary' | 'card';
   /** What it is about. Only the newest message with a key is current; older ones are `replaced`. */
   key: string;
   job_id: string | null;
@@ -24,6 +24,8 @@ export interface MessageRow {
 
 /** The key of the message with news about a proposal. */
 export const newsKey = (proposalId: string) => `proposal:${proposalId}`;
+/** The key of the message about a conversation with a client. */
+export const roomKey = (roomId: string) => `client:${roomId}`;
 
 /** The messages that were sent, except current job cards, which belong to their job. */
 export class MessageLog {
@@ -55,11 +57,11 @@ export class MessageLog {
     await this.sql`update slack_message set ${this.sql(values as Record<string, any>)} where channel = ${m.channel} and ts = ${m.ts}`;
   }
 
-  /** News and problems that wait for Chris. */
+  /** News and problems that wait for Chris. Messages of clients have their own list. */
   async waiting(): Promise<(MessageRow & { job_title: string | null })[]> {
     return this.sql<(MessageRow & { job_title: string | null })[]>`
       select m.*, a.job_title from slack_message m left join application a using (proposal_id)
-      where m.status = 'open' and m.urgency <> 'info' order by m.created_at desc limit 15`;
+      where m.status = 'open' and m.urgency <> 'info' and m.type <> 'client_message' order by m.created_at desc limit 15`;
   }
 
   /** The newest messages about jobs, for a question that Chris asks outside a thread. */

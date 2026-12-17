@@ -25,6 +25,12 @@ const OFFERED_HOURS = /\b(?:i am|i'm|i can|i could|i have|i'd|i would|available|
 const LINK = /(?:https?:\/\/|www\.|\b(?:github|npmjs)\.com\/|\b[\w-]+\.github\.io\b)[^\s<>()[\]"']*/gi;
 const plainLink = (link: string) => link.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[.,;:!?]+$/, '').replace(/\/+$/, '');
 
+/** Links in a text that are not among the known ones. */
+export function unknownLinks(text: string, links: readonly string[]): string[] {
+  const known = new Set(links.map(plainLink));
+  return [...new Set(text.match(LINK) ?? [])].filter((link) => !known.has(plainLink(link)));
+}
+
 export interface DraftRules {
   evidenceIds: ReadonlySet<string>;
   /** What the evidence register says Chris can offer. */
@@ -57,8 +63,7 @@ export function draftProblems(draft: CheckableDraft, { evidenceIds, hours, links
   if (offered.some((n) => !hours || n < hours.min || n > hours.max)) {
     problems.push(hours ? `Chris offers ${hours.min} to ${hours.max} hours a week. Do not name other numbers.` : 'Do not state weekly hours; the evidence register has none.');
   }
-  const known = new Set([...links, ...(jobText.match(LINK) ?? [])].map(plainLink));
-  const unknown = [...new Set(all.match(LINK) ?? [])].filter((link) => !known.has(plainLink(link)));
+  const unknown = unknownLinks(all, [...links, ...(jobText.match(LINK) ?? [])]);
   if (unknown.length > 0) problems.push(`Use only links that the evidence register has, exactly as they stand there: ${unknown.join(', ')}.`);
   for (const c of draft.claim_audit) {
     if (!evidenceIds.has(c.evidence_id)) problems.push(`Claim without a known evidence ID: "${c.claim}" (${c.evidence_id || 'none'}).`);

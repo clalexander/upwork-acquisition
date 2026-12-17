@@ -12,6 +12,7 @@ import { UpworkError, UpworkGateway } from './upwork/gateway.ts';
 import { LaneGate } from './upwork/lanes.ts';
 import { Analysis } from './workflows/analysis.ts';
 import { Commands } from './workflows/commands.ts';
+import { Conversations } from './workflows/conversations.ts';
 import { Discovery } from './workflows/discovery.ts';
 import { JobActions } from './workflows/job-actions.ts';
 import { JobWork } from './workflows/job-work.ts';
@@ -52,7 +53,8 @@ const work = new JobWork();
 const analysis = new Analysis(store, upwork, claude, policy, settings, slack, work);
 const jobs = new JobActions(store, slack, config.slack.userId, analysis, work);
 const proposals = new Proposals(store, upwork, claude, policy, settings, slack);
-const commands = new Commands({ store, settings, policy, claude, upwork, discovery, proposals, jobs, notifier: slack });
+const conversations = new Conversations(store, upwork, claude, policy, settings, slack);
+const commands = new Commands({ store, settings, policy, claude, upwork, discovery, proposals, conversations, jobs, notifier: slack });
 const submission = new SubmissionService({
   userId: config.slack.userId,
   store,
@@ -67,10 +69,14 @@ await sql`update preview set status = 'failed' where status = 'confirming'`;
 await sql`
   update job set stage = 'awaiting_user' where stage = 'preview_pending'
     or (stage = 'preview_ready' and not exists (select 1 from preview p where p.job_id = job.id and p.status = 'ready'))`;
+await sql`
+  update client_message set status = 'waiting', held = true, reply = null, reply_type = null,
+    result = '⚠️ I was restarted while I was sending your answer. Look on Upwork whether it arrived before you send it again.'
+  where status = 'sending'`;
 const interrupted = await sql<{ thread_ts: string | null }[]>`
   update command set status = 'failed', reply = 'interrupted by a restart', finished_at = now() where status = 'running' returning thread_ts`;
 
-await slack.start({ store, policy, settings, claude, proposals, jobs, commands, submission });
+await slack.start({ store, policy, settings, claude, proposals, conversations, jobs, commands, submission });
 for (const { thread_ts } of interrupted) await slack.say('⚠️ I was restarted while I worked on your message. Please send it again if it is not done.', thread_ts);
 // The service only starts with files that it could read.
 await slack.resolve('private_files');
@@ -206,6 +212,10 @@ const running = Promise.all([
   poll('proposals', proposals.sync),
   runner.work('proposals', 'watch', proposals.watch),
   runner.work('proposals', 'advise', proposals.advise),
+  // Messages: brings clients who wait for an answer to Chris.
+  poll('messages', conversations.read),
+  runner.work('messages', 'judge', conversations.judge),
+  runner.work('messages', 'answer_alone', conversations.answerAlone),
   // Chris's messages, which no pause stops.
   ...Array.from({ length: MESSAGES_AT_ONCE }, () => runner.work(null, 'command', commands.step)),
   runner.work(null, 'housekeeping', housekeeping),

@@ -265,6 +265,48 @@ export function parseProposal(response: Json, job: JobDetail | null): ProposalSt
   };
 }
 
+/** A conversation on Upwork, as it stands in the list. */
+export interface Room {
+  id: string;
+  type: string | null;
+  name: string;
+  /** Changes with every new message. */
+  mark: string;
+  last_activity: Date;
+}
+
+/** One message of a conversation. Upwork's own notes, such as about a changed contract, have the author `system`. */
+export interface RoomMessage {
+  id: string;
+  at: string;
+  author: 'chris' | 'client' | 'freelancer' | 'system';
+  name: string | null;
+  text: string;
+}
+
+export const parseRooms = (response: Json): Room[] =>
+  ((response.data?.rooms ?? []) as Json[]).map((r) => ({
+    id: String(r.id),
+    type: r.roomType ?? null,
+    name: stripTags(r.roomName),
+    mark: `${r.lastActivity ?? ''}|${r.latestStory?.id ?? ''}`,
+    last_activity: new Date(Number(r.lastActivity) || Date.parse(r.latestStory?.createdDateTime) || 0),
+  }));
+
+/** The messages of a room, oldest first. */
+export const parseRoomMessages = (response: Json): RoomMessage[] =>
+  ((response.data?.roomStories?.edges ?? []) as Json[])
+    .map(({ node }): RoomMessage => ({
+      id: String(node.id),
+      at: new Date(node.createdDateTime).toISOString(),
+      author: node.from_self ? 'chris' : !node.from ? 'system' : node.from_side === 'client' ? 'client' : 'freelancer',
+      name: node.from ? stripTags(node.from) : null,
+      text: stripTags(node.message),
+    }))
+    .reverse();
+
+export const roomUrl = (roomId: string): string => `https://www.upwork.com/ab/messages/rooms/${roomId}`;
+
 /** Upwork's numbers for jobs and proposals count milliseconds since this moment in their upper bits. */
 const ID_EPOCH = 1_288_834_974_657;
 

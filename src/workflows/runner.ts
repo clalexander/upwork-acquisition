@@ -1,11 +1,11 @@
 import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
 
 /** Independent workflows. They share the database, never call each other, and can be paused one by one. */
-export const WORKFLOWS = ['discovery', 'analysis', 'proposals'] as const;
+export const WORKFLOWS = ['discovery', 'analysis', 'proposals', 'messages'] as const;
 export type Workflow = (typeof WORKFLOWS)[number];
 
 /** Each regular read of Upwork, and the workflow it belongs to. */
-export const SOURCES = { market: 'discovery', feed: 'discovery', search: 'discovery', account: 'discovery', proposals: 'proposals' } as const satisfies Record<string, Workflow>;
+export const SOURCES = { market: 'discovery', feed: 'discovery', search: 'discovery', account: 'discovery', proposals: 'proposals', messages: 'messages' } as const satisfies Record<string, Workflow>;
 export type Source = keyof typeof SOURCES;
 
 const RETRY_MINUTES = 5;

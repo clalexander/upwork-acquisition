@@ -8,7 +8,7 @@ import { localTime, type SettingsStore } from '../settings.ts';
 import { daysLeftInMonth, todaysLimit, type Spending } from './budget.ts';
 import { LoggedError, type CallTrace, type IssueLog } from './issues.ts';
 
-export type StepName = 'triage' | 'quick_assess' | 'assess' | 'draft' | 'review' | 'revise' | 'advise' | 'command';
+export type StepName = 'triage' | 'quick_assess' | 'assess' | 'draft' | 'review' | 'revise' | 'advise' | 'reply' | 'command';
 /**
  * Steps whose instructions stay in Claude's cache for an hour instead of five minutes, because their requests come every
  * few minutes to half an hour. Writing to it costs more, so a step that runs rarely is better off without.

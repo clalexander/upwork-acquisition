@@ -31,6 +31,8 @@ export interface Notifier {
   resolve(key: string): Promise<void>;
   /** News about one proposal. There is one current message for each, so the same news never comes twice. */
   news(news: ProposalNews): Promise<void>;
+  /** Shows a client's message as it stands now: posts it when it has begun to wait for Chris, otherwise updates it. `told` goes into its thread. */
+  clientMessage(id: number, about?: { told?: string }): Promise<void>;
   /** The answer to a review that Chris asked for: all proposals in one message. */
   review(items: ProposalNews[]): Promise<void>;
 }

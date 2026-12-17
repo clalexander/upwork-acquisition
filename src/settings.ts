@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { Sql } from './db.ts';
+import { AUTOMATIC_MODES } from './policy/client-replies.ts';
 import { readYaml } from './private-file.ts';
 
 const dayNight = z.object({ day: z.number().positive(), night: z.number().positive() });
@@ -87,6 +88,7 @@ export const SettingsSchema = z.object({
     search_minutes: dayNight,
     account_minutes: dayNight,
     proposals_minutes: dayNight,
+    messages_minutes: dayNight,
   }),
   /** How often submitted proposals are looked at. Upwork refreshes its client-activity numbers hourly. */
   monitor: z.object({
@@ -96,6 +98,16 @@ export const SettingsSchema = z.object({
     max_age_days: z.number().positive(),
     /** With many live proposals, each one is looked at less often, so that all looks together stay below this. */
     looks_per_day: z.number().positive(),
+  }),
+  /** Messages of clients on Upwork. */
+  messages: z.object({
+    /** Chris first gets this long to answer on Upwork, before an urgent message is brought to Slack. */
+    unanswered_minutes: z.number().min(0),
+    /** An older message is left alone, for example after the service was off for days. */
+    max_age_hours: z.number().positive(),
+    /** What goes to the client when Chris does not react in Slack either: nothing, an away message, or an answer where one is safe. */
+    automatic_reply: z.enum(AUTOMATIC_MODES),
+    automatic_after_minutes: z.number().positive(),
   }),
   /** Searches of the whole marketplace, newest first. `params` go to Upwork as they are. A quiet category can be read less often than every turn. */
   market_searches: z.array(z.object({ name: z.string().min(1), every_minutes: z.number().positive().optional(), params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) })),
@@ -112,7 +124,7 @@ export const SettingsSchema = z.object({
     monthly_budget_usd: z.number().positive(),
     /** A date such as 2026-12-15 on which work may use all that is left of the month. */
     no_daily_limit_on: z.iso.date().optional(),
-    steps: z.object({ triage: step, quick_assess: step, assess: step, draft: step, review: step, revise: step, advise: step, command: step }),
+    steps: z.object({ triage: step, quick_assess: step, assess: step, draft: step, review: step, revise: step, advise: step, reply: step, command: step }),
   }),
 });
 

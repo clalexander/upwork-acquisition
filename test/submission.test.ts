@@ -128,7 +128,11 @@ test('background lanes can only read, and the interactive lane can only propose,
   for (const type of ['proposal_withdraw', 'proposal_accept_invitation', 'profile_set_rate', undefined]) {
     assert.equal(isAllowed('interactive', 'confirm_preview', 'confirm', { type }), false, type);
   }
-  assert.equal(isAllowed('interactive', 'send_message', 'send'), false);
+  // An answer goes only into a conversation that exists already, as plain text.
+  assert.equal(isAllowed('interactive', 'send_message', 'send', { room_id: 'r', message: 'x' }), true);
+  assert.equal(isAllowed('account', 'send_message', 'send', { room_id: 'r', message: 'x' }), false);
+  assert.equal(isAllowed('interactive', 'send_message', 'send', { room_id: 'r', message: 'x', attachments: [] }), false);
+  for (const action of ['send_to_user', 'message_proposal', 'create_room', 'edit']) assert.equal(isAllowed('interactive', 'send_message', action, { room_id: 'r', message: 'x' }), false, action);
 });
 
 test('a preview does not count once Chris has asked for something else (SUB-025)', async () => {

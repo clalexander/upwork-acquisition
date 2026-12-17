@@ -124,6 +124,29 @@ export const ReviseSchema = z.object({
   standing_requests,
 });
 
+export const ClientReplySchema = z.object({
+  needs_reply: z.boolean().describe('False only when the last message asks for nothing and an answer would add nothing, such as a plain thank you'),
+  urgent: z.boolean().describe('True when waiting until Chris looks at Upwork by themselves could cost the job, the client or money'),
+  headline: z.string().describe('What the client wants, as a headline of at most 70 characters'),
+  about: z.string().describe('A reminder for Chris of at most 140 characters: who the client is and what the job is'),
+  analysis: z.string().describe('Two to four sentences for Chris: what the client really asks for, what it means for getting or keeping the work, and what to watch out for'),
+  options: z.array(
+    z.object({
+      label: z.string().describe('What this answer does, at most 28 characters, such as "Offer two times"'),
+      when: z.string().describe('One sentence: when Chris should choose this one'),
+      message: z.string().describe('The complete message as Chris would write it, ready to send'),
+    }),
+  ).describe('Two or three answers that differ in substance, the best one first. Empty when needs_reply is false'),
+  automatic: z.object({
+    can_answer: z.boolean().describe('True only when the question can be answered in full from the evidence register or from what Chris already wrote in this conversation, and nothing in the answer decides anything for Chris'),
+    reason: z.string().describe('One sentence for Chris: why this can or cannot be answered without them'),
+    answer: z.string().describe("The answer, written as Chris's AI assistant; empty when can_answer is false"),
+    evidence_ids: z.array(z.string()).describe('The evidence the answer rests on; empty when it only repeats the conversation'),
+    away: z.string().describe("The away message for this client, written as Chris's AI assistant"),
+  }).describe('What could go to the client if Chris does not react'),
+});
+export type ClientReply = z.infer<typeof ClientReplySchema>;
+
 export const AdviceSchema = z.object({
   proposals: z.array(
     z.object({

@@ -54,6 +54,7 @@ const SOURCE_NAMES: Record<Source, string> = {
   search: 'Title searches',
   account: 'Invitations and Connects',
   proposals: 'Your submitted proposals',
+  messages: 'Messages from clients',
 };
 
 function problems({ paused, sources, spending, job_pages_refused_since: refused }: ServiceState): Block[] {
@@ -85,7 +86,7 @@ function sourcesFold(state: ServiceState, titles: number): Block {
       `${every_minutes} min`,
       last_success_at ? timeCell(last_success_at) : 'never',
       stopped ? '-' : next && next.getTime() > Date.now() ? timeCell(next) : 'now',
-      source === 'proposals' ? '-' : String(jobs),
+      SOURCES[source] === 'discovery' ? String(jobs) : '-',
     ];
   });
   const working = sources.filter((s) => s.last_success_at && !s.last_error).length;

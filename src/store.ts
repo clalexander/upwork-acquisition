@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { StepName } from './claude/gateway.ts';
 import type { Assessment, Draft, Review } from './claude/schemas.ts';
 import type { Sql } from './db.ts';
+import { ClientMessages } from './client-messages.ts';
 import { MessageLog, newsKey } from './messages.ts';
 import { jobStep, type NewsPlace, type Purpose } from './policy/attention.ts';
 import { activeSince, boostState, type BoostCase, type BoostRefusal, type BoostState, type ProposalEvent, type ProposalEventType } from './policy/proposals.ts';
@@ -201,10 +202,12 @@ const JOB_JSON: readonly (keyof JobRow)[] = ['summary', 'detail', 'submit_failur
 export class Store {
   readonly sql: Sql;
   readonly messages: MessageLog;
+  readonly clientMessages: ClientMessages;
 
   constructor(sql: Sql) {
     this.sql = sql;
     this.messages = new MessageLog(sql);
+    this.clientMessages = new ClientMessages(sql);
   }
 
   /** Saves one discovered job; returns true when it had not been seen before. */
@@ -518,6 +521,13 @@ export class Store {
     const facts = await this.boostCase(a, job);
     const limit = job ? lateBoostLimit(job, a, facts.balance, settings) : 0;
     return boostState(facts, state, limit, settings.boost.client_active_within_hours);
+  }
+
+  /** The application whose letter opens a conversation, which is how Upwork starts one. */
+  async applicationByLetter(letter: string): Promise<ApplicationRow | undefined> {
+    const [row] = await this.sql<ApplicationRow[]>`
+      select * from application where position(${letter.trim().slice(0, 200)} in payload->>'proposalCoverLetter') > 0 order by submitted_at desc nulls last limit 1`;
+    return row;
   }
 
   async applicationForJob(jobId: string): Promise<ApplicationRow | undefined> {
