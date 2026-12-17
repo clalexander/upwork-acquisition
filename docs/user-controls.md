@@ -1,0 +1,70 @@
+# User controls
+
+The service prepares, the freelancer decides. This page shows what they decide, how they tell the service, and what they can change.
+
+## What needs a person
+
+| Action | What it takes |
+| --- | --- |
+| Submit a proposal | Two taps: prepare the official preview, then confirm exactly that one with its price on the button |
+| Spend extra on a boost | Two taps: check today's price, then confirm it |
+| Answer a client | Pick or write an answer, check it in a window, send it |
+| Write a letter | One tap, because it costs money. Nothing is sent by it |
+| Skip a job that the freelancer has worked on | One tap. The service only suggests it |
+
+These happen without asking: finding and rating jobs, skipping jobs that nobody has touched, following proposals, and an away message to a waiting client where that is switched on.
+
+## In Slack
+
+**Every message starts with what it wants.** 🚨 means that waiting costs something. 👉 means that a decision can wait for a good moment. Anything else is only for information. Below that come labels with the key facts, a reminder of what the job is, and one row of buttons. Longer parts are folded.
+
+**Buttons tell the truth.** After a tap the buttons give way to what was chosen and what came of it, with a way back where there is one. Nothing can be tapped twice.
+
+**What the client gets is set apart.** A card with a draft shows the whole proposal, word for word, under "What the client gets". Everything else on it is marked as not sent.
+
+**There is always a way by hand.** The service submits only jobs whose page it could read. For any other, or when Upwork refuses, the card links to the job and has the text ready to copy. A job that became private can be set aside until the client sends an invitation, and then returns with its draft.
+
+**Plain words work too.** The freelancer can write to the app as to a colleague:
+
+- "analyze" and a link to a job
+- "how are my proposals doing?"
+- "skip the Shopify job, too small"
+- "make the opening shorter and ask about their deadline", as a reply under the job
+- "log an issue: the score ignores the budget"
+
+The service turns that into one of its allowed actions and says what it did.
+
+**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, the jobs with their results, the last 24 hours as a chart, the newest proposals, and today's costs. Buttons there look for jobs right away, or pause and resume.
+
+**Summaries** come at set hours of the day, the later ones only when there is something to say.
+
+## Rules in files
+
+Everything that expresses how the freelancer wants to work is in files and not in the code. A change takes effect within half a minute, without a restart. A file with a mistake is reported, and the last good version stays in use.
+
+| File | What it controls |
+| --- | --- |
+| Settings | Lowest rates, weights of the score, limits, schedule, quiet hours, weekend rules, budgets, the model of each step, automatic messages |
+| Qualification rules | What makes a job good or bad, in plain language |
+| Evidence register | What may be claimed, with links and limits |
+| Strategies | The approaches to choose from, and when each applies |
+| Writing guide and past letters | The freelancer's voice |
+| Rules for client messages | What counts as urgent, and what may be said |
+
+The folder [`examples/private/`](../examples/private) has an invented version of each.
+
+## Switches
+
+| To | Do this |
+| --- | --- |
+| Stop everything, or one workflow | `/upwork pause`, or `/upwork pause discovery`. Submitting still works |
+| Stop automatic messages to clients | `messages.automatic_reply: none` in the settings |
+| Stop one automatic message | Tap any button on the message in Slack, or reply under it. The time when it would go out is shown there |
+| Let the service answer clients itself where it is safe | `messages.automatic_reply: answer`. An answer then needs proof from the register or from what the freelancer already said, and may not decide anything. With `away`, the service shows in Slack what it would have answered |
+| Spend less on AI | Lower the monthly budget, or give a step a cheaper model |
+| Never see a client or a kind of job again | Exclude it when skipping, or `/upwork exclude` and a word |
+| Be left alone at night | Set the quiet hours |
+
+## Learning from decisions
+
+The service records each suggestion next to what the freelancer did and what became of the proposal. It does not change its own rules from that. The freelancer looks at the record, decides what should change, and the change goes into the files, where it can be read and taken back.

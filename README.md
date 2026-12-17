@@ -1,27 +1,21 @@
 # upwork-acquisition
 
-A self-hosted service that finds relevant Upwork jobs soon after they are posted, qualifies them against a business policy, applies a proposal strategy, drafts the proposal, and lets the freelancer revise and submit it from Slack. Code runs the pipeline and every calculation; Claude is used only for judgment and writing. Nothing is submitted to Upwork without the freelancer's explicit approval. It also brings urgent messages of clients to Slack, with answers to choose from.
+A self-hosted service that finds relevant Upwork jobs soon after they are posted, rates them against a freelancer's own rules, drafts the proposal on request, and lets the freelancer revise and submit it from Slack. It follows the proposals that were sent, and brings urgent messages of clients to Slack with answers to choose from. Code runs the process and every calculation; AI (Claude) only judges and writes. No proposal is submitted and no Connects are spent without the freelancer's explicit approval.
 
-Status: first version, under test. The plan is [docs/development/upwork-acquisition-plan.md](docs/development/upwork-acquisition-plan.md).
+![A job suggestion in Slack, with invented data](docs/images/job-suggestion.png)
 
-## How it works
+## Documentation
 
-Four workflows run on their own and share only the database. Each can be paused without stopping the others.
+**[The project in five minutes](docs/project.md)** explains what it does and why, in plain language. From there:
 
-- **Discovery** reads whole categories of the marketplace, the personalized feed, title searches and invitations through Upwork's official MCP server.
-- **Analysis** takes each stored job, wherever it came from, through code rules, a quick screen, the full details and an assessment. Qualified jobs arrive in Slack as a card that asks one thing at a time. The proposal is written when you ask for it, with one strategy from the catalog.
-- **Proposals** follows what was submitted: status, whether the client opened it, and how active the client is. It suggests what to do, such as adding a boost once the client reads proposals.
-- **Messages** reads your conversations on Upwork. When a client waits for an answer and it is urgent, you get the message in Slack with an analysis and answers to choose from.
+- [How it works](docs/how-it-works.md): key concepts, the four workflows, and what happens when
+- [AI and costs](docs/ai-and-costs.md): where AI is used, how it is checked, and how the costs stay small
+- [Architecture](docs/architecture.md): the parts, the guards and the trade-offs
+- [Integrations](docs/integrations.md): Upwork, Slack, Claude, and which data goes where
+- [User controls](docs/user-controls.md): what the freelancer decides and can change
+- [Development](docs/development/README.md): the plan with all decisions
 
-You steer them from Slack. Write to the app in plain words ("analyze <job link>", "how are my proposals doing?", "skip the Shopify job"), reply in the thread of any message to ask about its job or revise, or use the buttons. Claude turns messages into actions from a fixed list, and none of those actions can write to Upwork. Slack is for notifications, feedback and approvals; strategies, settings and the code are developed outside it, in the files.
-
-Writing to Upwork always takes two taps. **Yes, prepare it** creates the official preview, and **Submit and spend N Connects** confirms that exact preview, once. No proposal goes out with a boost, because Upwork charges a top place even when the client never looks. The service offers one later, when it sees the client open or answer proposals, and it works the same way: **Check boost price**, then **Boost with N Connects**.
-
-An answer to a client opens in a window first, where you can change it, and goes out when you send it there. If you react neither on Upwork nor in Slack, the service can send an away message, or an answer where a safe one exists. That is the setting `messages.automatic_reply`, and `none` turns it off. Such a message always says that it is automatic and comes from an AI assistant, which Upwork's terms require.
-
-Every message starts with what it wants from you. 🚨 means that waiting costs something, 👉 that a decision waits for you in your own time, and anything else needs nothing. A button is replaced by what you did and what came of it, and the details go to the thread. A job that you engaged with, for example by answering its questions, stays open until you decide: the service only changes its suggestion. Any other job it skips by itself when it stops fitting or when you leave it alone for long enough, and **Reopen** brings it back. A job that became private can wait for an invitation: it leaves your list, and returns with its draft when the client invites you.
-
-**What the client gets** on a card is the whole proposal, word for word. Everything else on the card is marked as not sent. The service submits only jobs whose page it could read; for any other, or when Upwork fails to submit one, the card links to the job so that you can send it there.
+Status: first version, in daily use by one freelancer since mid-December 2026. Its limits are listed [here](docs/project.md#status-and-limits).
 
 ## Setup
 
@@ -41,6 +35,7 @@ Every message starts with what it wants from you. 🚨 means that waiting costs 
 | Answer or change a suggestion | Use the buttons on its card, which open a window with the questions or the current values, or reply in its thread |
 | See what waits for you | The top of the Home tab, the summary at the hours in `slack.summary_hours`, or `/upwork summary` |
 | Answer a client | Use the buttons on the message in Slack, or say in its thread what to answer; you get the text back to check and send |
+| Switch automatic messages to clients on or off | `messages.automatic_reply` in the settings: `none`, `away` or `answer`. See [When a client writes](docs/how-it-works.md#when-a-client-writes) |
 | Review submitted proposals | `/upwork proposals` |
 | Review problems of the Claude steps | `docker compose exec app node src/issues.ts` lists them, `… <id>` shows the prompt, input and output; `… resolve <id> "what was done"` closes it |
 | Report a bad result | Say so in Slack, for example "log an issue: the score ignores the budget" |
@@ -57,6 +52,7 @@ Development: `pnpm test` and `pnpm typecheck`.
 ## Repository layout
 
 - `src/`: the service. `workflows/` holds discovery, analysis, proposals, client messages and the Slack commands, `policy/` the rules and calculations, `upwork/` and `claude/` the gateways, `slack/` the interface.
+- `docs/`: what the service does and how, for people; the plan is in `docs/development/`.
 - `test/`: tests for the rules, the money math, the submission guard, the rate lanes, proposal monitoring and client messages.
 - `assets/`: the icon of the Slack app.
 - `examples/private/`: the expected layout of the private repository, with made-up values.
