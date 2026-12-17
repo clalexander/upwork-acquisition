@@ -76,6 +76,7 @@ function setup({ known = row(), stories = [question] as Story[], mode = 'away' a
     answered: async () => (Object.assign(known, { status: 'answered', reply_type: 'on_upwork' }), [1]),
     open: async () => [{ ...known }],
     toJudge: async () => (known.status === 'new' ? { ...known } : undefined),
+    untold: async () => (known.status === 'waiting' && !known.alerted_at ? [{ id: 1 }] : []),
   };
   const upwork = {
     call: async (_: string, __: string, action: string, params: { room_id: string; message: string }) => {
@@ -89,7 +90,7 @@ function setup({ known = row(), stories = [question] as Story[], mode = 'away' a
   const settings = { current: { timezone: 'America/New_York', slack: quiet, messages: messageRules(mode) } };
   const policy = { reply: '', links: rules.links, evidenceIds: rules.evidenceIds, weeklyHours: null };
   const service = new Conversations({ clientMessages, applicationByLetter: async () => undefined, job: async () => undefined } as never, upwork as never, claude as never, policy as never, settings as never, { clientMessage: async () => void shown.push(known.status) } as never);
-  return { known, sent, added, shown, service };
+  return { known, sent, added, shown, service, settings };
 }
 
 test('an answer goes out once, however often it is sent', async () => {
@@ -142,6 +143,8 @@ test('the plan for an automatic message says when it goes out, or why none does'
   assert.match(never({ automatic_before: new Date('2026-01-10T02:00:00Z') }), /within the last day/);
   assert.ok('at' in plan({ automatic_before: new Date('2026-01-09T02:00:00Z') }));
   assert.ok(never({ away_at: alerted_at }) && never({ status: 'chris_answers' }));
+  // Nobody told Chris, so the time counts from when they would have been told: ten minutes after the message at 12:00.
+  assert.deepEqual(plan({ alerted_at: null }), { at: new Date('2026-01-10T12:30:00Z') });
 });
 
 test('a message that could not be sent comes back to Chris, and is never repeated without them', async () => {
@@ -164,8 +167,21 @@ test('only an urgent message that Chris left unanswered goes to Slack', async ()
   const answered = setup({ known: row({ status: 'new' }), stories: [{ id: 's3', from: 'chris', text: 'Yes' }, question] });
   await answered.service.judge();
   assert.equal(answered.known.status, 'answered');
-  const night = setup({ known: row({ status: 'new' }), quiet: ALWAYS_QUIET });
-  assert.deepEqual([await night.service.judge(), night.known.status, night.shown], [false, 'new', []]);
+  const off = setup({ known: row({ status: 'new' }), quiet: ALWAYS_QUIET, mode: 'none' });
+  assert.deepEqual([await off.service.judge(), off.known.status], [false, 'new']);
+});
+
+test('at night the client gets the away message, and Chris hears about it in the morning', async () => {
+  const t = setup({ known: row({ status: 'new', alerted_at: null, analysis: null, automatic: null }), quiet: ALWAYS_QUIET });
+  await t.service.judge();
+  assert.deepEqual([t.known.status, t.known.alerted_at], ['waiting', null]);
+  assert.equal(await t.service.answerAlone(), true);
+  assert.match(t.sent[0].message, /^\[This is an automatic message/);
+  assert.equal(await t.service.tell(), false);
+  t.settings.current.slack = NEVER_QUIET;
+  assert.equal(await t.service.tell(), true);
+  assert.ok(t.known.alerted_at && t.known.away_at);
+  assert.deepEqual([t.known.status, await t.service.tell(), await t.service.answerAlone(), t.sent.length], ['waiting', false, false, 1]);
 });
 
 test('the message keeps to what Slack accepts, in every state', () => {

@@ -340,6 +340,7 @@ export class SlackInterface implements Notifier {
 
   // Messages from clients
 
+  /** Draws the message of a client, and posts it when it is new. One of the night is not posted before Chris is told. */
   async clientMessage(id: number, { told }: { told?: string } = {}): Promise<void> {
     const { store, settings } = this.services;
     const { messages } = store;
@@ -348,6 +349,7 @@ export class SlackInterface implements Notifier {
     const key = roomKey(room);
     await this.outbox.inTurn(key, async () => {
       const message = (await store.clientMessages.get(id))!;
+      if (!message.alerted_at) return;
       const current = await messages.current(key);
       const known = current?.content.id === id ? current : undefined;
       const open = message.status === 'waiting' || message.status === 'chris_answers' || message.status === 'sending';
@@ -355,10 +357,10 @@ export class SlackInterface implements Notifier {
       if (known) {
         await this.outbox.update(known, title, blocks);
         await messages.change(known, { status: open ? 'open' : 'done', text: clientMessageText(message) });
-      } else if (message.status === 'waiting') {
+      } else if (message.status === 'waiting' || (message.status === 'answered' && isAutomatic(message.reply_type))) {
         const sent = await this.outbox.send(title, blocks);
         if (current) await messages.change(current, { status: 'replaced' });
-        await messages.add({ ...sent, type: 'client_message', key, job_id: message.job_id, proposal_id: null, purpose: null, urgency: 'now', text: clientMessageText(message), content: { id }, status: 'open' });
+        await messages.add({ ...sent, type: 'client_message', key, job_id: message.job_id, proposal_id: null, purpose: null, urgency: 'now', text: clientMessageText(message), content: { id }, status: open ? 'open' : 'done' });
         if (current) await this.outbox.shrink(current, `An earlier message from ${message.client}`, sent);
       }
       const thread = (await messages.current(key))?.ts;

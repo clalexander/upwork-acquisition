@@ -91,10 +91,15 @@ export class Conversations {
     return (await this.look({ id: m.room_id, type: m.room_type, name: m.client }))?.id === m.story_id;
   }
 
-  /** Judges one message that Chris has not answered on Upwork in time. Only an urgent one goes to Slack, and none at night. */
+  /**
+   * Judges one message that Chris has not answered on Upwork in time. Only an urgent one goes to Slack. At night it is
+   * judged for the away message alone, and Slack has to wait for the morning.
+   */
   judge = async (): Promise<boolean> => {
-    if (isQuiet(this.settings.current)) return false;
-    const message = await this.messages.toJudge(this.settings.current.messages.unanswered_minutes);
+    const { messages: rules } = this.settings.current;
+    const night = isQuiet(this.settings.current);
+    if (night && rules.automatic_reply === 'none') return false;
+    const message = await this.messages.toJudge(rules.unanswered_minutes);
     if (!message) return false;
     let analysis: ClientReply | null = null;
     try {
@@ -122,7 +127,16 @@ export class Conversations {
     }
     const automatic = analysis && automaticReplies(analysis, clientText(message), { links: this.policy.links, evidenceIds: this.policy.evidenceIds });
     if (automatic && automatic.problems.length > 0) log('automatic_reply_changed', { id: message.id, problems: automatic.problems });
-    if (await this.messages.change(message.id, ['new'], { status: 'waiting', analysis, automatic, alerted_at: new Date() })) await this.notifier.clientMessage(message.id);
+    if (await this.messages.change(message.id, ['new'], { status: 'waiting', analysis, automatic, alerted_at: night ? null : new Date() })) await this.notifier.clientMessage(message.id);
+    return true;
+  };
+
+  /** Brings the urgent messages of the night to Slack in the morning, with what the client got meanwhile. */
+  tell = async (): Promise<boolean> => {
+    if (isQuiet(this.settings.current)) return false;
+    const [message] = await this.messages.untold();
+    if (!message) return false;
+    if (await this.messages.change(message.id, ['waiting', 'answered'], { alerted_at: new Date() })) await this.notifier.clientMessage(message.id);
     return true;
   };
 
@@ -145,7 +159,7 @@ export class Conversations {
     return value;
   }
 
-  /** Answers one urgent message that Chris left alone in Slack as well, when the settings allow it. */
+  /** Answers one urgent message that Chris left alone in Slack as well, or that came at night, when the settings allow it. */
   answerAlone = async (): Promise<boolean> => {
     const rules = this.settings.current.messages;
     const message = (await this.messages.open()).find((m) => {
@@ -229,7 +243,7 @@ export class Conversations {
     if (!analysis) throw new Error('This message was not analyzed. Chris can write the answer with the button on it.');
     const own = { label: 'As you said', when: 'What you asked for here.', message: text };
     const options = [own, ...analysis.options.filter((o) => o.label !== own.label)].slice(0, 3);
-    if (!(await this.messages.change(id, ['waiting', 'later', 'chris_answers'], { status: 'waiting', held: true, analysis: { ...analysis, options }, result: null }))) return NOT_OPEN[message.status] ?? 'It is not open any more.';
+    if (!(await this.messages.change(id, ['waiting', 'later', 'chris_answers'], { status: 'waiting', held: true, analysis: { ...analysis, options }, alerted_at: message.alerted_at ?? new Date(), result: null }))) return NOT_OPEN[message.status] ?? 'It is not open any more.';
     await this.notifier.clientMessage(id);
     return 'The answer is on the message as the first option. Nothing is sent until Chris taps it and sends it.';
   }

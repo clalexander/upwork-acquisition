@@ -9,7 +9,8 @@ import { FileOAuthProvider, UPWORK_MCP_URL } from './oauth.ts';
 import { callGroup, callsToday, untilReset, type DailyCalls } from './quota.ts';
 
 export type Json = Record<string, any>;
-export type UpworkErrorType = 'auth' | 'throttled' | 'rejected' | 'network';
+/** `restricted`: Upwork limits the account itself, which only Chris can resolve there. */
+export type UpworkErrorType = 'auth' | 'throttled' | 'restricted' | 'rejected' | 'network';
 
 export class UpworkError extends Error {
   readonly type: UpworkErrorType;
@@ -90,7 +91,8 @@ export class UpworkGateway {
     } catch (thrown) {
       const error = asUpworkError(thrown);
       if (error.type === 'auth' || error.type === 'network') this.disconnect();
-      const wait = error.type === 'throttled' ? this.gate.throttled(limited, error.retryAfterMs) : 0;
+      const backsOff = error.type === 'throttled' || (error.type === 'restricted' && lane !== 'interactive');
+      const wait = backsOff ? this.gate.throttled(limited, error.retryAfterMs) : 0;
       log('upwork_error', { lane, tool, action, type: error.type, message: error.message.slice(0, 500), wait_ms: wait });
       await this.audit(lane, tool, action, started, error.type, error.message.slice(0, 500), error.body?.trace_id ?? null);
       throw new UpworkError(error.type, error.message, wait, error.body);
@@ -130,6 +132,9 @@ export class UpworkGateway {
 }
 
 const THROTTLE = /JOB_BROWSE_COOLDOWN|rate.?limit|throttl|too many requests|\b429\b/i;
+/** Such as "your access to search is restricted". Upwork says that this comes from the account and not from its MCP server. */
+const RESTRICTED = /\b(?:access|account|search)\b[^.]{0,60}\brestricted\b|\brestricted\b[^.]{0,40}\b(?:access|account|search)\b/i;
+const HOUR_MS = 3_600_000;
 
 /**
  * Returns the body of a tool result or throws. For job pages, Upwork answers PERMISSION both to a private job and to an
@@ -148,6 +153,7 @@ export function parseResult(result: Json, opensJob = false): Json {
   const failed = result.isError || !body || body.error || (body.status && /^(error|failed|denied|forbidden)$/i.test(body.status));
   if (!failed) return body!;
   if (THROTTLE.test(text) || (opensJob && body?.error_code === 'PERMISSION')) throw new UpworkError('throttled', text, statedWait(text), body);
+  if (RESTRICTED.test(text)) throw new UpworkError('restricted', text, Math.max(HOUR_MS, statedWait(text)), body);
   throw new UpworkError('rejected', String(body?.error?.message ?? body?.message ?? body?.reason ?? text) || 'Upwork returned no details', 0, body);
 }
 
@@ -159,8 +165,11 @@ function asUpworkError(error: unknown): UpworkError {
   return new UpworkError('network', message);
 }
 
-function statedWait(text: string): number {
-  const match = /(\d+)\s*(second|sec|s|minute|min|m)\b/i.exec(text) ?? /retry_after(?:_seconds)?"?\s*[:=]\s*(\d+)/i.exec(text);
+/** How long Upwork asks to wait, in milliseconds; 0 when it does not say. */
+export function statedWait(text: string): number {
+  const field = /retry.?after(?:_seconds)?"?\s*[:=]\s*"?(\d+)/i.exec(text);
+  if (field) return Number(field[1]) * 1000;
+  const match = /(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/i.exec(text);
   if (!match) return 0;
-  return Number(match[1]) * (match[2]?.toLowerCase().startsWith('m') ? 60_000 : 1000);
+  return Number(match[1]) * { s: 1000, m: 60_000, h: HOUR_MS }[match[2][0].toLowerCase() as 's' | 'm' | 'h'];
 }

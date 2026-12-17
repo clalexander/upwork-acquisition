@@ -63,8 +63,8 @@ monitor:
   older_minutes: 720
   max_age_days: 30
   looks_per_day: 300
-# An urgent message goes to Slack after `unanswered_minutes`, but never in the quiet hours below. `automatic_reply` is none, away or answer: what a
-# client gets when you do not react there for `automatic_after_minutes` either.
+# An urgent message goes to Slack after `unanswered_minutes`, which in the quiet hours below waits for the morning. `automatic_reply` is none,
+# away or answer: what a client gets when you do not react for `automatic_after_minutes` either, at night as well as by day.
 messages:
   unanswered_minutes: 20
   max_age_hours: 48

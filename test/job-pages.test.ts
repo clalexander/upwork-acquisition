@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { JobRow } from '../src/store.ts';
-import { parseResult, UpworkError } from '../src/upwork/gateway.ts';
+import { parseResult, statedWait, UpworkError } from '../src/upwork/gateway.ts';
 import { Analysis } from '../src/workflows/analysis.ts';
 import { JobWork } from '../src/workflows/job-work.ts';
 
@@ -21,6 +21,12 @@ const typeOf = (opensJob: boolean) => {
 test('a refused job page is a limit, and any other missing permission is a real refusal', () => {
   assert.equal(typeOf(true), 'throttled');
   assert.equal(typeOf(false), 'rejected');
+});
+
+test('a restricted account is neither a limit nor a refusal, and a stated wait is taken as it stands', () => {
+  const answer = { isError: true, content: [{ text: 'Your access to search is restricted. Visit your account health hub.' }] };
+  assert.throws(() => parseResult(answer), (error: UpworkError) => error.type === 'restricted' && error.retryAfterMs === 3_600_000);
+  assert.deepEqual(['{"retry_after_seconds": 90}', 'Try again in 5 minutes.', 'Try again in 2 hours', 'Too many requests'].map(statedWait), [90_000, 300_000, 7_200_000, 0]);
 });
 
 async function detail(job: Partial<JobRow>, cooldown: number) {

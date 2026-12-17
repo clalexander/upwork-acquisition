@@ -89,6 +89,9 @@ const runner = new Runner(sql);
 async function readFailed(source: Source, error: unknown, lastSuccess: Date | null, minutes: number): Promise<void> {
   const text = errorText(error).slice(0, 500);
   if (error instanceof UpworkError && error.type === 'auth') await slack.alert('upwork_auth', text, { urgency: 'now' });
+  else if (error instanceof UpworkError && error.type === 'restricted') {
+    await slack.alert('upwork_restricted', `Upwork restricts your account, so I cannot read ${source} at the moment. I try again every hour. The account health hub on Upwork shows why, and what to do.\n_${text}_`, { urgency: 'now' });
+  }
   else if (lastSuccess && Date.now() - lastSuccess.getTime() > (minutes + 30) * 60_000) {
     await slack.alert(`stalled:${source}`, `Reading ${source} from Upwork has failed since ${lastSuccess.toISOString()}: ${text}`);
   }
@@ -100,6 +103,8 @@ function poll(source: Source, tick: () => Promise<void>): Promise<void> {
     await tick();
     await slack.resolve('upwork_auth');
     await slack.resolve(`stalled:${source}`);
+    // Only a search that works again proves that the restriction is over.
+    if (source === 'market') await slack.resolve('upwork_restricted');
   };
   return runner.poll(source, minutes, read, (error, lastSuccess, wait) => readFailed(source, error, lastSuccess, wait));
 }
@@ -214,6 +219,7 @@ const running = Promise.all([
   runner.work('proposals', 'advise', proposals.advise),
   // Messages: brings clients who wait for an answer to Chris.
   poll('messages', conversations.read),
+  runner.work('messages', 'tell', conversations.tell),
   runner.work('messages', 'judge', conversations.judge),
   runner.work('messages', 'answer_alone', conversations.answerAlone),
   // Chris's messages, which no pause stops.

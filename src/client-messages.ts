@@ -3,7 +3,7 @@ import type { Sql } from './db.ts';
 import type { AutomaticReplies } from './policy/client-replies.ts';
 import type { RoomMessage } from './upwork/parse.ts';
 
-/** `waiting`: Chris was told in Slack. `later`: needs an answer, but is not urgent. `replaced`: the client wrote again. */
+/** `waiting`: urgent, and Chris is told in Slack. `later`: needs an answer, but is not urgent. `replaced`: the client wrote again. */
 export type ClientMessageStatus = 'new' | 'waiting' | 'later' | 'chris_answers' | 'sending' | 'answered' | 'no_reply_needed' | 'replaced';
 /** Who answered: Chris from Slack, Chris on Upwork, or the service on its own. */
 export type ReplyType = 'chris' | 'on_upwork' | 'automatic_answer' | 'automatic_away';
@@ -32,6 +32,7 @@ export interface ClientMessageRow {
   automatic: AutomaticReplies | null;
   /** Chris reacted in Slack, so nothing goes out on its own any more. */
   held: boolean;
+  /** When the message came to Slack. Null for one of the night that Chris does not know about yet. */
   alerted_at: Date | null;
   reply: string | null;
   reply_type: ReplyType | null;
@@ -70,6 +71,12 @@ export class ClientMessages {
   /** All that still need an answer, newest first. */
   async open(): Promise<ClientMessageRow[]> {
     return this.sql<ClientMessageRow[]>`select m.*, ${this.automaticBefore()} from client_message m where status in ${this.sql(OPEN)} order by received_at desc`;
+  }
+
+  /** What came up at night, and has not been in Slack yet, oldest first. */
+  async untold(): Promise<{ id: number }[]> {
+    return this.sql<{ id: number }[]>`
+      select id from client_message where alerted_at is null and (status = 'waiting' or (status = 'answered' and reply_type = 'automatic_answer')) order by received_at`;
   }
 
   /** Saves an unanswered message. An earlier one of the same room is settled by it, because an answer now has to cover both. */
