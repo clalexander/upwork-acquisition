@@ -1,4 +1,6 @@
 import type { ClientReply } from '../claude/schemas.ts';
+import type { ClientMessageRow } from '../client-messages.ts';
+import type { Settings } from '../settings.ts';
 import { missingParts, unknownLinks } from './draft-checks.ts';
 
 /** What may go out without Chris: an answer when it is safe, and an away message always. */
@@ -13,7 +15,11 @@ export const AUTOMATIC_MODES = ['none', 'away', 'answer'] as const;
 export type AutomaticMode = (typeof AUTOMATIC_MODES)[number];
 
 /** Upwork requires an agent that writes by itself to say so at the start (API & MCP Terms, 9.7). */
-const DISCLOSURE = "This is an automatic message from Chris's AI assistant.";
+const DISCLOSURE = "[This is an automatic message from Chris's AI assistant.]";
+/** Upwork may change quotes or brackets on the way. */
+const DISCLOSED = /^\W*This is an automatic message from Chris.{0,8}s AI assistant/;
+/** Whether a message in a room was sent by this service on its own. It does not count as an answer of Chris. */
+export const isDisclosed = (text: string): boolean => DISCLOSED.test(text);
 const PLAIN_AWAY = 'Thank you for your message. I have let Chris know about it, and Chris will answer you personally as soon as possible.';
 const MAX_LENGTH = 900;
 
@@ -56,6 +62,21 @@ export function automaticReplies({ automatic }: Pick<ClientReply, 'automatic'>, 
     away: signed(passes('away', away) ? away : PLAIN_AWAY),
     problems,
   };
+}
+
+/** A client gets one automatic message in this time at most. */
+const ONCE_PER_MS = 24 * 3_600_000;
+
+/** When something goes out without Chris, or why nothing does. */
+export function automaticPlan(m: Pick<ClientMessageRow, 'status' | 'automatic' | 'held' | 'room_type' | 'alerted_at' | 'away_at' | 'automatic_before'>, rules: Settings['messages']): { at: Date } | { never: string } {
+  if (m.held) return { never: 'You are on it, so I send nothing on my own.' };
+  if (m.status !== 'waiting' || m.away_at || !m.alerted_at) return { never: 'Nothing goes out for this message any more.' };
+  if (rules.automatic_reply === 'none') return { never: 'Automatic messages are switched off.' };
+  if (!m.automatic) return { never: 'I could not read what this is about, so I send nothing on my own.' };
+  if (m.room_type === 'GROUP') return { never: 'Several people are in this conversation, so I send nothing on my own.' };
+  const at = new Date(m.alerted_at.getTime() + rules.automatic_after_minutes * 60_000);
+  if (m.automatic_before && at.getTime() - m.automatic_before.getTime() < ONCE_PER_MS) return { never: 'This client got an automatic message within the last day, so I send no other one.' };
+  return { at };
 }
 
 /** What would go out, for the mode that is set. */

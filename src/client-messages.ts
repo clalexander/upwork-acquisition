@@ -36,13 +36,17 @@ export interface ClientMessageRow {
   reply: string | null;
   reply_type: ReplyType | null;
   replied_at: Date | null;
+  /** When an away message went out. The message stays open, because the client still waits for Chris. */
+  away_at: Date | null;
+  /** When the client last got an automatic message for an earlier message of this room. */
+  automatic_before: Date | null;
   /** What happened last, for the message in Slack. */
   result: string | null;
   attempts: number;
   retry_at: Date | null;
 }
 
-type Patch = Partial<Omit<ClientMessageRow, 'id' | 'room_id' | 'story_id' | 'thread'>>;
+type Patch = Partial<Omit<ClientMessageRow, 'id' | 'room_id' | 'story_id' | 'thread' | 'automatic_before'>>;
 
 /** The messages of clients that wait, or waited, for an answer. */
 export class ClientMessages {
@@ -53,13 +57,19 @@ export class ClientMessages {
   }
 
   async get(id: number): Promise<ClientMessageRow | undefined> {
-    const [row] = await this.sql<ClientMessageRow[]>`select * from client_message where id = ${id}`;
+    const [row] = await this.sql<ClientMessageRow[]>`select m.*, ${this.automaticBefore()} from client_message m where id = ${id}`;
     return row;
+  }
+
+  private automaticBefore() {
+    return this.sql`(
+      select max(greatest(o.away_at, case when o.reply_type = 'automatic_answer' then o.replied_at end))
+      from client_message o where o.room_id = m.room_id and o.id < m.id) as automatic_before`;
   }
 
   /** All that still need an answer, newest first. */
   async open(): Promise<ClientMessageRow[]> {
-    return this.sql<ClientMessageRow[]>`select * from client_message where status in ${this.sql(OPEN)} order by received_at desc`;
+    return this.sql<ClientMessageRow[]>`select m.*, ${this.automaticBefore()} from client_message m where status in ${this.sql(OPEN)} order by received_at desc`;
   }
 
   /** Saves an unanswered message. An earlier one of the same room is settled by it, because an answer now has to cover both. */
@@ -91,19 +101,8 @@ export class ClientMessages {
   /** The oldest one that nobody has looked at and that has waited long enough. */
   async toJudge(unansweredMinutes: number): Promise<ClientMessageRow | undefined> {
     const [row] = await this.sql<ClientMessageRow[]>`
-      select * from client_message where status = 'new' and received_at <= now() - ${`${unansweredMinutes} minutes`}::interval
+      select m.*, ${this.automaticBefore()} from client_message m where status = 'new' and received_at <= now() - ${`${unansweredMinutes} minutes`}::interval
         and (retry_at is null or retry_at <= now()) order by received_at limit 1`;
-    return row;
-  }
-
-  /** The oldest one that Chris left alone for too long. A room gets one automatic message a day, and a group none. */
-  async toAnswer(afterMinutes: number): Promise<ClientMessageRow | undefined> {
-    const [row] = await this.sql<ClientMessageRow[]>`
-      select * from client_message m where status = 'waiting' and not held and automatic is not null and room_type is distinct from 'GROUP'
-        and alerted_at <= now() - ${`${afterMinutes} minutes`}::interval
-        and not exists (
-          select 1 from client_message o where o.room_id = m.room_id and o.reply_type in ('automatic_answer', 'automatic_away') and o.replied_at > now() - interval '24 hours')
-      order by alerted_at limit 1`;
     return row;
   }
 

@@ -4,9 +4,9 @@ import { trusted, untrusted } from '../claude/prompt.ts';
 import { ClientReplySchema, type ClientReply } from '../claude/schemas.ts';
 import { isAutomatic, type ClientMessageRow, type ClientMessageStatus, type ReplyType } from '../client-messages.ts';
 import { errorText, getValue, log, setValue } from '../db.ts';
-import { automaticReplies, automaticText } from '../policy/client-replies.ts';
+import { automaticPlan, automaticReplies, automaticText, isDisclosed } from '../policy/client-replies.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
-import { localTime, type SettingsStore } from '../settings.ts';
+import { isQuiet, localTime, type SettingsStore } from '../settings.ts';
 import type { Store } from '../store.ts';
 import { UpworkError, type UpworkGateway } from '../upwork/gateway.ts';
 import { parseRoomMessages, parseRooms, type Room, type RoomMessage } from '../upwork/parse.ts';
@@ -59,10 +59,11 @@ export class Conversations {
     await this.messages.forget();
   };
 
-  /** The messages of a room, oldest first, without Upwork's own notes at the end. */
+  /** The messages of a room, oldest first, and the last word of a person in it. */
   private async roomMessages(roomId: string): Promise<{ all: RoomMessage[]; last: RoomMessage | undefined }> {
-    const all = parseRoomMessages(await this.upwork.call('account', 'get_messages', 'list_messages', { room_id: roomId, limit: ROOM_MESSAGES }));
-    return { all, last: all.findLast((m) => m.author !== 'system') };
+    const all = parseRoomMessages(await this.upwork.call('account', 'get_messages', 'list_messages', { room_id: roomId, limit: ROOM_MESSAGES }))
+      .map((m): RoomMessage => (m.author === 'chris' && isDisclosed(m.text) ? { ...m, author: 'assistant' } : m));
+    return { all, last: all.findLast((m) => m.author !== 'system' && m.author !== 'assistant') };
   }
 
   /** Stores the newest message of a room when the client waits for an answer, or settles what was open there. */
@@ -90,8 +91,9 @@ export class Conversations {
     return (await this.look({ id: m.room_id, type: m.room_type, name: m.client }))?.id === m.story_id;
   }
 
-  /** Judges one message that Chris has not answered on Upwork in time. Only an urgent one goes to Slack. */
+  /** Judges one message that Chris has not answered on Upwork in time. Only an urgent one goes to Slack, and none at night. */
   judge = async (): Promise<boolean> => {
+    if (isQuiet(this.settings.current)) return false;
     const message = await this.messages.toJudge(this.settings.current.messages.unanswered_minutes);
     if (!message) return false;
     let analysis: ClientReply | null = null;
@@ -145,11 +147,13 @@ export class Conversations {
 
   /** Answers one urgent message that Chris left alone in Slack as well, when the settings allow it. */
   answerAlone = async (): Promise<boolean> => {
-    const { automatic_reply: mode, automatic_after_minutes } = this.settings.current.messages;
-    if (mode === 'none') return false;
-    const message = await this.messages.toAnswer(automatic_after_minutes);
+    const rules = this.settings.current.messages;
+    const message = (await this.messages.open()).find((m) => {
+      const plan = automaticPlan(m, rules);
+      return 'at' in plan && plan.at.getTime() <= Date.now();
+    });
     if (!message) return false;
-    const { type, text } = automaticText(message.automatic!, mode);
+    const { type, text } = automaticText(message.automatic!, rules.automatic_reply);
     const result = await this.send(message.id, text, type);
     await this.notifier.clientMessage(message.id, { told: result });
     return true;
@@ -185,16 +189,24 @@ export class Conversations {
         return result;
       }
     }
-    await this.messages.change(id, ['sending', 'answered', 'replaced'], { status: 'answered', reply: text, reply_type: type, replied_at: new Date() });
     log('reply_sent', { id, type });
+    const now = new Date();
+    if (type === 'automatic_away') {
+      const sent = { away_at: now, reply: null, reply_type: null };
+      // It stays open for Chris, unless the room went on while this was sent.
+      if (!(await this.messages.change(id, ['sending'], { ...sent, status: 'waiting' }))) await this.messages.change(id, ['answered', 'replaced'], { away_at: now });
+      return 'You did not react, so the client got the away message. They still wait for your own answer.';
+    }
+    await this.messages.change(id, ['sending', 'answered', 'replaced'], { status: 'answered', reply: text, reply_type: type, replied_at: now });
     return isAutomatic(type) ? 'You did not react, so I answered the client.' : 'Your answer is sent.';
   }
 
   /** After a lost reply: whether the message is in the room. Null when that cannot be read either. */
   private async arrived({ room_id }: ClientMessageRow, text: string): Promise<boolean | null> {
     try {
-      const { last } = await this.roomMessages(room_id);
-      return last?.author === 'chris' && last.text.slice(0, 80) === text.trim().slice(0, 80);
+      const { all } = await this.roomMessages(room_id);
+      const last = all.findLast((m) => m.author !== 'system');
+      return (last?.author === 'chris' || last?.author === 'assistant') && last.text.slice(0, 80) === text.trim().slice(0, 80);
     } catch {
       return null;
     }

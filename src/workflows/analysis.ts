@@ -197,7 +197,7 @@ export class Analysis implements DraftEditor {
 
   /**
    * A cheap model rates every job first, from the search result where that has the whole text. Only a job that could pass
-   * is opened at Upwork and gets the full assessment, which costs thirty times as much.
+   * is opened at Upwork and gets the full assessment, which costs many times as much.
    */
   assess = (forChris = false): Promise<boolean> =>
     this.next('assess_queued', forChris, async (job) => {
@@ -350,18 +350,25 @@ export class Analysis implements DraftEditor {
     });
 
   notify = async (): Promise<boolean> => {
-    const quiet = isQuiet(this.settings.current);
-    const urgent = this.settings.current.policy.boost_threshold;
-    const jobs = await this.store.waiting('notify_queued', 20);
-    const job = jobs.find(
-      (j) => !quiet || j.notified_at || j.priority >= REQUESTED_PRIORITY || (j.disposition !== 'conditional_apply' && (j.score ?? 0) >= urgent),
-    );
+    let job: JobRow | undefined;
+    for (const candidate of await this.store.waiting('notify_queued', 20)) {
+      if (!(await this.mayTell(candidate))) continue;
+      job = candidate;
+      break;
+    }
     if (!job) return false;
     return this.attempt([job], async () => {
       await this.notifier.ready(job.id);
       await this.finish(job, 'awaiting_user', { notified_at: job.notified_at ?? new Date() });
     });
   };
+
+  /** At night Chris only hears about a job that they asked for or worked on. A new invitation waits for the morning like any other news. */
+  private async mayTell(job: JobRow): Promise<boolean> {
+    if (!isQuiet(this.settings.current)) return true;
+    if (!job.notified_at && !isRequested(job)) return false;
+    return !job.invitation_uid || Boolean((await this.store.shownOnCard(job.id))?.invited);
+  }
 
   /** Applies changed settings to open and recently skipped jobs without asking Claude again (LOOP-008). */
   async reevaluate(): Promise<{ opened: number; changed: number; skipped: number }> {
@@ -488,7 +495,7 @@ export class Analysis implements DraftEditor {
   /** Closes a job that cannot go on, and says so on its card when Chris knows it. */
   private async drop(job: JobRow, disposition: 'already_applied' | 'closed', reason: string): Promise<void> {
     await this.store.close(job, disposition, reason);
-    if (job.notified_at || job.priority >= REQUESTED_PRIORITY) await this.notifier.card(job.id);
+    if ((job.notified_at || isRequested(job)) && (await this.mayTell(job))) await this.notifier.card(job.id);
   }
 
   /** What Chris has asked for beyond this job, so that no step notes it twice. */
@@ -522,7 +529,7 @@ export class Analysis implements DraftEditor {
   async watch(): Promise<void> {
     for (const job of await this.store.stuck(STUCK_MINUTES)) {
       const standstill = `${job.id}:${job.turn}:${job.stage}`;
-      if (this.reported.has(standstill)) continue;
+      if (this.reported.has(standstill) || !(await this.mayTell(job))) continue;
       this.reported.add(standstill);
       const paused = (await pausedWorkflows(this.store.sql)).includes('analysis');
       const where = job.stage.replaceAll('_', ' ');

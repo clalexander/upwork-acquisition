@@ -154,6 +154,8 @@ export class Proposals {
    * so the first sign of activity goes straight to Chris without waiting for advice.
    */
   private async offerPlannedBoost(application: ApplicationRow, job: JobRow, state: ProposalState, signs: string[]): Promise<boolean> {
+    // At night nobody could act on it. The advice of the morning takes up what happened.
+    if (isQuiet(this.settings.current)) return false;
     const facts = await this.store.boostCase(application, job);
     const plan = boostPlan(job, application.strategy?.bidding ?? null, facts.balance, 0, this.settings.current);
     if (plan.timing !== 'when_client_active' || plan.limit <= 0) return false;

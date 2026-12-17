@@ -8,7 +8,10 @@ export const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', 
 /** For text of our own that may quote a client: formatting stays, mentions and links do not work. */
 export const escapeText = (s: string) => s.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 export const words = (s: string) => s.replaceAll('_', ' ');
-export const usd = (n: number) => `$${n.toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 })}`;
+export const usd = (n: number) => {
+  const digits = Math.abs(n) >= 1000 || Number.isInteger(n) ? 0 : 2;
+  return `$${n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+};
 export const bullets = (items: string[]) => items.map((i) => `• ${escape(i)}`).join('\n');
 export const slackTime = (d: Date) => `<!date^${Math.floor(d.getTime() / 1000)}^{time}|${d.toISOString()}>`;
 

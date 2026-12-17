@@ -7,7 +7,7 @@ import { jobUrgency, placeNews, PURPOSE_ASKS, type Urgency } from '../policy/att
 import { missingParts } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { funnel, listJobs, newestProposals, outstanding, periods, serviceState, statusText, summary, type JobList, type Outstanding } from '../report.ts';
-import type { Settings, SettingsStore } from '../settings.ts';
+import { isQuiet, type Settings, type SettingsStore } from '../settings.ts';
 import type { DraftRow, JobRow, PreviewRow, Store } from '../store.ts';
 import type { SubmissionService } from '../submission.ts';
 import { cut } from '../text.ts';
@@ -64,6 +64,16 @@ interface Outcome {
   detail?: string;
 }
 
+type AlertOptions = Parameters<Notifier['alert']>[2];
+interface HeldAlert {
+  text: string;
+  about?: AlertOptions;
+  /** When it came up, as an ISO time. */
+  at: string;
+}
+/** At night Chris still hears about problems for this long after they did something here, because those may concern it. */
+const AWAKE_MS = 30 * 60_000;
+
 /** Everything Chris sees and does. Only Chris's user ID can act; all other events are ignored. */
 export class SlackInterface implements Notifier {
   private readonly app: InstanceType<typeof bolt.App>;
@@ -76,6 +86,9 @@ export class SlackInterface implements Notifier {
   private readonly busy = new Map<string, string>();
   /** Cards that say "Needs you now", to take that back when it is no longer true. */
   private readonly urgentCards = new Set<string>();
+  /** Problems that came up at night, by their key. They are sent in the morning, unless they are over by then. */
+  private heldAlerts: Record<string, HeldAlert> = {};
+  private chrisActiveAt = 0;
   private homeList: JobList = 'newest';
   private services!: SlackServices;
 
@@ -88,6 +101,7 @@ export class SlackInterface implements Notifier {
 
   async start(services: SlackServices): Promise<void> {
     this.services = services;
+    this.heldAlerts = (await getValue<Record<string, HeldAlert>>(this.sql, 'held_alerts')) ?? {};
     this.register();
     await this.app.start();
     await this.open();
@@ -127,13 +141,31 @@ export class SlackInterface implements Notifier {
     await this.app.stop();
   }
 
-  alert(key: string, text: string, about?: { urgency?: Urgency; job_id?: string }): Promise<void> {
-    return this.outbox.alert(key, text, about);
+  async alert(key: string, text: string, about?: AlertOptions): Promise<void> {
+    const asleep = isQuiet(this.services.settings.current) && Date.now() - this.chrisActiveAt > AWAKE_MS;
+    if (!asleep) return this.outbox.alert(key, text, about);
+    if (this.heldAlerts[key]?.text === text) return;
+    this.heldAlerts[key] = { text, about, at: this.heldAlerts[key]?.at ?? new Date().toISOString() };
+    await setValue(this.sql, 'held_alerts', this.heldAlerts);
   }
 
   /** The problem behind an alert is over. */
-  resolve(key: string): Promise<void> {
-    return this.outbox.resolve(key);
+  async resolve(key: string): Promise<void> {
+    if (this.heldAlerts[key]) {
+      delete this.heldAlerts[key];
+      await setValue(this.sql, 'held_alerts', this.heldAlerts);
+    }
+    await this.outbox.resolve(key);
+  }
+
+  /** Sends in the morning what came up at night and is not over yet. */
+  private async sendHeldAlerts(): Promise<void> {
+    if (isQuiet(this.services.settings.current)) return;
+    for (const [key, { text, about, at }] of Object.entries(this.heldAlerts)) {
+      await this.outbox.alert(key, `${text}\n_This came up at ${slackTime(new Date(at))}, and waited for the morning._`, about);
+      delete this.heldAlerts[key];
+      await setValue(this.sql, 'held_alerts', this.heldAlerts);
+    }
   }
 
   async note(jobId: string, text: string, options: { mention?: boolean; replaced_draft?: number | undefined } = {}): Promise<void> {
@@ -199,8 +231,7 @@ export class SlackInterface implements Notifier {
   async ready(jobId: string): Promise<void> {
     const { store } = this.services;
     const [job, assessment, previous, draft] = await Promise.all([store.job(jobId), store.assessment(jobId), store.previousAssessment(jobId), store.draft(jobId)]);
-    const key = `card_versions:${jobId}`;
-    const shown = await getValue<{ assessment: number; draft: number; invited?: boolean }>(this.sql, key);
+    const shown = await store.shownOnCard(jobId);
     const assessed = shown !== undefined && assessment !== undefined && assessment.version > shown.assessment;
     const written = shown !== undefined && draft?.author === 'claude' && draft.version > shown.draft;
     let news: string | null = null;
@@ -219,7 +250,7 @@ export class SlackInterface implements Notifier {
       await this.repost(jobId);
     } else await this.card(jobId);
     if (news) await this.note(jobId, news, { mention: true, replaced_draft: written && shown!.draft > 0 ? shown!.draft : undefined });
-    await setValue(this.sql, key, { assessment: assessment?.version ?? 0, draft: draft?.version ?? 0, invited });
+    await store.saveShownOnCard(jobId, { assessment: assessment?.version ?? 0, draft: draft?.version ?? 0, invited });
   }
 
   async repost(jobId: string): Promise<void> {
@@ -331,7 +362,8 @@ export class SlackInterface implements Notifier {
         if (current) await this.outbox.shrink(current, `An earlier message from ${message.client}`, sent);
       }
       const thread = (await messages.current(key))?.ts;
-      if (told && thread) await this.outbox.reply(thread, told, { mention: isAutomatic(message.reply_type) || message.status === 'waiting' });
+      const wanted = isAutomatic(message.reply_type) || message.status === 'waiting';
+      if (told && thread) await this.outbox.reply(thread, told, { mention: wanted && !isQuiet(settings.current) });
     });
   }
 
@@ -493,6 +525,7 @@ export class SlackInterface implements Notifier {
   /** Keeps messages true: previews that ran out, boosts whose moment has passed, and urgency that is over. */
   async sweep(): Promise<void> {
     const { store, settings } = this.services;
+    await this.sendHeldAlerts();
     await this.expirePreviews();
     for (const message of await store.messages.waiting()) {
       if (message.purpose !== 'boost' || !message.proposal_id) continue;
@@ -534,7 +567,10 @@ export class SlackInterface implements Notifier {
     this.app.use(async ({ body, context, next }) => {
       const b = body as Record<string, any>;
       const actor = b.user?.id ?? b.user_id ?? b.event?.user ?? context.userId;
-      if (actor === this.userId) await next();
+      if (actor === this.userId) {
+        this.chrisActiveAt = Date.now();
+        await next();
+      }
       else if (b.type !== 'event_callback') log('slack_actor_rejected', { actor, type: b.type });
     });
     this.app.error(async (error) => log('slack_error', { error: errorText(error) }));

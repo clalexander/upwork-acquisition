@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ClientReply } from '../src/claude/schemas.ts';
 import type { ClientMessageRow, ClientMessageStatus } from '../src/client-messages.ts';
-import { automaticProblems, automaticReplies, automaticText } from '../src/policy/client-replies.ts';
+import { automaticPlan, automaticProblems, automaticReplies, automaticText } from '../src/policy/client-replies.ts';
 import { clientMessageBlocks, replyModal } from '../src/slack/client-message.ts';
 import { parseRoomMessages, parseRooms } from '../src/upwork/parse.ts';
 import { UpworkError } from '../src/upwork/gateway.ts';
@@ -39,7 +39,7 @@ test('an automatic message only repeats figures of the client, and never binds C
 test('every automatic message says what it is, and an unsafe one gives way to a plain one', () => {
   const replies = (patch: Partial<ClientReply['automatic']>) => automaticReplies({ automatic: { ...analysis.automatic, ...patch } }, question.text, rules);
   const safe = replies({ can_answer: true, answer: 'The code you asked about is public, thank you.', evidence_ids: ['E1'] });
-  for (const text of [safe.answer!, safe.away]) assert.match(text, /^This is an automatic message from Chris's AI assistant\./);
+  for (const text of [safe.answer!, safe.away]) assert.match(text, /^\[This is an automatic message from Chris's AI assistant\.\]\n/);
   assert.equal(automaticText(safe, 'answer').type, 'automatic_answer');
   assert.equal(automaticText(safe, 'away').type, 'automatic_away');
   assert.equal(replies({ can_answer: true, answer: 'The code you asked about is public, thank you.', evidence_ids: ['E9'] }).answer, null);
@@ -55,10 +55,14 @@ test('rooms and messages are read as Upwork sends them, oldest first', () => {
 const row = (patch: Partial<ClientMessageRow> = {}): ClientMessageRow => ({
   id: 1, room_id: 'r', story_id: 's2', room_type: 'INTERVIEW', client: 'Ada', job_id: null, topic: 'Faster checkout', received_at: new Date('2026-01-10T12:00:00Z'),
   thread: [{ id: 's2', at: '2026-01-10T12:00:00Z', author: 'client', name: 'Ada', text: question.text }], status: 'waiting', analysis, automatic: automaticReplies(analysis, question.text, rules),
-  held: false, alerted_at: new Date(), reply: null, reply_type: null, replied_at: null, result: null, attempts: 0, retry_at: null, ...patch,
+  held: false, alerted_at: new Date(Date.now() - 30 * 60_000), reply: null, reply_type: null, replied_at: null, away_at: null, automatic_before: null, result: null, attempts: 0, retry_at: null, ...patch,
 });
 
-function setup({ known = row(), stories = [question] as Story[], mode = 'answer' as 'none' | 'away' | 'answer', send = (): unknown => ({ status: 'ok' }) } = {}) {
+const messageRules = (automatic_reply: 'none' | 'away' | 'answer') => ({ unanswered_minutes: 10, max_age_hours: 72, automatic_reply, automatic_after_minutes: 20 });
+const NEVER_QUIET = { quiet_start_hour: 0, quiet_end_hour: 0 };
+const ALWAYS_QUIET = { quiet_start_hour: 0, quiet_end_hour: 24 };
+
+function setup({ known = row(), stories = [question] as Story[], mode = 'away' as 'none' | 'away' | 'answer', quiet = NEVER_QUIET, send = (): unknown => ({ status: 'ok' }) } = {}) {
   const sent: { room_id: string; message: string }[] = [];
   const added: string[] = [];
   const clientMessages = {
@@ -70,7 +74,7 @@ function setup({ known = row(), stories = [question] as Story[], mode = 'answer'
       known.status = 'replaced';
     },
     answered: async () => (Object.assign(known, { status: 'answered', reply_type: 'on_upwork' }), [1]),
-    toAnswer: async () => (known.status === 'waiting' && !known.held ? { ...known } : undefined),
+    open: async () => [{ ...known }],
     toJudge: async () => (known.status === 'new' ? { ...known } : undefined),
   };
   const upwork = {
@@ -82,7 +86,7 @@ function setup({ known = row(), stories = [question] as Story[], mode = 'answer'
   };
   const claude = { ask: async () => ({ value: analysis, trace: {} }), issues: { record: async () => {} } };
   const shown: ClientMessageStatus[] = [];
-  const settings = { current: { timezone: 'America/New_York', messages: { unanswered_minutes: 10, max_age_hours: 72, automatic_reply: mode, automatic_after_minutes: 60 } } };
+  const settings = { current: { timezone: 'America/New_York', slack: quiet, messages: messageRules(mode) } };
   const policy = { reply: '', links: rules.links, evidenceIds: rules.evidenceIds, weeklyHours: null };
   const service = new Conversations({ clientMessages, applicationByLetter: async () => undefined, job: async () => undefined } as never, upwork as never, claude as never, policy as never, settings as never, { clientMessage: async () => void shown.push(known.status) } as never);
   return { known, sent, added, shown, service };
@@ -113,7 +117,31 @@ test('without Chris, something only goes out when the settings allow it and Chri
   const on = setup();
   assert.equal(await on.service.answerAlone(), true);
   assert.equal(on.sent[0].message, on.known.automatic!.away);
-  assert.equal(on.known.reply_type, 'automatic_away');
+  assert.match(on.sent[0].message, /^\[This is an automatic message/);
+});
+
+test('after an away message the client still waits for Chris, who can answer as before', async () => {
+  const stories: Story[] = [question];
+  const t = setup({ stories, send: () => void stories.unshift({ id: 's3', from: 'chris', text: t.sent[0].message }) });
+  await t.service.answerAlone();
+  assert.deepEqual([t.known.status, t.known.held, t.known.reply], ['waiting', false, null]);
+  assert.ok(t.known.away_at);
+  assert.equal(await t.service.answerAlone(), false);
+  assert.equal(await t.service.send(1, 'Tuesday works.', 'chris'), 'Your answer is sent.');
+  assert.deepEqual([t.sent.length, t.known.status, t.known.reply_type], [2, 'answered', 'chris']);
+});
+
+test('the plan for an automatic message says when it goes out, or why none does', () => {
+  const alerted_at = new Date('2026-01-10T12:10:00Z');
+  const plan = (patch: Partial<ClientMessageRow>, mode: 'none' | 'away' = 'away') => automaticPlan(row({ alerted_at, ...patch }), messageRules(mode));
+  assert.deepEqual(plan({}), { at: new Date('2026-01-10T12:30:00Z') });
+  const never = (patch: Partial<ClientMessageRow>, mode?: 'none') => (plan(patch, mode) as { never: string }).never;
+  assert.match(never({}, 'none'), /switched off/);
+  assert.match(never({ held: true }), /You are on it/);
+  assert.match(never({ room_type: 'GROUP' }), /Several people/);
+  assert.match(never({ automatic_before: new Date('2026-01-10T02:00:00Z') }), /within the last day/);
+  assert.ok('at' in plan({ automatic_before: new Date('2026-01-09T02:00:00Z') }));
+  assert.ok(never({ away_at: alerted_at }) && never({ status: 'chris_answers' }));
 });
 
 test('a message that could not be sent comes back to Chris, and is never repeated without them', async () => {
@@ -136,13 +164,15 @@ test('only an urgent message that Chris left unanswered goes to Slack', async ()
   const answered = setup({ known: row({ status: 'new' }), stories: [{ id: 's3', from: 'chris', text: 'Yes' }, question] });
   await answered.service.judge();
   assert.equal(answered.known.status, 'answered');
+  const night = setup({ known: row({ status: 'new' }), quiet: ALWAYS_QUIET });
+  assert.deepEqual([await night.service.judge(), night.known.status, night.shown], [false, 'new', []]);
 });
 
 test('the message keeps to what Slack accepts, in every state', () => {
   const long = 'A long sentence about the work. '.repeat(200);
   const big = { ...analysis, options: [0, 1, 2].map((i) => ({ label: `Option ${i}`, when: long.slice(0, 200), message: long.slice(0, 2500) })) };
   for (const status of ['waiting', 'sending', 'chris_answers', 'answered', 'replaced'] as const) {
-    const blocks = clientMessageBlocks(row({ status, analysis: big, reply: status === 'answered' ? long : null, reply_type: 'automatic_away' }), { unanswered_minutes: 10, max_age_hours: 72, automatic_reply: 'away', automatic_after_minutes: 60 });
+    const blocks = clientMessageBlocks(row({ status, analysis: big, reply: status === 'answered' ? long : null, reply_type: 'chris', away_at: status === 'answered' ? new Date() : null }), messageRules('away'));
     assert.ok(JSON.stringify(blocks).length <= 13_000, status);
     const ids = blocks.filter((b) => b.type === 'actions').flatMap((b) => b.elements.map((e: { action_id: string }) => e.action_id));
     assert.equal(new Set(ids).size, ids.length);

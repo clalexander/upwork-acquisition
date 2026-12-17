@@ -275,11 +275,11 @@ export interface Room {
   last_activity: Date;
 }
 
-/** One message of a conversation. Upwork's own notes, such as about a changed contract, have the author `system`. */
+/** One message of a conversation. Upwork's own notes, such as about a changed contract, have the author `system`, and what this service sent on its own has `assistant`. */
 export interface RoomMessage {
   id: string;
   at: string;
-  author: 'chris' | 'client' | 'freelancer' | 'system';
+  author: 'chris' | 'client' | 'freelancer' | 'system' | 'assistant';
   name: string | null;
   text: string;
 }

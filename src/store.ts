@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { StepName } from './claude/gateway.ts';
 import type { Assessment, Draft, Review } from './claude/schemas.ts';
-import type { Sql } from './db.ts';
+import { getValue, setValue, type Sql } from './db.ts';
 import { ClientMessages } from './client-messages.ts';
 import { MessageLog, newsKey } from './messages.ts';
 import { jobStep, type NewsPlace, type Purpose } from './policy/attention.ts';
@@ -198,6 +198,13 @@ const AUCTION_LOOKS = 200;
 const json = (sql: Sql, value: unknown) => sql.json(value as never);
 /** Columns of a job that hold JSON. `facts` is left out, because it is never replaced. */
 const JOB_JSON: readonly (keyof JobRow)[] = ['summary', 'detail', 'submit_failure'];
+
+/** Which assessment and draft a card shows, and whether it says that the client invited Chris. */
+export interface CardVersions {
+  assessment: number;
+  draft: number;
+  invited?: boolean;
+}
 
 export class Store {
   readonly sql: Sql;
@@ -401,6 +408,15 @@ export class Store {
   async draft(jobId: string): Promise<DraftRow | undefined> {
     const [row] = await this.sql<DraftRow[]>`select * from draft where job_id = ${jobId} order by version desc limit 1`;
     return row;
+  }
+
+  /** What the card of a job showed when Chris was last told about it. */
+  async shownOnCard(jobId: string): Promise<CardVersions | undefined> {
+    return getValue<CardVersions>(this.sql, `card_versions:${jobId}`);
+  }
+
+  async saveShownOnCard(jobId: string, versions: CardVersions): Promise<void> {
+    await setValue(this.sql, `card_versions:${jobId}`, versions);
   }
 
   /** Whether a job gets a new letter after its assessment: Chris asked for one, or it has one that is now outdated. */
