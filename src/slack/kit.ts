@@ -107,9 +107,17 @@ export const timeCell = (d: Date): Cell => ({
 /** Shows `text` and sorts by `value`. */
 export const numberCell = (value: number, text: string): Cell => ({ block: { type: 'raw_number', value, text }, length: text.length });
 /** Only for sortable tables. */
+/** Separates a row's value from the name of its button's action. */
+export const ROW_VALUE = '~';
+/**
+ * A button in a table row. Its action ID names the row, because Slack wants action IDs unique within a block, and a table
+ * that sorts and pages its rows sent the value of another row when they were all the same (development note 15).
+ */
 export const buttonCell = (action_id: string, text: string, value: string): Cell => ({
-  block: { type: 'action_cell', element: button(action_id, text, value), fallback: rawText('-') }, length: text.length,
+  block: { type: 'action_cell', element: button(`${action_id}${ROW_VALUE}${value}`, text, value), fallback: rawText('-') }, length: text.length,
 });
+/** Matches the buttons of `buttonCell` with this action, in every row. */
+export const rowAction = (action_id: string): RegExp => new RegExp(`^${action_id}${ROW_VALUE}`);
 const cell = (c: Cell): Block => (typeof c === 'string' ? rawText(c) : Array.isArray(c) ? richText([tag(c)]) : c.block);
 const cellLength = (c: Cell): number => (typeof c === 'string' ? Math.min(c.length || 1, 220) : Array.isArray(c) ? c[0].length : c.length);
 

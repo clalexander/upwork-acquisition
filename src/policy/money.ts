@@ -1,5 +1,5 @@
 import type { Settings } from '../settings.ts';
-import { meetsMinimum } from './score.ts';
+import { lowestRate, meetsMinimum } from './score.ts';
 import type { BoostTiming, Strategy } from './strategy.ts';
 
 /** The most Connects a boost may cost for this job, never touching the reserve for base applications. */
@@ -75,11 +75,14 @@ export function effectiveRate(t: Terms): number {
 export function termProblems(t: Terms, policy: Settings['policy'], bounds: { min_rate?: number; max_rate?: number } = {}): string[] {
   const problems: string[] = [];
   const rate = effectiveRate(t);
+  // For a fixed price, the hours are a guess, so its rate only has to reach a share of each minimum (DEC-070).
+  const share = t.contract_type === 'fixed' ? policy.fixed_price_floor_share : 1;
+  const below = share < 1 ? ` (for a fixed price, ${Math.round(share * 100)}% of it)` : '';
   if (!(t.amount > 0)) return ['The amount must be above zero.'];
   if (!(t.expected_hours > 0)) problems.push('Expected hours are missing, so the effective rate cannot be checked.');
-  else if (rate < policy.rate_floor) problems.push(`The effective rate of $${rate.toFixed(0)}/h is below the rate floor.`);
+  else if (rate < lowestRate(t.contract_type, policy)) problems.push(`The effective rate of $${rate.toFixed(0)}/h is below the rate floor${below}.`);
   if (t.expected_hours > 0 && !meetsMinimum(t.expected_hours, rate, policy)) problems.push('The work is below the minimum engagement.');
-  if (bounds.min_rate && rate < bounds.min_rate) problems.push(`The effective rate is below this strategy's minimum of $${bounds.min_rate}/h.`);
+  if (bounds.min_rate && rate < bounds.min_rate * share) problems.push(`The effective rate is below this strategy's minimum of $${bounds.min_rate}/h${below}.`);
   if (bounds.max_rate && rate > bounds.max_rate) problems.push(`The effective rate is above this strategy's maximum of $${bounds.max_rate}/h.`);
   if (t.milestones.length > 0) {
     const total = t.milestones.reduce((sum, m) => sum + m.amount, 0);

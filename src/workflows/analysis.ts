@@ -8,19 +8,18 @@ import { heldRating, proposalsOnArrival, rateCompetition, type CompetitionRating
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { boostPlan, termProblems } from '../policy/money.ts';
-import { decide, isSampled, prefilter, underpaid, worthFullAssessment, type AssessmentInput, type Factor, type ScoredVerdict } from '../policy/score.ts';
+import { countedRatings, decide, isSampled, prefilter, underpaid, worthFullAssessment, type AssessmentInput, type Factor, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, policyAt, type Settings, type SettingsStore } from '../settings.ts';
 import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
-import { parseDetail, tierOf, withoutText } from '../upwork/parse.ts';
+import { parseDetail, tierOf, withoutText, type JobDetail } from '../upwork/parse.ts';
 import type { DraftEditor } from './job-actions.ts';
 import type { JobWork } from './job-work.ts';
 import type { Notifier } from './notifier.ts';
 import { pausedWorkflows } from './runner.ts';
 
-const DETAIL_FRESH_MS = 6 * 3_600_000;
 const TRIAGE_BATCH = 10;
 /** How many waiting jobs a step looks at to find one that no other step has. */
 const CANDIDATES = 10;
@@ -149,25 +148,13 @@ export class Analysis implements DraftEditor {
   };
 
   /**
-   * Opens the job page. Upwork only lets an account open a limited number, so this happens late and for few jobs,
-   * and while Upwork refuses, a job whose whole text is known goes on without it.
+   * Opens the job page of a job whose whole text is not known yet. Upwork only lets an account open a few a day, and Chris
+   * needs them for letters, so a job with its whole text from a search goes on without one (DEC-072).
    */
   detail = (forChris = false): Promise<boolean> =>
     this.next('detail_queued', forChris, async (job) => {
-      if (!job.detail_at || Date.now() - job.detail_at.getTime() > DETAIL_FRESH_MS) {
-        const response = await this.open(job);
-        if (!response) return void (await this.store.advance(job.id, 'detail_queued', 'assess_queued'));
-        const detail = parseDetail(response);
-        await this.store.observe(job.id, 'detail', 'get', response);
-        await this.store.patch(job.id, {
-          detail,
-          detail_at: new Date(),
-          client_id: detail.client_id,
-          contract_type: detail.contract_type ?? job.contract_type,
-          title: detail.title || job.title,
-          url: detail.url || job.url,
-          applied: detail.applied,
-        });
+      if (!hasFullText(job)) {
+        const detail = await this.keepPage(job, await this.open(job));
         if (detail.applied) return this.drop(job, 'already_applied', 'already applied');
         if (!detail.open) return this.drop(job, 'closed', 'the listing is closed');
         const excluded = await this.store.exclusionFor(job.summary, detail.client_id);
@@ -178,8 +165,40 @@ export class Analysis implements DraftEditor {
       await this.store.advance(job.id, 'detail_queued', 'assess_queued');
     });
 
-  /** The response for the job page, or null when Upwork refuses and the search result is enough to go on. */
-  private async open(job: JobRow): Promise<Json | null> {
+  /** Stores a job page that Upwork opened. */
+  private async keepPage(job: JobRow, response: Json): Promise<JobDetail> {
+    const detail = parseDetail(response);
+    await this.store.observe(job.id, 'detail', 'get', response);
+    await this.store.patch(job.id, {
+      detail,
+      detail_at: new Date(),
+      client_id: detail.client_id,
+      contract_type: detail.contract_type ?? job.contract_type,
+      title: detail.title || job.title,
+      url: detail.url || job.url,
+      applied: detail.applied,
+    });
+    return detail;
+  }
+
+  /**
+   * The job with its page, when Upwork opens it, for a letter that Chris asked for: the page names the client's questions.
+   * Without it the letter is written all the same, and the official preview shows the questions later (DEC-072).
+   */
+  private async withPage(job: JobRow): Promise<JobRow> {
+    if (job.detail || this.upwork.gate.cooldownLeft('detail') > 0) return job;
+    try {
+      const response = await this.upwork.call('interactive', 'find_jobs', 'get', { id: job.id });
+      return { ...job, detail: await this.keepPage(job, response) };
+    } catch (error) {
+      if (!(error instanceof UpworkError && (error.type === 'throttled' || error.type === 'rejected'))) throw error;
+      log('job_page_skipped', { job_id: job.id, step: 'draft', error: errorText(error).slice(0, 200) });
+      return job;
+    }
+  }
+
+  /** The response for the job page. While Upwork refuses, the job waits, and Chris hears of it when they asked for the job. */
+  private async open(job: JobRow): Promise<Json> {
     const wait = this.upwork.gate.cooldownLeft('detail');
     try {
       if (wait > 0) throw new UpworkError('throttled', 'Upwork is limiting how many job pages it opens.', wait);
@@ -187,7 +206,6 @@ export class Analysis implements DraftEditor {
       return await this.upwork.call(job.priority >= REQUESTED_PRIORITY ? 'interactive' : 'detail', 'find_jobs', 'get', { id: job.id });
     } catch (error) {
       if (!(error instanceof UpworkError && error.type === 'throttled')) throw error;
-      if (hasFullText(job)) return null;
       if (job.priority >= REQUESTED_PRIORITY) {
         await this.notifier.alert('job_pages', `Upwork is not opening job pages right now, so <${job.url}|${job.title}> has to wait. It is tried again by itself.`, { urgency: 'info', job_id: job.id });
       }
@@ -197,7 +215,7 @@ export class Analysis implements DraftEditor {
 
   /**
    * A cheap model rates every job first, from the search result where that has the whole text. Only a job that could pass
-   * is opened at Upwork and gets the full assessment, which costs many times as much.
+   * gets the full assessment, which costs many times as much. Its page is opened first only when the text is not whole.
    */
   assess = (forChris = false): Promise<boolean> =>
     this.next('assess_queued', forChris, async (job) => {
@@ -206,7 +224,7 @@ export class Analysis implements DraftEditor {
       let { ratings, verdict } = await this.rate(job, certain ? 'assess' : 'quick_assess');
       const policy = this.policyFor(job);
       if (!certain && (worthFullAssessment(ratings, policy) || isSampled(job.id, ratings, policy))) {
-        if (!job.detail) return void (await this.store.advance(job.id, 'assess_queued', 'detail_queued'));
+        if (!hasFullText(job)) return void (await this.store.advance(job.id, 'assess_queued', 'detail_queued'));
         ({ verdict } = await this.rate(job, 'assess'));
       }
       const patch = { disposition: verdict.disposition, score: verdict.score };
@@ -247,9 +265,10 @@ export class Analysis implements DraftEditor {
     const { value: judged } = await this.ask(step, job, AssessmentSchema, this.policy.assess, content);
     const output: Assessment = { ...judged, ratings: { ...judged.ratings, timing_competition: await this.competition(job) } };
     const input = scoreInput(job, output);
-    const verdict = decide(input, this.policyFor(job));
+    const policy = this.policyFor(job);
+    const verdict = decide(input, policy);
     await this.store.saveAssessment(job.id, step, output, verdict, this.settings.version);
-    return { ratings: input.ratings, verdict };
+    return { ratings: countedRatings(input, policy), verdict };
   }
 
   /** The bar for a job at the time of its assessment. A job that Chris knows, asked for or is invited to never meets the higher one of a weekend. */
@@ -270,7 +289,8 @@ export class Analysis implements DraftEditor {
   }
 
   draft = (forChris = false): Promise<boolean> =>
-    this.next('draft_queued', forChris, async (job) => {
+    this.next('draft_queued', forChris, async (queued) => {
+      const job = await this.withPage(queued);
       const assessment = (await this.store.assessment(job.id))!;
       const strategies = this.strategiesFor(job, assessment);
       const fixed = this.policy.strategies.find((s) => s.id === job.fixed_strategy_id);
@@ -380,7 +400,11 @@ export class Analysis implements DraftEditor {
     const result = { opened: 0, changed: 0, skipped: 0 };
     for (const job of jobs) {
       const { output, step, created_at } = (await this.store.assessment(job.id))!;
-      const verdict = decide(scoreInput(job, { ...output, ratings: { ...output.ratings, timing_competition: await this.competition(job) } }), this.policyFor(job, created_at));
+      const input = scoreInput(job, { ...output, ratings: { ...output.ratings, timing_competition: await this.competition(job) } });
+      const policy = this.policyFor(job, created_at);
+      const verdict = decide(input, policy);
+      // A job that only had the first pass gets the full one when it now reaches its bounds, as a new job would.
+      const reopens = verdict.disposition !== 'skip' || (step === 'quick_assess' && worthFullAssessment(countedRatings(input, policy), policy));
       const patch = { disposition: verdict.disposition, score: verdict.score };
       if (job.stage === 'awaiting_user' && verdict.disposition === 'skip' && !(await this.store.chrisDecides(job))) {
         await this.skip(job, patch, verdict.reason);
@@ -389,7 +413,7 @@ export class Analysis implements DraftEditor {
         await this.store.patch(job.id, patch);
         await this.notifier.card(job.id);
         result.changed++;
-      } else if (verdict.disposition !== 'skip' && job.stage === 'closed') {
+      } else if (reopens && job.stage === 'closed') {
         // The cheap first pass is not enough to write a proposal on.
         await this.store.advance(job.id, 'closed', step === 'assess' ? await this.afterAssessment(job) : 'detail_queued', { ...patch, closed_reason: null });
         result.opened++;
@@ -589,7 +613,7 @@ screening questions, the Connects cost and how many people are wanted are unknow
 
 /** Most assessed jobs are closed without anybody reading about them, and what is written costs the most. */
 const shortWhenRejected = (least: number): string => `Nobody reads about this job unless it is suggested. If one of these holds, leave conditions, ai_gaps, reasons_to_apply,
-soft_downsides and risks empty: evidence, commercial, credibility or arrangement is rated below ${least}; or exclusivity_required, azure_centered_build,
+soft_downsides and risks empty: evidence, credibility or arrangement is rated below ${least}, or commercial is and the job has no fixed price; or exclusivity_required, azure_centered_build,
 ai_training_data_work, unpaid_or_speculative, survey_or_recruiting or openings_filled is true; or mandatory_non_ai_gap is not empty. Otherwise fill them in as usual.`;
 
 const EARLIER_WISHES = `What Chris asked for in that conversation applies to this draft as well, unless they said something else later or chose another strategy since.`;

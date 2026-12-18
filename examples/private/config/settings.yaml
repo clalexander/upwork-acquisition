@@ -2,6 +2,9 @@
 timezone: America/New_York
 policy:
   rate_floor: 50
+  # The hours behind a fixed price are a guess, so its effective rate counts against a job only below this share of the
+  # floor. policy/commercial.md names the same share.
+  fixed_price_floor_share: 0.4
   skip_hourly_below: 30
   skip_fixed_up_to: 200
   public_rate: 100

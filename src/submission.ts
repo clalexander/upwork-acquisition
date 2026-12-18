@@ -6,7 +6,7 @@ import { boostRefusal, boostState, type BoostCase, type BoostRefusal } from './p
 import type { Settings } from './settings.ts';
 import type { ApplicationRow, DraftRow, JobRow, Move, PreviewDetails, PreviewRow, PreviewStatus, Stage, SubmitFailure } from './store.ts';
 import { UpworkError } from './upwork/gateway.ts';
-import { parseDetail, stripTags, type ProposalState } from './upwork/parse.ts';
+import { stripTags, type ProposalState } from './upwork/parse.ts';
 
 type Json = Record<string, any>;
 
@@ -28,6 +28,7 @@ export interface SubmissionStore {
   job(id: string): Promise<JobRow | undefined>;
   draft(id: string): Promise<DraftRow | undefined>;
   application(proposalId: string): Promise<ApplicationRow | undefined>;
+  hasApplication(jobId: string): Promise<boolean>;
   connectsBalance(): Promise<number | null>;
   boostCase(application: ApplicationRow, job: JobRow): Promise<BoostCase>;
   proposalStates(proposalId: string, limit: number): Promise<{ state: ProposalState }[]>;
@@ -46,7 +47,7 @@ export interface SubmissionStore {
 
 export interface SubmissionUpwork {
   call(lane: 'interactive', tool: string, action: string, params?: Json): Promise<Json>;
-  gate: { interactive<T>(action: () => Promise<T>): Promise<T>; cooldownLeft(lane: 'detail'): number };
+  gate: { interactive<T>(action: () => Promise<T>): Promise<T> };
 }
 
 export interface SubmissionDeps {
@@ -127,40 +128,17 @@ export class SubmissionService {
     }
   }
 
-  /** The job page, or null while Upwork refuses to open more of them. */
-  private async openJob(jobId: string): Promise<Json | null> {
-    const { upwork } = this.deps;
-    if (upwork.gate.cooldownLeft('detail') > 0) return null;
-    try {
-      return await upwork.call('interactive', 'find_jobs', 'get', { id: jobId });
-    } catch (error) {
-      if (error instanceof UpworkError && error.type === 'throttled') return null;
-      throw error;
-    }
-  }
-
   private async createPreview(jobId: string, draft: DraftRow, turn: number): Promise<PrepareResult> {
     const { store, upwork } = this.deps;
     const outdated = async () => !(await store.isCurrent({ id: jobId, stage: 'preview_pending', turn }));
     const job = (await store.job(jobId))!;
     const notes: string[] = [];
-    const fresh = await this.openJob(jobId);
-    const page = fresh ? parseDetail(fresh) : job.detail;
+    // The job page is not opened here: Upwork opens only a few a day, and its preview shows the questions and whether Chris
+    // can apply (DEC-072). A page read before still names questions early.
+    if (job.applied || (await store.hasApplication(jobId))) return { type: 'unavailable', reason: 'You have already applied to this job.' };
+    if (!job.detail) notes.push('I have not opened the job page, because Upwork opens only a few a day. Upwork checked the proposal against the job for this preview.');
     const answered = new Set(draft.output.screening_answers.map((a) => normalize(a.question)));
     const unanswered = (questions: string[]) => questions.some((q) => q && !answered.has(normalize(q)));
-    if (!fresh) {
-      // Upwork then cannot read the job for its preview either, so nobody would learn of a question before the client misses the answer.
-      if (!page) {
-        return { type: 'blocked', reason: 'Upwork is not opening this job page for me right now, so I cannot see whether the client asks questions that the proposal must answer. I do not submit a job that I have not read. Submit it on Upwork, where Apply now shows any questions, or try here again later. Nothing was sent.' };
-      }
-      notes.push('⚠️ Upwork is not opening job pages for me right now, so I could not check whether the job is still open.');
-    } else {
-      await store.patch(jobId, { detail: page, detail_at: new Date(this.now()) });
-      const status = fresh.data?.marketplaceJobPosting?.workFlowState?.status;
-      if (fresh.applied) return { type: 'unavailable', reason: 'You have already applied to this job.' };
-      if (status && status !== 'ACTIVE') return { type: 'unavailable', reason: `The listing is no longer open (${status}).` };
-      if (fresh.can_apply === false) return { type: 'unavailable', reason: 'Upwork says you cannot apply to this job.' };
-    }
     const invitations = await upwork.call('interactive', 'list_freelancer_proposals', 'invitations', { job_posting_id: jobId });
     const [invitation] = invitations.data?.invitations ?? [];
     if (invitation) {
@@ -168,13 +146,14 @@ export class SubmissionService {
       return { type: 'blocked', reason: 'The client invited you to this job, so Upwork only takes your answer to the invitation, on its own page. The draft has the letter and the price for it.' };
     }
 
-    const known = page?.screening_questions ?? [];
+    const known = job.detail?.screening_questions ?? [];
     if (unanswered(known)) return { type: 'questions', questions: known };
 
     const params = this.proposalParams(jobId, draft);
     if (await outdated()) return { type: 'superseded' };
     const preview = await upwork.call('interactive', 'manage_proposals', 'create', params);
     if (await outdated()) return { type: 'superseded' };
+    if (pick(preview, 'can_apply') === false) return { type: 'unavailable', reason: 'Upwork says you cannot apply to this job. Nothing was sent.' };
 
     const asked = pick(preview, 'screening_questions');
     const questions: string[] = (Array.isArray(asked) ? asked : []).map((q) => stripTags(typeof q === 'string' ? q : q.question));

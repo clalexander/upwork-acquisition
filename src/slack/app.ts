@@ -21,7 +21,7 @@ import { answersModal, changeModal, readForm, skipModal } from './card-form.ts';
 import { clientMessageBlocks, clientMessageText, clientMessageTitle, REPLY_ACTIONS, replyModal } from './client-message.ts';
 import { homeBlocks } from './home.ts';
 import { cardTitle, earlierDraft, jobCard, matchText, type CardData } from './job-card.ts';
-import { escape, escapeText, readOne, slackTime, type Block, type FormState } from './kit.ts';
+import { escape, escapeText, readOne, ROW_VALUE, rowAction, slackTime, type Block, type FormState } from './kit.ts';
 import { newsBlocks, newsText, newsTitle, reviewBlocks, waitsForChris, type NewsContent, type NewsData } from './news.ts';
 import { Outbox } from './outbox.ts';
 import { bidsLine } from './preview.ts';
@@ -656,12 +656,13 @@ export class SlackInterface implements Notifier {
      * Errors go to the message's thread. A button that opens a window stays, because nothing has happened yet. One that
      * `interrupts` works while another tap on the same message is still being handled.
      */
-    const on = (id: string, run: (tap: Tap) => Promise<unknown>, { opens = false, interrupts = false } = {}) =>
+    const on = (id: string | RegExp, run: (tap: Tap) => Promise<unknown>, { opens = false, interrupts = false } = {}) =>
       this.app.action(id, async ({ ack, body, action }) => {
         await ack();
         const b = body as Record<string, any>;
         const a = action as Record<string, any>;
-        const value: string = a.value ?? a.selected_option?.value;
+        // A button in a table row carries its value in its action ID as well, and that one counts (`rowButton`).
+        const value: string = String(a.action_id ?? '').split(ROW_VALUE)[1] ?? a.value ?? a.selected_option?.value;
         const thread: string | null = b.message?.thread_ts ?? b.message?.ts ?? null;
         const message: string | undefined = opens || interrupts ? undefined : b.message?.ts;
         if (message && this.handling.has(message)) return;
@@ -670,7 +671,7 @@ export class SlackInterface implements Notifier {
           if (isSample(value) && !opens) await this.say('This is only a sample, so the button does nothing here.', thread);
           else await run({ value, trigger: b.trigger_id, thread });
         } catch (error) {
-          log('slack_action_failed', { action: id, error: errorText(error) });
+          log('slack_action_failed', { action: String(id), error: errorText(error) });
           await this.say(failure(error), thread);
         } finally {
           if (message) this.handling.delete(message);
@@ -743,7 +744,7 @@ export class SlackInterface implements Notifier {
     });
 
     /** A button on the Home tab: do it, then show the result there. */
-    const onHome = (id: string, run: (value: string) => Promise<void> | void) =>
+    const onHome = (id: string | RegExp, run: (value: string) => Promise<void> | void) =>
       on(id, async ({ value }) => {
         await run(value);
         await this.publishHome();
@@ -755,7 +756,7 @@ export class SlackInterface implements Notifier {
     onHome('home_pause', () => setPaused(this.sql, 'all', true));
     onHome('home_resume', () => setPaused(this.sql, 'all', false));
     onHome('home_list', (list) => void (this.homeList = list as JobList));
-    onHome('home_assess', async (id) => this.say(await jobs.analyze(id)));
+    onHome(rowAction('home_assess'), async (id) => this.say(await jobs.analyze(id)));
   }
 
   private sample() {

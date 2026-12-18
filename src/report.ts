@@ -4,9 +4,9 @@ import type { Sql } from './db.ts';
 import { roomKey } from './messages.ts';
 import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
 import { minutesBetween, type Settings, type SettingsStore } from './settings.ts';
-import type { ApplicationRow, JobRow, Store } from './store.ts';
+import { REQUESTED_PRIORITY, type ApplicationRow, type JobRow, type Store } from './store.ts';
 import { jobUrl, PROPOSALS_URL, roomUrl, type ProposalState } from './upwork/parse.ts';
-import { callsToday, type DailyCalls } from './upwork/quota.ts';
+import { callsToday, jobPages, PAUSE_AFTER_REFUSAL_MS, type DailyCalls, type JobPages } from './upwork/quota.ts';
 import { pausedWorkflows, SOURCES, type Source, type Workflow } from './workflows/runner.ts';
 
 const clock = (at: Date | null) => (at ? `<!date^${Math.floor(at.getTime() / 1000)}^{time}|${at.toISOString()}>` : 'never');
@@ -35,8 +35,8 @@ export interface ServiceState {
   /** Null without an API key. */
   spending: Spending | null;
   open_issues: number;
-  /** Since when Upwork refuses to open job pages; null when the last one opened. */
-  job_pages_refused_since: Date | null;
+  /** Job pages opened and refused in the last 24 hours. */
+  job_pages: JobPages;
   /** Upwork calls since midnight UTC, and where background work stops. */
   calls: DailyCalls;
   calls_limit: DailyCalls;
@@ -46,7 +46,7 @@ export interface ServiceState {
 export async function serviceState(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<ServiceState> {
   const { sql } = store;
   const { boost } = settings.current;
-  const [stages, rows, paused, connects, spending, open_issues, [live], found, [refused], calls] = await Promise.all([
+  const [stages, rows, paused, connects, spending, open_issues, [live], found, job_pages, calls] = await Promise.all([
     sql<ServiceState['stages']>`select stage, count(*)::int as n from job where stage not in ('closed', 'monitoring') group by stage order by stage`,
     sql<Omit<SourceState, 'every_minutes' | 'jobs'>[]>`select source, last_run_at, last_success_at, last_error from source_state`,
     pausedWorkflows(sql),
@@ -57,21 +57,30 @@ export async function serviceState(store: Store, claude: ClaudeGateway, settings
     sql`
       select split_part(s, ':', 1) as type, count(distinct id)::int as n from job, unnest(sources) s
       where first_seen_at > now() - interval '24 hours' group by 1`,
-    sql<{ since: Date | null }[]>`
-      select min(started_at) as since from upwork_call where tool = 'find_jobs' and action = 'get' and status = 'throttled'
-        and id > coalesce((select max(id) from upwork_call where tool = 'find_jobs' and action = 'get' and status = 'ok'), 0)`,
+    jobPages(sql),
     callsToday(sql),
   ]);
   const sources = (Object.keys(SOURCES) as Source[]).map((source) => ({
     last_run_at: null, last_success_at: null, last_error: null, ...rows.find((r) => r.source === source),
     source, every_minutes: minutesBetween(settings.current, source), jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
   }));
-  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages_refused_since: refused.since, calls, calls_limit: settings.current.upwork.background_calls_per_day };
+  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages, calls, calls_limit: settings.current.upwork.background_calls_per_day };
 }
 
 /** For example "320 of 600 searches". */
 export const callsText = ({ calls, calls_limit }: Pick<ServiceState, 'calls' | 'calls_limit'>): string =>
-  ([['search', 'searches'], ['read', 'other reads'], ['job_page', 'job pages']] as const).map(([group, name]) => `${calls[group]} of ${calls_limit[group]} ${name}`).join(', ');
+  ([['search', 'searches'], ['read', 'other reads']] as const).map(([group, name]) => `${calls[group]} of ${calls_limit[group]} ${name}`).join(', ');
+
+/** Since when Upwork refuses job pages, while it does: it refused one within the last day, and none opened since. */
+export const pagesRefusedSince = (p: JobPages, now = Date.now()): Date | null =>
+  p.refused_since && p.last_refused && now - p.last_refused.getTime() < PAUSE_AFTER_REFUSAL_MS ? p.refused_since : null;
+
+export const pagesText = ({ job_pages: p, calls_limit }: Pick<ServiceState, 'job_pages' | 'calls_limit'>): string =>
+  `${p.opened} job pages opened in the last 24 hours (${p.for_chris} for you), ${p.refused} refused. Background work opens at most ${calls_limit.job_page}, and none for a day after a refusal, so that the rest are yours`;
+
+/** What Chris should know while Upwork refuses job pages. */
+export const refusalText = (since: Date, p: JobPages): string =>
+  `Upwork has refused to open job pages since ${clock(since)}, after ${p.opened} opened in the last 24 hours (${p.for_chris} for you). It counts them over 24 hours and lets older ones age out over a few hours. Meanwhile new jobs are judged from the search results, letters are written without the page, and Prepare goes on all the same, because Upwork's own preview shows the client's questions. Background work opens no job page until a day after the last refusal, so that the next ones are yours.`;
 
 export async function statusText(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<string> {
   const s = await serviceState(store, claude, settings);
@@ -80,7 +89,7 @@ export async function statusText(store: Store, claude: ClaudeGateway, settings: 
     `*Jobs:* ${s.stages.map(({ stage, n }) => `${stage.replaceAll('_', ' ')} ${n}`).join(', ') || 'none open'}`,
     `*Proposals followed:* ${s.proposals}   *Connects:* ${s.connects ?? 'unknown'}`,
     `*Claude:* ${s.spending === null ? 'no API key' : `$${s.spending.today.toFixed(2)} of $${s.spending.today_limit.toFixed(2)} today, $${s.spending.month.toFixed(2)} of $${s.spending.month_budget} this month`}   *Open AI issues:* ${s.open_issues}`,
-    `*Upwork calls since midnight UTC:* ${callsText(s)}`,
+    `*Upwork calls since midnight UTC:* ${callsText(s)}. ${pagesText(s)}.`,
     `*Last read:* ${s.sources.map((x) => `${x.source} ${clock(x.last_success_at)}, every ${x.every_minutes} min${x.last_error ? ' :warning:' : ''}`).join('; ')}`,
   ].join('\n');
 }
@@ -216,7 +225,8 @@ export async function listJobs(sql: Sql, list: JobList, limit: number): Promise<
     newest: sql`sources <> '{proposal}'`,
     in_progress: sql`stage not in ('awaiting_user', 'preview_ready', 'submitted', 'monitoring', 'closed')`,
     best: sql`score is not null and first_seen_at > now() - interval '7 days'`,
-    skipped: sql`stage = 'closed' and disposition in ('skip', 'invitation_only')`,
+    // A job that Chris asked to assess again keeps its place, so that the next row does not move under the pointer.
+    skipped: sql`disposition in ('skip', 'invitation_only') and (stage = 'closed' or (priority >= ${REQUESTED_PRIORITY} and stage not in ('awaiting_user', 'preview_ready', 'submitted', 'monitoring')))`,
   }[list];
   const order = list === 'best' ? sql`score desc, published_at desc nulls last` : sql`published_at desc nulls last, first_seen_at desc`;
   const [jobs, [{ total }]] = await Promise.all([

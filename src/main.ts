@@ -4,12 +4,15 @@ import { ClaudeGateway } from './claude/gateway.ts';
 import { IssueLog } from './claude/issues.ts';
 import { connect, errorText, getValue, log, migrate, setValue } from './db.ts';
 import { fingerprint, PolicyLibrary } from './policy/library.ts';
+import { pagesRefusedSince, refusalText } from './report.ts';
+import { forgetUpworkData } from './retention.ts';
 import { localTime, minutesBetween, SettingsStore } from './settings.ts';
 import { SlackInterface } from './slack/app.ts';
 import { Store } from './store.ts';
 import { SubmissionService } from './submission.ts';
 import { UpworkError, UpworkGateway } from './upwork/gateway.ts';
 import { LaneGate } from './upwork/lanes.ts';
+import { jobPages } from './upwork/quota.ts';
 import { Analysis } from './workflows/analysis.ts';
 import { Commands } from './workflows/commands.ts';
 import { Conversations } from './workflows/conversations.ts';
@@ -124,6 +127,11 @@ async function housekeeping(): Promise<boolean> {
     // The first one covers the night as well. The later ones are only sent when there is something to say.
     await slack.summary(first ? 24 : due - hours[hours.indexOf(due) - 1], first);
   }
+  // Once a day, what Upwork does not allow to be kept any longer goes (DEC-071).
+  if ((await getValue<string>(sql, 'last_forgotten')) !== now.date) {
+    await setValue(sql, 'last_forgotten', now.date);
+    log('upwork_data_forgotten', await forgetUpworkData(sql));
+  }
   const spending = await claude.spending();
   // From the limit on, the steps that have to wait say so themselves.
   if (nearLimit(spending) && spending.today < spending.today_limit) {
@@ -145,7 +153,16 @@ async function sweep(): Promise<boolean> {
   await slack.sweep();
   await analysis.watch();
   await analysis.keepWarm();
+  await watchJobPages();
   return false;
+}
+
+/** Tells Chris while Upwork refuses job pages, once, and closes the message when it opens them again (FR-046). */
+async function watchJobPages(): Promise<void> {
+  const pages = await jobPages(sql);
+  const since = pagesRefusedSince(pages);
+  if (since) await slack.alert('job_pages_refused', refusalText(since, pages), { urgency: 'info' });
+  else await slack.resolve('job_pages_refused');
 }
 
 const HOME_REFRESH_MS = 5 * 60_000;
@@ -157,6 +174,16 @@ async function home(): Promise<boolean> {
   homeWrittenAt = Date.now();
   await slack.publishHome();
   return false;
+}
+
+/** Applies new settings to the jobs that are open or were skipped recently, and tells Chris what changed. */
+async function reevaluate(): Promise<void> {
+  const { opened, changed, skipped } = await analysis.reevaluate();
+  await setValue(sql, 'reevaluated_settings_version', settings.version);
+  log('settings_reevaluated', { settings_version: settings.version, opened, changed, skipped });
+  if (opened + changed + skipped > 0) {
+    await slack.say(`New settings: ${opened} skipped jobs are assessed again, ${changed} open cards have a new score, and ${skipped} open jobs are skipped now.`);
+  }
 }
 
 let appliedFiles = fingerprint(config.privateDir);
@@ -176,12 +203,7 @@ async function privateFiles(): Promise<boolean> {
     await slack.resolve('private_files');
     if (!policy.strategyProblem) await slack.resolve('strategies');
     else await slack.alert('strategies', `The strategy files have a problem, so the last good ones stay in use: ${policy.strategyProblem}`);
-    if (changed) {
-      const { opened, changed, skipped } = await analysis.reevaluate();
-      if (opened + changed + skipped > 0) {
-        await slack.say(`New settings: ${opened} skipped jobs are assessed again, ${changed} open cards have a new score, and ${skipped} open jobs are skipped now.`);
-      }
-    }
+    if (changed) await reevaluate();
   } catch (error) {
     log('private_files_failed', { error: errorText(error) });
     await slack.alert('private_files', `A change to a policy or settings file could not be applied, so I go on with the last good version. Nothing for you to do here; it gets fixed in a development session.\n${errorText(error).slice(0, 500)}`, { urgency: 'info' });
@@ -245,3 +267,7 @@ async function shutdown(): Promise<void> {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 log('started', { settings_version: settings.version, strategies: policy.strategies.length, strategy_problem: policy.strategyProblem, claude: claude.configured });
+// Settings changed while the service was stopped reach the jobs as well.
+if ((await getValue<number>(sql, 'reevaluated_settings_version')) !== settings.version) {
+  await reevaluate().catch((error) => log('settings_reevaluate_failed', { error: errorText(error) }));
+}

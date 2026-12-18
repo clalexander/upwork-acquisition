@@ -1,5 +1,5 @@
 import { nearLimit, type Spending } from '../claude/budget.ts';
-import { callsText, JOB_LISTS, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
+import { callsText, JOB_LISTS, pagesRefusedSince, pagesText, refusalText, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
 import type { ApplicationRow, JobRow, Stage } from '../store.ts';
 import type { ProposalState } from '../upwork/parse.ts';
 import { SOURCES, type Source } from '../workflows/runner.ts';
@@ -57,11 +57,12 @@ const SOURCE_NAMES: Record<Source, string> = {
   messages: 'Messages from clients',
 };
 
-function problems({ paused, sources, spending, job_pages_refused_since: refused }: ServiceState): Block[] {
+function problems({ paused, sources, spending, job_pages }: ServiceState): Block[] {
+  const refused = pagesRefusedSince(job_pages);
   return [
     ...(paused.length > 0 ? [alert('warning', `Paused: ${paused.join(', ')}. Nothing new happens there until you tap Resume.`)] : []),
     ...sources.filter((s) => s.last_error).map((s) => alert('error', `${SOURCE_NAMES[s.source]}: the last read failed. ${escape(s.last_error!)}`)),
-    ...(refused ? [alert('warning', `Upwork stopped opening job pages ${ago(refused)}. New jobs are still judged from the search results, and opening jobs on upwork.com may fail for you too.`)] : []),
+    ...(refused ? [alert('warning', refusalText(refused, job_pages))] : []),
     ...(spending === null ? [alert('error', 'There is no Anthropic API key, so jobs are collected but not judged.')] : []),
     ...(spending && nearLimit(spending) ? [alert('warning', `Claude has cost ${usd(spending.today)} today. Background work stops at ${usd(spending.today_limit)} and goes on tomorrow.`)] : []),
   ];
@@ -94,9 +95,10 @@ function sourcesFold(state: ServiceState, titles: number): Block {
   return fold('satellite_antenna', 'What it reads, and when', [
     [`${working} of ${sources.length} working`, working === sources.length ? 'green' : 'red'],
     ...(newest > 0 ? [[`Last read ${ago(new Date(newest))}`, 'gray'] satisfies Tag] : []),
+    [`${state.job_pages.opened} job pages in 24 h`, pagesRefusedSince(state.job_pages) ? 'red' : 'gray'],
   ], [
     table([['Source', 'State', 'Every', 'Last read', 'Next', 'Jobs in 24 h'], ...rows]),
-    context(`Calls to Upwork since midnight UTC: ${callsText(state)}. Background work stops there, so that your own actions always go through.`),
+    context(`Calls to Upwork since midnight UTC: ${callsText(state)}. Background work stops there, so that your own actions always go through. ${pagesText(state)}.`),
   ]);
 }
 

@@ -13,9 +13,9 @@ const JOB = '1';
 const PROPOSAL = '7';
 type Json = Record<string, any>;
 
-function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; cooldown?: number; unread?: boolean; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing']; letter?: string } = {}) {
+function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; unread?: boolean; questions?: string[]; applied?: boolean; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing']; letter?: string } = {}) {
   const clock = { now: Date.parse('2026-01-10T12:00:00Z') };
-  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, turn: 0, interest_level: 3, boost_timing: options.timing ?? null, submit_failure: null, detail: options.unread ? null : { screening_questions: ['Why you?'] } } as unknown as JobRow;
+  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, turn: 0, interest_level: 3, boost_timing: options.timing ?? null, submit_failure: null, detail: options.unread ? null : { screening_questions: options.questions ?? ['Why you?'] } } as unknown as JobRow;
   const draft = {
     job_id: JOB, version: 1,
     strategy_snapshot: { bidding: { boost: 'when_client_active', share_of_ceiling: 1 } },
@@ -37,6 +37,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     draft: async () => draft,
     application: async (id) =>
       id === PROPOSAL ? ({ proposal_id: id, job_id: JOB, status: 'Submitted', boosted: false, strategy: null, submitted_at: new Date(clock.now - 7_200_000), ...options.application } as ApplicationRow) : undefined,
+    hasApplication: async () => options.applied ?? false,
     connectsBalance: async () => 500,
     boostCase: async (a) => ({ boosted: a.boosted, posted_at: new Date(clock.now - 10_800_000), refusal, balance: 500, active_since: options.active === false ? null : new Date(clock.now - 3_600_000) }),
     proposalStates: async () => [],
@@ -66,7 +67,6 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
   };
 
   const defaults: Record<string, (params: Json, count: number) => Json> = {
-    'find_jobs get': () => ({ applied: false, can_apply: true, data: { marketplaceJobPosting: { workFlowState: { status: 'ACTIVE' } } } }),
     'list_freelancer_proposals invitations': () => ({ data: { invitations: [] } }),
     'list_freelancer_proposals list': () => ({ data: { vendorProposals: { edges: listed.map((node) => ({ node })) } } }),
     'manage_proposals create': (_, count) => ({
@@ -91,7 +91,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
         calls.push({ name, params });
         return (options.responses?.[name] ?? defaults[name])(params, count(name));
       },
-      gate: { interactive: (action) => action(), cooldownLeft: () => options.cooldown ?? 0 },
+      gate: { interactive: (action) => action() },
     },
     settings: () => settings,
     highlights: () => ({}),
@@ -209,18 +209,13 @@ test('preparing again replaces the older preview', async () => {
   assert.equal((await t.service.confirm(CHRIS, second.preview_id, second.terms_hash)).type, 'submitted');
 });
 
-test('no preview is made for a job that cannot be applied to (SUB-003)', async () => {
-  const cases: Record<string, (params: Json) => Json>[] = [
-    { 'find_jobs get': () => ({ applied: true }) },
-    { 'find_jobs get': () => ({ can_apply: false }) },
-    { 'find_jobs get': () => ({ data: { marketplaceJobPosting: { workFlowState: { status: 'CLOSED' } } } }) },
-  ];
-  for (const responses of cases) {
-    const t = setup({ responses });
-    assert.equal((await t.service.prepare(CHRIS, JOB)).type, 'unavailable');
-    assert.equal(t.count('manage_proposals create'), 0);
-    assert.equal(t.job.stage, 'awaiting_user');
-  }
+test('no preview is kept for a job that cannot be applied to (SUB-003)', async () => {
+  const applied = setup({ applied: true });
+  assert.equal((await applied.service.prepare(CHRIS, JOB)).type, 'unavailable');
+  assert.deepEqual([applied.count('manage_proposals create'), applied.job.stage], [0, 'awaiting_user']);
+  const refused = setup({ responses: { 'manage_proposals create': () => ({ preview_id: 'p', can_apply: false }) } });
+  assert.equal((await refused.service.prepare(CHRIS, JOB)).type, 'unavailable');
+  assert.deepEqual([refused.previews.size, refused.job.stage], [0, 'awaiting_user']);
 });
 
 test('a job that became private, or that Chris was invited to, stays with Chris and says why (SUB-021, SUB-022)', async () => {
@@ -267,22 +262,17 @@ test('a proposal with a gap in it never becomes a preview (SUB-024)', async () =
   assert.equal(t.calls.length, 0);
 });
 
-test('a job-view cooldown skips the refresh but not the preview (SUB-002)', async () => {
-  const t = setup({ cooldown: 60_000 });
-  await t.ready();
-  assert.equal(t.count('find_jobs get'), 0);
+test('Prepare never opens the job page, and a job whose page was never read still gets its preview (SUB-002, DEC-072)', async () => {
+  const read = setup();
+  await read.ready();
+  const t = setup({ unread: true });
+  const preview = await t.ready();
+  assert.equal(t.calls.filter((c) => c.name === 'find_jobs get').length + read.calls.filter((c) => c.name === 'find_jobs get').length, 0);
+  assert.match(preview.details!.notes.join(), /have not opened the job page/);
 });
 
-test('a job page that Upwork refuses to open stops the preview only when it was never read (SUB-002)', async () => {
-  const refused = { 'find_jobs get': () => { throw new UpworkError('throttled', 'refused'); } };
-  await setup({ responses: refused }).ready();
-  const t = setup({ responses: refused, unread: true });
-  assert.match(((await t.service.prepare(CHRIS, JOB)) as { reason: string }).reason, /have not read/);
-  assert.deepEqual([t.count('manage_proposals create'), t.job.stage], [0, 'awaiting_user']);
-});
-
-test('a question on the job page that the draft does not answer comes back before anything is prepared', async () => {
-  const t = setup({ unread: true, responses: { 'find_jobs get': () => ({ can_apply: true, screening_questions: [{ question: 'Why you?' }, { question: 'When?' }] }) } });
+test('a question on a job page read before that the draft does not answer comes back before anything is prepared', async () => {
+  const t = setup({ questions: ['Why you?', 'When?'] });
   assert.deepEqual(await t.service.prepare(CHRIS, JOB), { type: 'questions', questions: ['Why you?', 'When?'] });
   assert.equal(t.count('manage_proposals create'), 0);
 });

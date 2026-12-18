@@ -12,6 +12,11 @@ export const SettingsSchema = z.object({
   timezone: z.string(),
   policy: z.object({
     rate_floor: z.number().positive(),
+    /**
+     * The hours behind a fixed price are a guess, so its effective rate counts against a job only below this share of the
+     * rate floor (DEC-070). The commercial rubric of the private policy names the same share.
+     */
+    fixed_price_floor_share: z.number().positive().max(1),
     /** Jobs that advertise less are skipped before anything is spent on them. */
     skip_hourly_below: z.number().min(0),
     skip_fixed_up_to: z.number().min(0),
@@ -70,7 +75,10 @@ export const SettingsSchema = z.object({
     max_calls_per_minute: z.number().int().positive(),
     background_calls_per_minute: z.number().int().positive(),
     detail_calls_per_minute: z.number().int().positive(),
-    /** Where background work stops for the day, so that Upwork's own daily limits are never reached. */
+    /**
+     * Where background work stops for the day, so that Upwork's own daily limits are never reached. Job pages count over the
+     * last 24 hours, as Upwork counts them, and background work opens none for a day after a refusal (DEC-072).
+     */
     background_calls_per_day: z.object({ search: z.number().int().positive(), read: z.number().int().positive(), job_page: z.number().int().positive() }),
   }),
   /** Saturday and Sunday. Jobs that Chris asked for or is invited to are not affected. */

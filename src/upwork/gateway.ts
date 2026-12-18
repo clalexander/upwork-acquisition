@@ -6,7 +6,7 @@ import { errorText, log, type Sql } from '../db.ts';
 import { isAllowed } from './access.ts';
 import type { Lane, LaneGate } from './lanes.ts';
 import { FileOAuthProvider, UPWORK_MCP_URL } from './oauth.ts';
-import { callGroup, callsToday, untilReset, type DailyCalls } from './quota.ts';
+import { callGroup, callsToday, jobPages, pagesLeft, untilReset, type DailyCalls } from './quota.ts';
 
 export type Json = Record<string, any>;
 /** `restricted`: Upwork limits the account itself, which only Chris can resolve there. */
@@ -60,6 +60,11 @@ export class UpworkGateway {
     const group = callGroup(tool, action);
     if (!group) return;
     const share = this.backgroundCallsPerDay()[group];
+    if (group === 'job_page') {
+      const full = pagesLeft(await jobPages(this.sql), share);
+      if (full) throw new UpworkError('throttled', full.reason, full.wait_ms);
+      return;
+    }
     if ((await callsToday(this.sql))[group] < share) return;
     throw new UpworkError('throttled', `The share of background work in today's Upwork calls is used up (${share} of type "${group}"). It goes on after midnight UTC.`, untilReset());
   }

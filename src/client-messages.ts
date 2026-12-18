@@ -1,6 +1,7 @@
 import type { ClientReply } from './claude/schemas.ts';
 import type { Sql } from './db.ts';
 import type { AutomaticReplies } from './policy/client-replies.ts';
+import { KEPT } from './retention.ts';
 import type { RoomMessage } from './upwork/parse.ts';
 
 /** `waiting`: urgent, and Chris is told in Slack. `later`: needs an answer, but is not urgent. `replaced`: the client wrote again. */
@@ -10,8 +11,6 @@ export type ReplyType = 'chris' | 'on_upwork' | 'automatic_answer' | 'automatic_
 export const isAutomatic = (type: ReplyType | null): boolean => type === 'automatic_answer' || type === 'automatic_away';
 
 const OPEN = ['new', 'waiting', 'later', 'chris_answers', 'sending'] as const satisfies ClientMessageStatus[];
-/** Upwork allows its data to be kept for 30 days at most (API & MCP Terms, 8.6). */
-const KEPT = '30 days';
 
 export interface ClientMessageRow {
   id: number;

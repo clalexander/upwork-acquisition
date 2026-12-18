@@ -37,7 +37,11 @@ test('terms respect the floor, the minimum engagement and the strategy bounds (S
   assert.deepEqual(termProblems(hourly, policy), []);
   assert.deepEqual(termProblems(fixed, policy, { min_rate: 80, max_rate: 80 }), []);
   assert.equal(termProblems({ ...hourly, amount: 49 }, policy).length, 1);
-  assert.equal(termProblems({ ...fixed, expected_hours: 41 }, policy).length, 1);
+  // The hours behind a fixed price are a guess: below the floor is fine down to a share of it (DEC-070).
+  assert.deepEqual(termProblems({ ...fixed, expected_hours: 41 }, policy), []);
+  assert.match(termProblems({ ...fixed, expected_hours: 101 }, policy)[0], /40% of it/);
+  assert.equal(termProblems({ ...fixed, expected_hours: 41 }, policy, { min_rate: 80 }).length, 0);
+  assert.equal(termProblems({ ...fixed, expected_hours: 63 }, policy, { min_rate: 80 }).length, 1);
   assert.equal(termProblems({ ...hourly, expected_hours: 9 }, policy).length, 1);
   assert.equal(termProblems(hourly, policy, { min_rate: 81 }).length, 1);
   assert.equal(termProblems(hourly, policy, { max_rate: 79 }).length, 1);

@@ -4,7 +4,7 @@ import type { Strategy } from '../policy/strategy.ts';
 import { headlineOf, jobAsk, jobStep, jobUrgency, openQuestions, type Ask, type JobAsk } from '../policy/attention.ts';
 import type { BoostState } from '../policy/proposals.ts';
 import { proposalsOnArrival } from '../policy/competition.ts';
-import { changedRatings, FACTOR_NAMES, FACTORS, weakRatings } from '../policy/score.ts';
+import { changedRatings, countedRatings, FACTOR_NAMES, FACTORS, weakRatings, type Factor } from '../policy/score.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
 import { RETRY_AFTER_MS, termsOf } from '../submission.ts';
@@ -231,8 +231,12 @@ function forChrisFold({ job, assessment, draft }: Assessed): Block[] {
 
 function matchFold(data: Assessed): Block {
   const a = data.assessment.output;
+  const ratings = Object.fromEntries(FACTORS.map((f) => [f, a.ratings[f].rating])) as Record<Factor, number>;
+  const counted = countedRatings({ facts: { ...a.facts, contract_type: data.job.contract_type ?? 'hourly' }, ratings }, data.settings.policy);
+  // A fixed price that pays enough is not held back by guessed hours (DEC-070), and the card says so.
+  const why = (f: Factor) => (counted[f] === ratings[f] ? a.ratings[f].why : `Fixed price, so the guessed hours do not count against it (rated ${ratings[f]}). ${a.ratings[f].why}`);
   return fold('dart', 'Match', [matchTag(data) ?? ['Not scored', 'gray']], [
-    table([['Factor', '0 to 5', 'Why'], ...FACTORS.map((f) => [FACTOR_NAMES[f], [String(a.ratings[f].rating), ratingColor(a.ratings[f].rating)] as Tag, a.ratings[f].why])]),
+    table([['Factor', '0 to 5', 'Why'], ...FACTORS.map((f) => [FACTOR_NAMES[f], [String(counted[f]), ratingColor(counted[f])] as Tag, why(f)])]),
     ...(a.requirements.length > 0
       ? [table([['Requirement', 'Importance', 'Support'], ...a.requirements.slice(0, 15).map((r) => [r.requirement, r.type, SUPPORT[r.support]])])]
       : []),

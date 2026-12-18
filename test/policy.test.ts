@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { draftProblems } from '../src/policy/draft-checks.ts';
-import { decide, isSampled, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
+import { countedRatings, decide, isSampled, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
 import { minutesBetween, policyAt } from '../src/settings.ts';
 import { settings } from './fixtures.ts';
 
@@ -66,6 +66,19 @@ test('only a firm low budget is a gate, and unknown values never are', () => {
   assert.equal(withFacts({ effective_hourly_at_budget: 50, budget_is_firm: true }).disposition, 'apply');
   assert.equal(withFacts({ effective_hourly_at_budget: 49 }).disposition, 'apply');
   assert.equal(withFacts({ effective_hourly_at_budget: 0, expected_hours: 0, budget_is_firm: true }).disposition, 'apply');
+});
+
+test('guessed hours never skip a fixed price that pays at least a share of the floor (DEC-070)', () => {
+  const fixed = (effective_hourly_at_budget: number, commercial: number, budget_is_firm = false) =>
+    decide({ ...good, facts: { ...good.facts, contract_type: 'fixed', effective_hourly_at_budget, budget_is_firm }, ratings: { ...good.ratings, commercial } }, policy);
+  assert.deepEqual([fixed(25, 2).disposition, fixed(25, 2).score], ['apply', 75]);
+  assert.equal(fixed(0, 1).disposition, 'apply', 'unknown pay');
+  assert.match(fixed(19, 2).reason!, /pay rated below/);
+  assert.equal(fixed(25, 2, true).disposition, 'apply');
+  assert.match(fixed(19, 4, true).reason!, /firm budget/);
+  assert.match(decide({ ...good, facts: { ...good.facts, effective_hourly_at_budget: 25 }, ratings: { ...good.ratings, commercial: 2 } }, policy).reason!, /pay rated below/, 'hourly');
+  const first = countedRatings({ facts: { ...good.facts, contract_type: 'fixed', effective_hourly_at_budget: 30 }, ratings: { ...good.ratings, commercial: 1.5 } }, policy);
+  assert.ok(worthFullAssessment(first, policy), 'the first pass too');
 });
 
 test('small jobs need the public rate to qualify', () => {

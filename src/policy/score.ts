@@ -62,6 +62,25 @@ export interface GateFacts {
   mandatory_non_ai_gap: string;
 }
 
+/**
+ * The lowest effective rate that does not count against a job. The hours behind a fixed price are a guess that is often
+ * far off, so a fixed price only fails below a share of the floor (DEC-070).
+ */
+export function lowestRate(contract_type: 'hourly' | 'fixed' | null, policy: Settings['policy']): number {
+  return contract_type === 'fixed' ? policy.rate_floor * policy.fixed_price_floor_share : policy.rate_floor;
+}
+
+/** Whether a low pay rating comes only from guessed hours, so that it does not count: a fixed price that pays at least the lowest rate. */
+export function payFromGuess(f: Pick<GateFacts, 'contract_type' | 'effective_hourly_at_budget'>, policy: Settings['policy']): boolean {
+  return f.contract_type === 'fixed' && (f.effective_hourly_at_budget <= 0 || f.effective_hourly_at_budget >= lowestRate('fixed', policy));
+}
+
+/** The ratings that code goes by: Claude's, except that a fixed price that pays at least the lowest rate is never rated below the minimum for its pay (DEC-070). */
+export function countedRatings(a: Pick<AssessmentInput, 'facts' | 'ratings'>, policy: Settings['policy']): Record<Factor, number> {
+  if (!payFromGuess(a.facts, policy) || a.ratings.commercial >= policy.minimum_rating) return a.ratings;
+  return { ...a.ratings, commercial: policy.minimum_rating };
+}
+
 /** The first failed hard gate, or null (DISP-005). */
 export function failedGate(f: GateFacts, policy: Settings['policy']): string | null {
   if (f.exclusivity_required) return 'exclusive engagement required';
@@ -72,7 +91,7 @@ export function failedGate(f: GateFacts, policy: Settings['policy']): string | n
   if (f.openings_filled) return 'openings already filled';
   if (f.mandatory_non_ai_gap) return `mandatory requirement not met: ${f.mandatory_non_ai_gap}`;
   const rate = f.effective_hourly_at_budget;
-  if (f.budget_is_firm && rate > 0 && rate < policy.rate_floor) return 'firm budget below the rate floor';
+  if (f.budget_is_firm && rate > 0 && rate < lowestRate(f.contract_type, policy)) return 'firm budget below the rate floor';
   if (f.expected_hours > 0 && !meetsMinimum(f.expected_hours, rate, policy)) return 'below the minimum engagement';
   return null;
 }
@@ -98,6 +117,7 @@ export interface AssessmentInput {
 /**
  * Whether a first, cheap pass leaves enough hope to pay for the full assessment. Its bounds are lower than those of
  * `decide`, and it ignores the hard gates, because the cheap model is less exact: the full assessment confirms those.
+ * It takes the ratings that code goes by (`countedRatings`).
  */
 export function worthFullAssessment(ratings: Record<Factor, number>, policy: Settings['policy']): boolean {
   const { score, ratings: least } = policy.full_assessment_from;
@@ -135,10 +155,11 @@ export interface ScoredVerdict extends Verdict {
 
 /** Applies gates, factor minimums and thresholds in order; the first match wins (DISP-005 to DISP-010). */
 export function decide(a: AssessmentInput, policy: Settings['policy']): ScoredVerdict {
-  const score = totalScore(a.ratings, policy);
+  const ratings = countedRatings(a, policy);
+  const score = totalScore(ratings, policy);
   const gate = failedGate(a.facts, policy);
   if (gate) return { disposition: 'skip', reason: gate, score };
-  const weak = MINIMUM_FACTORS.find((f) => a.ratings[f] < policy.minimum_rating);
+  const weak = MINIMUM_FACTORS.find((f) => ratings[f] < policy.minimum_rating);
   if (weak) return { disposition: 'skip', reason: `${FACTOR_NAMES[weak]} rated below the minimum`, score };
   if (score < policy.apply_threshold) return { disposition: 'skip', reason: 'score below the threshold', score };
   if (a.conditions.length + a.ai_gaps.length > 0) return { disposition: 'conditional_apply', reason: null, score };
