@@ -18,15 +18,15 @@ export const SettingsSchema = z.object({
      */
     fixed_price_floor_share: z.number().positive().max(1),
     /**
-     * Code's part of the client rating (DEC-077). A job worth more than `spend_multiple` times what the client has spent
-     * holds the rating at 1, or at 0 when they spent nothing, unless the client is new with verified payment, at most
+     * Code's part of the client rating (DEC-077). A job worth more than `spend_multiple` times the client's spending raised
+     * to `history_exponent` holds the rating at 1, or at 0 when they spent nothing, unless the client is new with verified payment, at most
      * `new_max_jobs` jobs posted and outside `lower_rate_countries`. Such a country holds the rating at 3 unless the budget
      * pays the floor, and with payment not verified it skips the job.
      */
     client: z.object({
       spend_multiple: z.number().positive(),
-      /** The most hours of hourly work that count in what the client asks for. */
-      hourly_ask_hours: z.number().positive(),
+      /** Above 1, a client who has spent more may ask for a larger multiple of it. */
+      history_exponent: z.number().positive(),
       new_max_jobs: z.number().int().min(0),
       /** As Upwork names them, in full or by three-letter code; letter case and accents do not matter. */
       lower_rate_countries: z.array(z.string()),

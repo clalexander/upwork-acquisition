@@ -62,14 +62,10 @@ export interface Listing {
   client: Client;
 }
 
-/**
- * Roughly what a client asks for: its fixed price, or the expected hours at the client's top rate, or else at the floor.
- * Open-ended hourly work counts only its first `policy.client.hourly_ask_hours`, because months of hours say more about
- * the work than about the client. 0 when unknown.
- */
+/** Roughly what a job is worth: its fixed price, or the expected hours at the client's top rate, or else at the floor. 0 when unknown. */
 export function jobWorth(f: Pick<GateFacts, 'contract_type' | 'expected_hours' | 'effective_hourly_at_budget'>, listing: Listing, policy: Settings['policy']): number {
   if (f.contract_type === 'fixed') return listing.budget_max || f.expected_hours * f.effective_hourly_at_budget;
-  return Math.min(f.expected_hours, policy.client.hourly_ask_hours) * (f.effective_hourly_at_budget > 0 ? f.effective_hourly_at_budget : policy.rate_floor);
+  return f.expected_hours * (f.effective_hourly_at_budget > 0 ? f.effective_hourly_at_budget : policy.rate_floor);
 }
 
 export interface GateFacts {

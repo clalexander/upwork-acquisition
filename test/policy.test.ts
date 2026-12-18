@@ -52,21 +52,22 @@ test('advertised pay below the limits skips a job unless the client invited Chri
 });
 
 test('a client who asks for many times what they spent is rated down, not skipped (DEC-077)', () => {
-  // Made-up rules: more than 10 times the spending; clients in the made-up Freedonia and Ruritania usually pay less. 40 hours at $90 are worth $3,600.
+  // Made-up rules: more than 10 times the spending raised to 1.1; clients in the made-up Freedonia and Ruritania usually pay less. 40 hours at $90 are worth $3,600.
   const client = (c: Partial<Client>, facts: Partial<AssessmentInput['facts']> = {}) => {
     const input = { ...good, facts: { ...good.facts, ...facts }, listing: { ...good.listing, client: { ...unknown, ...c } } };
     return { held: overrides(input, policy).credibility, verdict: decide(input, policy) };
   };
   const low = client({ total_spent: 160, verified: true });
   assert.deepEqual([low.held?.rating, low.verdict.disposition], [1, 'apply']);
-  assert.match(low.held!.why, /about \$3,600, 22 times the \$160/);
+  assert.match(low.held!.why, /about \$3,600, 22 times the \$160 the client has spent on Upwork, above the \$2,658 /);
   assert.ok(low.verdict.score < decide(good, policy).score);
   assert.equal(client({ total_spent: 360 }).held, undefined);
   assert.equal(client({ total_posted_jobs: 8, verified: true }).held?.rating, 0, 'many jobs, never spent');
   // An unknown hourly budget counts at the floor: 40 hours at $50 are $2,000.
-  assert.equal(client({ total_spent: 190 }, { effective_hourly_at_budget: 0 }).held?.rating, 1);
-  // Months of hourly work count their first 200 hours only: $18,000 here, not $72,000.
-  assert.equal(client({ total_spent: 2000 }, { expected_hours: 800 }).held, undefined);
+  assert.equal(client({ total_spent: 100 }, { effective_hourly_at_budget: 0 }).held?.rating, 1);
+  // The exponent gives larger spenders more room: the same 22 times is fine for $5,000 (1,250 hours at $90 are $112,500,
+  // within $117,180).
+  assert.equal(client({ total_spent: 5000 }, { expected_hours: 1250 }).held, undefined);
   assert.equal(client({ total_hires: 3, total_posted_jobs: 5 }).held, undefined, 'hires without a sum: spending unknown');
 });
 

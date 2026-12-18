@@ -38,15 +38,24 @@ export function clientGate(c: Client, policy: Settings['policy']): string | null
 }
 
 /**
- * The most that code lets the client be rated, and why, or null when Claude's rating stands (DEC-077). A job worth many
- * times what the client has spent holds the rating at 1, or at 0 when the client has spent nothing; a country where
- * clients usually pay less holds it at 3, unless the budget pays at least the floor.
+ * The most the client may ask for: `spend_multiple` times their spending raised to `history_exponent`. An exponent above
+ * 1 gives a client who has spent more a larger multiple of it (Chris, DEC-077).
+ */
+export const allowedAsk = (spent: number, policy: Settings['policy']): number => policy.client.spend_multiple * spent ** policy.client.history_exponent;
+
+/**
+ * The most that code lets the client be rated, and why, or null when Claude's rating stands (DEC-077). A job worth more
+ * than `allowedAsk` holds the rating at 1, or at 0 when the client has spent nothing; a country where clients usually pay
+ * less holds it at 3, unless the budget pays at least the floor.
  */
 export function clientCap(c: Client, worth: number, paysFloor: boolean, policy: Settings['policy']): { rating: number; why: string } | null {
   const spent = spentOf(c);
-  if (spent !== null && worth > 0 && worth > policy.client.spend_multiple * spent && !maybeReal(c, policy)) {
+  if (spent !== null && worth > 0 && worth > allowedAsk(spent, policy) && !maybeReal(c, policy)) {
     const about = `The job is worth about ${usd(Math.round(worth))}`;
-    if (spent > 0) return { rating: 1, why: `${about}, ${Math.floor(worth / spent)} times the ${usd(Math.round(spent))} the client has spent on Upwork.` };
+    if (spent > 0) {
+      const times = `${Math.floor(worth / spent)} times the ${usd(Math.round(spent))} the client has spent on Upwork`;
+      return { rating: 1, why: `${about}, ${times}, above the ${usd(Math.round(allowedAsk(spent, policy)))} that spending supports.` };
+    }
     const posted = c.total_posted_jobs ? `has posted ${c.total_posted_jobs} jobs and ` : '';
     return { rating: 0, why: `${about}, and the client ${posted}has spent nothing on Upwork${c.verified === true ? '' : ', without verified payment'}.` };
   }
