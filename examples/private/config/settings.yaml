@@ -5,9 +5,12 @@ policy:
   # The hours behind a fixed price are a guess, so its effective rate counts against a job only below this share of the
   # floor. policy/commercial.md names the same share.
   fixed_price_floor_share: 0.4
-  # A client who has spent less than low_below on Upwork and asks for a job worth more than job_multiple times that is
-  # not serious. policy/qualification.md names the same rule for when the search does not say what the client spent.
-  client_spend: { low_below: 500, job_multiple: 10 }
+  # Code's part of the client rating. A job worth more than spend_multiple times what the client has spent on Upwork holds
+  # the client at 1, or at 0 when they spent nothing, unless the client is new with verified payment, at most new_max_jobs
+  # jobs posted and outside lower_rate_countries (as Upwork names them, in full or by three-letter code). Such a country
+  # holds the client at 3 unless the budget pays the floor, and skips the job when payment is not verified. Hourly work
+  # counts at most hourly_ask_hours in what the client asks for.
+  client: { spend_multiple: 10, hourly_ask_hours: 200, new_max_jobs: 3, lower_rate_countries: [] }
   skip_hourly_below: 30
   skip_fixed_up_to: 200
   public_rate: 100

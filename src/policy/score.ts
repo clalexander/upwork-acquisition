@@ -1,5 +1,8 @@
+import type { Assessment } from '../claude/schemas.ts';
 import type { Settings } from '../settings.ts';
+import type { JobRow } from '../store.ts';
 import type { JobSummary } from '../upwork/parse.ts';
+import { clientCap, clientGate, type Client } from './client.ts';
 
 export const FACTORS = ['evidence', 'commercial', 'credibility', 'timing_competition', 'value_stability', 'arrangement'] as const;
 export type Factor = (typeof FACTORS)[number];
@@ -7,7 +10,8 @@ export type Factor = (typeof FACTORS)[number];
 export const FACTOR_NAMES: Record<Factor, string> = {
   evidence: 'experience fit', commercial: 'pay', credibility: 'client', timing_competition: 'timing and competition', value_stability: 'value and stability', arrangement: 'arrangement',
 };
-const MINIMUM_FACTORS = ['evidence', 'commercial', 'credibility', 'arrangement'] as const satisfies readonly Factor[];
+/** The client has no minimum: a weak client pulls the score down, often far, and skips a job only by `clientGate` (DEC-077). */
+const MINIMUM_FACTORS = ['evidence', 'commercial', 'arrangement'] as const satisfies readonly Factor[];
 
 /** `invitation_only`: Chris put the job aside until its client invites them. */
 export type Disposition = 'apply' | 'optional_apply' | 'conditional_apply' | 'skip' | 'already_applied' | 'closed' | 'expired' | 'invitation_only';
@@ -19,8 +23,7 @@ export interface PrefilterInput {
   published_at: string | null;
   invited: boolean;
   pay: Pay;
-  /** What the client has spent on Upwork, as the search says; null when it does not say. */
-  client_spent: number | null;
+  client: Client;
 }
 
 export type Pay = Pick<JobSummary, 'contract_type' | 'budget_max'>;
@@ -44,39 +47,29 @@ export function prefilter(job: PrefilterInput, policy: Settings['policy'], now =
   if (job.excluded) return { disposition: 'skip', reason: `excluded: ${job.excluded}` };
   const age = job.published_at ? now - Date.parse(job.published_at) : 0;
   if (!job.invited && age > policy.max_age_hours * 3_600_000) return { disposition: 'expired', reason: 'older than the recency window' };
-  if (job.invited) return null;
-  const low = underpaid(job.pay, policy);
+  // Always, invitations included (Chris, DEC-077).
+  const client = clientGate(job.client, policy);
+  if (client) return { disposition: 'skip', reason: client };
+  const low = job.invited ? null : underpaid(job.pay, policy);
   if (low) return { disposition: 'skip', reason: low };
-  // Only a fixed price says what the job is worth before anything is spent on it.
-  const unserious = job.pay.contract_type === 'fixed' ? unseriousClient(job.client_spent, job.pay.budget_max ?? 0, policy) : null;
-  if (unserious) return { disposition: 'skip', reason: unserious };
   return null;
-}
-
-const usd = (n: number): string => `$${Math.round(n).toLocaleString('en-US')}`;
-
-/**
- * Chris's rule for clients with little history: one who has spent less than a set amount on Upwork and asks for a job
- * worth many times that is not serious (DEC-075). Null when the rule does not apply, or the spending or the worth is unknown.
- */
-export function unseriousClient(spent: number | null, worth: number, policy: Settings['policy']): string | null {
-  const { low_below, job_multiple } = policy.client_spend;
-  if (spent === null || spent >= low_below || worth <= 0 || worth <= job_multiple * spent) return null;
-  const times = spent > 0 ? `, ${Math.floor(worth / spent)} times the ${usd(spent)} they have spent on Upwork` : ', and they have spent nothing on Upwork';
-  return `client not serious: the job is worth about ${usd(worth)}${times}`;
 }
 
 /** What Upwork says about a job's pay and its client, as code reads it. */
 export interface Listing {
   /** The fixed price, or the top hourly rate. */
   budget_max: number | null;
-  client_spent: number | null;
+  client: Client;
 }
 
-/** Roughly what a job is worth: its fixed price, or the expected hours at the client's top rate, or else at the floor. 0 when unknown. */
+/**
+ * Roughly what a client asks for: its fixed price, or the expected hours at the client's top rate, or else at the floor.
+ * Open-ended hourly work counts only its first `policy.client.hourly_ask_hours`, because months of hours say more about
+ * the work than about the client. 0 when unknown.
+ */
 export function jobWorth(f: Pick<GateFacts, 'contract_type' | 'expected_hours' | 'effective_hourly_at_budget'>, listing: Listing, policy: Settings['policy']): number {
   if (f.contract_type === 'fixed') return listing.budget_max || f.expected_hours * f.effective_hourly_at_budget;
-  return f.expected_hours * (f.effective_hourly_at_budget > 0 ? f.effective_hourly_at_budget : policy.rate_floor);
+  return Math.min(f.expected_hours, policy.client.hourly_ask_hours) * (f.effective_hourly_at_budget > 0 ? f.effective_hourly_at_budget : policy.rate_floor);
 }
 
 export interface GateFacts {
@@ -107,10 +100,31 @@ export function payFromGuess(f: Pick<GateFacts, 'contract_type' | 'effective_hou
   return f.contract_type === 'fixed' && (f.effective_hourly_at_budget <= 0 || f.effective_hourly_at_budget >= lowestRate('fixed', policy));
 }
 
-/** The ratings that code goes by: Claude's, except that a fixed price that pays at least the lowest rate is never rated below the minimum for its pay (DEC-070). */
-export function countedRatings(a: Pick<AssessmentInput, 'facts' | 'ratings'>, policy: Settings['policy']): Record<Factor, number> {
-  if (!payFromGuess(a.facts, policy) || a.ratings.commercial >= policy.minimum_rating) return a.ratings;
-  return { ...a.ratings, commercial: policy.minimum_rating };
+export interface Override {
+  rating: number;
+  why: string;
+}
+
+/**
+ * Where code overrides Claude's rating, with the rating it counts and why: a fixed price that pays at least the lowest
+ * rate is never rated below the minimum for its pay (DEC-070), and the client is held down by `clientCap` (DEC-077).
+ */
+export function overrides(a: Pick<AssessmentInput, 'facts' | 'ratings' | 'listing'>, policy: Settings['policy']): Partial<Record<Factor, Override>> {
+  const result: Partial<Record<Factor, Override>> = {};
+  if (payFromGuess(a.facts, policy) && a.ratings.commercial < policy.minimum_rating) {
+    result.commercial = { rating: policy.minimum_rating, why: 'Fixed price, so the guessed hours do not count against it.' };
+  }
+  const paysFloor = a.facts.effective_hourly_at_budget >= lowestRate(a.facts.contract_type, policy);
+  const cap = clientCap(a.listing.client, jobWorth(a.facts, a.listing, policy), paysFloor, policy);
+  if (cap && a.ratings.credibility > cap.rating) result.credibility = cap;
+  return result;
+}
+
+/** The ratings that code goes by: Claude's, with the `overrides`. */
+export function countedRatings(a: Pick<AssessmentInput, 'facts' | 'ratings' | 'listing'>, policy: Settings['policy']): Record<Factor, number> {
+  const counted = { ...a.ratings };
+  for (const [factor, { rating }] of Object.entries(overrides(a, policy)) as [Factor, Override][]) counted[factor] = rating;
+  return counted;
 }
 
 /** The first failed hard gate, or null (DISP-005). */
@@ -182,6 +196,14 @@ export function weakRatings(ratings: Ratings): (Rated & { factor: Factor })[] {
   return FACTORS.filter((f) => ratings[f].rating <= 3).map((factor) => ({ factor, ...ratings[factor] }));
 }
 
+/** What code scores: Claude's assessment, with the kind of contract and Upwork's numbers about pay and client. */
+export const scoreInput = (job: JobRow, output: Assessment): AssessmentInput => ({
+  ...output,
+  facts: { ...output.facts, contract_type: job.contract_type ?? 'hourly' },
+  listing: { budget_max: job.detail?.budget_max ?? job.summary.budget_max, client: job.summary.client },
+  ratings: Object.fromEntries(Object.entries(output.ratings).map(([factor, { rating }]) => [factor, rating])) as Record<Factor, number>,
+});
+
 export interface ScoredVerdict extends Verdict {
   score: number;
 }
@@ -190,7 +212,7 @@ export interface ScoredVerdict extends Verdict {
 export function decide(a: AssessmentInput, policy: Settings['policy']): ScoredVerdict {
   const ratings = countedRatings(a, policy);
   const score = totalScore(ratings, policy);
-  const gate = failedGate(a.facts, policy) ?? unseriousClient(a.listing.client_spent, jobWorth(a.facts, a.listing, policy), policy);
+  const gate = failedGate(a.facts, policy) ?? clientGate(a.listing.client, policy);
   if (gate) return { disposition: 'skip', reason: gate, score };
   const weak = MINIMUM_FACTORS.find((f) => ratings[f] < policy.minimum_rating);
   if (weak) return { disposition: 'skip', reason: `${FACTOR_NAMES[weak]} rated below the minimum`, score };

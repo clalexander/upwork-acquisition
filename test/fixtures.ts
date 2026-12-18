@@ -7,7 +7,7 @@ export const settings = {
   policy: {
     rate_floor: 50,
     fixed_price_floor_share: 0.4,
-    client_spend: { low_below: 500, job_multiple: 10 },
+    client: { spend_multiple: 10, hourly_ask_hours: 200, new_max_jobs: 3, lower_rate_countries: ['Freedonia', 'FRD', 'Ruritania'] },
     skip_hourly_below: 30,
     skip_fixed_up_to: 200,
     public_rate: 100,
@@ -17,7 +17,7 @@ export const settings = {
     competition: { half_at_proposals: 100, half_at_hours: 50, steepness: 1.5, reply_minutes: 30, growth: { half_after_minutes: 20, steepness: 1.5, typical_proposals: 40, typical_weight: 0.1 } },
     minimum_rating: 3,
     apply_threshold: 70,
-    full_assessment_from: { score: 45, ratings: { evidence: 2, commercial: 2, credibility: 2, arrangement: 2 }, sample: { one_in: 10, score: 40 } },
+    full_assessment_from: { score: 45, ratings: { evidence: 2, commercial: 2, arrangement: 2 }, sample: { one_in: 10, score: 40 } },
     boost_threshold: 80,
     review_threshold: 80,
     max_age_hours: 36,

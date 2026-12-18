@@ -8,7 +8,7 @@ import { heldRating, proposalsOnArrival, rateCompetition, type CompetitionRating
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { boostPlan, termProblems } from '../policy/money.ts';
-import { countedRatings, decide, isSampled, prefilter, underpaid, worthFullAssessment, type AssessmentInput, type Factor, type ScoredVerdict } from '../policy/score.ts';
+import { countedRatings, decide, isSampled, prefilter, scoreInput, underpaid, worthFullAssessment, type AssessmentInput, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, policyAt, type Settings, type SettingsStore } from '../settings.ts';
 import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
@@ -38,13 +38,6 @@ class WaitError extends Error {}
 
 /** Chris asked for this job or answered something about it, or a client invited them. */
 const isRequested = (job: JobRow): boolean => job.priority >= REQUESTED_PRIORITY;
-
-const scoreInput = (job: JobRow, output: Assessment): AssessmentInput => ({
-  ...output,
-  facts: { ...output.facts, contract_type: job.contract_type ?? 'hourly' },
-  listing: { budget_max: job.detail?.budget_max ?? job.summary.budget_max, client_spent: job.summary.client.total_spent },
-  ratings: Object.fromEntries(Object.entries(output.ratings).map(([factor, { rating }]) => [factor, rating])) as Record<Factor, number>,
-});
 
 /**
  * Takes jobs from "new" to a card in Slack. It only reads its own queue in the database, so it does not
@@ -116,7 +109,7 @@ export class Analysis implements DraftEditor {
           published_at: job.published_at?.toISOString() ?? null,
           invited: job.invitation_uid !== null,
           pay: job.summary,
-          client_spent: job.summary.client.total_spent,
+          client: job.summary.client,
         },
         policy,
       );

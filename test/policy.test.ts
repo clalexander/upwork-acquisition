@@ -2,14 +2,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { draftProblems } from '../src/policy/draft-checks.ts';
-import { countedRatings, decide, isSampled, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
+import { isNewClient, type Client } from '../src/policy/client.ts';
+import { countedRatings, decide, isSampled, overrides, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
 import { minutesBetween, policyAt } from '../src/settings.ts';
 import { settings } from './fixtures.ts';
 
 const { policy } = settings;
 const now = Date.parse('2026-01-10T12:00:00Z');
 const hoursAgo = (h: number) => new Date(now - h * 3_600_000).toISOString();
-const fresh = { applied: null, has_application: false, excluded: null, published_at: hoursAgo(1), invited: false, pay: { contract_type: 'hourly', budget_max: 80 }, client_spent: null } as const;
+const unknown: Client = { country: null, verified: null, rating: null, total_spent: null, total_hires: null, total_posted_jobs: null };
+const fresh = { applied: null, has_application: false, excluded: null, published_at: hoursAgo(1), invited: false, pay: { contract_type: 'hourly', budget_max: 80 }, client: unknown } as const;
 
 const good: AssessmentInput = {
   facts: {
@@ -17,7 +19,7 @@ const good: AssessmentInput = {
     azure_centered_build: false, ai_training_data_work: false, unpaid_or_speculative: false, survey_or_recruiting: false,
     openings_filled: false, mandatory_non_ai_gap: '',
   },
-  listing: { budget_max: 90, client_spent: null },
+  listing: { budget_max: 90, client: unknown },
   ratings: { evidence: 4, commercial: 4, credibility: 4, timing_competition: 4, value_stability: 4, arrangement: 4 },
   conditions: [],
   ai_gaps: [],
@@ -49,19 +51,49 @@ test('advertised pay below the limits skips a job unless the client invited Chri
   assert.equal(prefilter({ ...low, invited: true }, policy, now), null);
 });
 
-test('a client who has spent little and asks for many times that is not serious, whatever the score (DISP-016, DEC-075)', () => {
-  // Made-up rule: under $500 spent, more than 10 times the spending. 40 hours at $90 are worth $3,600.
-  const client = (client_spent: number | null) => decide({ ...good, listing: { ...good.listing, client_spent } }, policy);
-  assert.match(client(160).reason!, /^client not serious: the job is worth about \$3,600, 22 times the \$160/);
-  assert.match(client(0).reason!, /spent nothing/);
-  for (const fine of [null, 360, 500]) assert.equal(client(fine).disposition, 'apply', String(fine));
+test('a client who asks for many times what they spent is rated down, not skipped (DEC-077)', () => {
+  // Made-up rules: more than 10 times the spending; clients in the made-up Freedonia and Ruritania usually pay less. 40 hours at $90 are worth $3,600.
+  const client = (c: Partial<Client>, facts: Partial<AssessmentInput['facts']> = {}) => {
+    const input = { ...good, facts: { ...good.facts, ...facts }, listing: { ...good.listing, client: { ...unknown, ...c } } };
+    return { held: overrides(input, policy).credibility, verdict: decide(input, policy) };
+  };
+  const low = client({ total_spent: 160, verified: true });
+  assert.deepEqual([low.held?.rating, low.verdict.disposition], [1, 'apply']);
+  assert.match(low.held!.why, /about \$3,600, 22 times the \$160/);
+  assert.ok(low.verdict.score < decide(good, policy).score);
+  assert.equal(client({ total_spent: 360 }).held, undefined);
+  assert.equal(client({ total_posted_jobs: 8, verified: true }).held?.rating, 0, 'many jobs, never spent');
   // An unknown hourly budget counts at the floor: 40 hours at $50 are $2,000.
-  assert.equal(decide({ ...good, facts: { ...good.facts, effective_hourly_at_budget: 0 }, listing: { budget_max: null, client_spent: 190 } }, policy).disposition, 'skip');
-  // A fixed price shows it before anything is spent, unless the client invited Chris.
-  const fixed = { ...fresh, pay: { contract_type: 'fixed', budget_max: 5000 }, client_spent: 100 } as const;
-  assert.match(prefilter(fixed, policy, now)!.reason!, /50 times/);
-  assert.equal(prefilter({ ...fixed, invited: true }, policy, now), null);
-  assert.equal(prefilter({ ...fixed, pay: { contract_type: 'hourly', budget_max: 5000 } }, policy, now), null);
+  assert.equal(client({ total_spent: 190 }, { effective_hourly_at_budget: 0 }).held?.rating, 1);
+  // Months of hourly work count their first 200 hours only: $18,000 here, not $72,000.
+  assert.equal(client({ total_spent: 2000 }, { expected_hours: 800 }).held, undefined);
+  assert.equal(client({ total_hires: 3, total_posted_jobs: 5 }).held, undefined, 'hires without a sum: spending unknown');
+});
+
+test('a new client with verified payment and few jobs may be real, and is called out (DEC-077)', () => {
+  const fresh = { ...unknown, country: 'United States', verified: true, total_posted_jobs: 2 };
+  const rated = (c: Client) => overrides({ ...good, listing: { ...good.listing, client: c } }, policy).credibility?.rating;
+  assert.ok(isNewClient(fresh));
+  assert.equal(rated(fresh), undefined);
+  assert.equal(rated({ ...fresh, verified: null }), 0, 'payment not known to be verified');
+  assert.equal(rated({ ...fresh, total_posted_jobs: 4 }), 0, 'too many jobs');
+  assert.equal(rated({ ...fresh, country: 'FRD' }), 0, 'a region that usually pays less');
+  assert.ok(!isNewClient({ ...fresh, total_spent: 50 }));
+  assert.ok(!isNewClient(unknown), 'the search said nothing');
+});
+
+test('a region that usually pays less holds the client at 3, and skips it with payment not verified (DISP-016, DEC-077)', () => {
+  const rich = { ...unknown, country: 'Ruritania', verified: true, total_spent: 90_000 };
+  const held = (c: Client, effective_hourly_at_budget = 90) => overrides({ ...good, facts: { ...good.facts, effective_hourly_at_budget }, listing: { ...good.listing, client: c } }, policy).credibility?.rating;
+  assert.equal(held(rich), undefined, 'the budget pays the floor');
+  assert.equal(held(rich, 30), 3);
+  assert.equal(held({ ...rich, country: 'Germany' }, 30), undefined);
+  const unverified = { ...fresh, client: { ...rich, verified: false } };
+  assert.match(prefilter(unverified, policy, now)!.reason!, /payment not verified/);
+  assert.equal(prefilter({ ...unverified, invited: true }, policy, now)?.disposition, 'skip', 'always');
+  assert.equal(prefilter({ ...unverified, client: { ...rich, verified: null } }, policy, now), null, 'not known');
+  assert.equal(prefilter({ ...unverified, client: { ...rich, verified: false, country: 'Canada' } }, policy, now), null);
+  assert.equal(decide({ ...good, listing: { ...good.listing, client: unverified.client } }, policy).disposition, 'skip');
 });
 
 test('score is the weighted total of the six ratings', () => {
@@ -93,7 +125,7 @@ test('guessed hours never skip a fixed price that pays at least a share of the f
   assert.equal(fixed(25, 2, true).disposition, 'apply');
   assert.match(fixed(19, 4, true).reason!, /firm budget/);
   assert.match(decide({ ...good, facts: { ...good.facts, effective_hourly_at_budget: 25 }, ratings: { ...good.ratings, commercial: 2 } }, policy).reason!, /pay rated below/, 'hourly');
-  const first = countedRatings({ facts: { ...good.facts, contract_type: 'fixed', effective_hourly_at_budget: 30 }, ratings: { ...good.ratings, commercial: 1.5 } }, policy);
+  const first = countedRatings({ ...good, facts: { ...good.facts, contract_type: 'fixed', effective_hourly_at_budget: 30 }, ratings: { ...good.ratings, commercial: 1.5 } }, policy);
   assert.ok(worthFullAssessment(first, policy), 'the first pass too');
 });
 
@@ -103,8 +135,9 @@ test('small jobs need the public rate to qualify', () => {
   assert.equal(withFacts({ expected_hours: 3, effective_hourly_at_budget: 100 }).disposition, 'skip');
 });
 
-test('factor minimums and the threshold skip weak jobs (DISP-006, DISP-007)', () => {
-  assert.match(withRatings({ credibility: 2, evidence: 5, commercial: 5 }).reason!, /client rated/);
+test('factor minimums and the threshold skip weak jobs, and a weak client only costs points (DISP-006, DISP-007)', () => {
+  assert.match(withRatings({ arrangement: 2, evidence: 5, commercial: 5 }).reason!, /arrangement rated/);
+  assert.deepEqual(withRatings({ credibility: 0, evidence: 5, commercial: 5 }), { disposition: 'apply', reason: null, score: 78 });
   assert.equal(withRatings({ timing_competition: 1 }).disposition, 'apply');
   assert.match(withRatings({ evidence: 3, commercial: 3, credibility: 3 }).reason!, /threshold/);
 });

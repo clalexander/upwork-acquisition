@@ -2,12 +2,13 @@ import { nearLimit, type Spending } from '../claude/budget.ts';
 import { callsText, JOB_LISTS, pagesRefusedSince, pagesText, refusalText, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
 import type { ApplicationRow, JobRow, Stage } from '../store.ts';
 import type { ProposalState } from '../upwork/parse.ts';
+import { usd } from '../text.ts';
 import { SOURCES, type Source } from '../workflows/runner.ts';
 import { OUTSTANDING_HEADER, outstandingRow } from './summary.ts';
 import { competition, proposalUrl, range, VERDICTS } from './job-card.ts';
 import {
   actions, ago, alert, barChart, beside, button, buttonCell, context, escape, fold, heading, linkCell, numberCell, plain, section, slackTime, sortableTable, table, tags, tiles,
-  timeCell, usd, words, type Block, type Cell, type Color, type Tag,
+  timeCell, words, type Block, type Cell, type Color, type Tag,
 } from './kit.ts';
 
 export interface HomeData {
@@ -114,11 +115,11 @@ function payCell({ summary: s, detail, contract_type }: JobRow): Cell {
 /** The jobs table takes the most room; this leaves the rest of Slack's 20,000 characters to the other tables. */
 const WAITING_CHARACTERS = 5_000;
 
-/** What waits for Chris, each with a button to its message and, for a job, one to skip it there (development note 25). */
+/** What waits for Chris, each with a link to its message and, for a job, a button to skip it there (FR-047). */
 function waitingTable(items: HomeData['waiting']): Block {
-  const rows = items.map((i, n): Cell[] => [
-    ...outstandingRow(i),
-    buttonCell('home_view', 'View', String(n), i.url),
+  const rows = items.map((i): Cell[] => [
+    ...outstandingRow(i, i.ask),
+    linkCell('View', i.url),
     i.type === 'job' && i.job_id ? buttonCell('home_skip', 'Skip', i.job_id) : '-',
   ]);
   return sortableTable('home_waiting', 'Most urgent first', [...OUTSTANDING_HEADER, 'View', 'Skip'], rows, 10, WAITING_CHARACTERS);

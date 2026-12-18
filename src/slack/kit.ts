@@ -8,10 +8,6 @@ export const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', 
 /** For text of our own that may quote a client: formatting stays, mentions and links do not work. */
 export const escapeText = (s: string) => s.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 export const words = (s: string) => s.replaceAll('_', ' ');
-export const usd = (n: number) => {
-  const digits = Math.abs(n) >= 1000 || Number.isInteger(n) ? 0 : 2;
-  return `$${n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
-};
 export const bullets = (items: string[]) => items.map((i) => `• ${escape(i)}`).join('\n');
 export const slackTime = (d: Date) => `<!date^${Math.floor(d.getTime() / 1000)}^{time}|${d.toISOString()}>`;
 
@@ -110,13 +106,12 @@ export const numberCell = (value: number, text: string): Cell => ({ block: { typ
 /** Separates a row's value from the name of its button's action. */
 export const ROW_VALUE = '~';
 /**
- * A button in a row of a sortable table; with `url`, it opens that. Its action ID names the row, because Slack wants action
- * IDs unique within a block, and a table that sorts and pages its rows sent the value of another row when they were all the
- * same (development note 15).
+ * A button in a row of a sortable table. Its action ID names the row, because Slack wants action IDs unique within a block,
+ * and a table that sorts and pages its rows sent the value of another row when they were all the same (development note 15).
+ * Never a link button: tapping one in a table made the Slack app crash (2026-12-18), so a link in a table is a `linkCell`.
  */
-export const buttonCell = (action_id: string, text: string, value: string, url?: string): Cell => ({
-  block: { type: 'action_cell', element: { ...button(`${action_id}${ROW_VALUE}${value}`, text, value), ...(url ? { url } : {}) }, fallback: rawText('-') },
-  length: text.length,
+export const buttonCell = (action_id: string, text: string, value: string): Cell => ({
+  block: { type: 'action_cell', element: button(`${action_id}${ROW_VALUE}${value}`, text, value), fallback: rawText('-') }, length: text.length,
 });
 /** Matches the buttons of `buttonCell` with this action, in every row. */
 export const rowAction = (action_id: string): RegExp => new RegExp(`^${action_id}${ROW_VALUE}`);

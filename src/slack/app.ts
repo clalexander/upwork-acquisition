@@ -763,8 +763,7 @@ export class SlackInterface implements Notifier {
     onHome('home_resume', () => setPaused(this.sql, 'all', false));
     onHome('home_list', (list) => void (this.homeList = list as JobList));
     onHome(rowAction('home_assess'), async (id) => this.say(await jobs.analyze(id)));
-    // View opens its message by itself; Skip asks for the reason in the same window as the card's.
-    this.app.action(rowAction('home_view'), async ({ ack }) => ack());
+    // Skip on Home asks for the reason in the same window as the card's.
     on(rowAction('home_skip'), async ({ value, trigger }) => open(trigger, skipModal((await store.job(value))!)), { opens: true });
   }
 

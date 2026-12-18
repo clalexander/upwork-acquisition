@@ -3,15 +3,17 @@ import { boostPlan, effectiveRate, grossRevenue } from '../policy/money.ts';
 import type { Strategy } from '../policy/strategy.ts';
 import { headlineOf, jobAsk, jobStep, jobUrgency, openQuestions, type Ask, type JobAsk } from '../policy/attention.ts';
 import type { BoostState } from '../policy/proposals.ts';
+import { isNewClient } from '../policy/client.ts';
 import { proposalsOnArrival } from '../policy/competition.ts';
-import { changedRatings, countedRatings, FACTOR_NAMES, FACTORS, weakRatings, type Factor } from '../policy/score.ts';
+import { changedRatings, countedRatings, FACTOR_NAMES, FACTORS, overrides, scoreInput, weakRatings, type Factor } from '../policy/score.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
 import { RETRY_AFTER_MS, termsOf } from '../submission.ts';
+import { usd } from '../text.ts';
 import { PROPOSALS_URL, stripTags, TIER_FLOORS, type ProposalState } from '../upwork/parse.ts';
 import { TIMING_LABELS } from './card-form.ts';
 import {
-  actions, ago, bullets, busyLine, button, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, slackTime, table, usd, verbatim, words,
+  actions, ago, bullets, busyLine, button, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, slackTime, table, verbatim, words,
   type Block, type Color, type Pages, type Tag,
 } from './kit.ts';
 import { boostPreview, proposalPreview } from './preview.ts';
@@ -140,8 +142,17 @@ function overview(data: Assessed): Block {
     ['Opportunity', draft ? opportunity(draft) : expected(data)],
     ['Client budget', budget ? `${budget}${job.contract_type === 'hourly' ? '/h' : ' fixed'}` : 'Not stated'],
     ['Connects', `${cost}${balance === null ? '' : `, balance ${balance}`}`],
-    ['Client', [s.client.rating ? `★ ${s.client.rating.toFixed(1)}` : 'No rating', spent, s.client.country ?? ''].filter(Boolean).join(', ')],
+    ['Client', clientText(s.client, spent)],
   ]);
+}
+
+const PAYMENT: Record<string, string> = { true: 'payment verified', false: 'payment not verified', null: 'payment not known' };
+
+/** A new client is called out, because Chris decides whether they may be real (DEC-077). */
+function clientText(c: JobRow['summary']['client'], spent: string): string {
+  if (!isNewClient(c)) return [c.rating ? `★ ${c.rating.toFixed(1)}` : 'No rating', spent, c.country ?? ''].filter(Boolean).join(', ');
+  const posted = c.total_posted_jobs ? `${c.total_posted_jobs} ${c.total_posted_jobs === 1 ? 'job' : 'jobs'} posted` : '';
+  return `🆕 *New client*: nothing spent or hired on Upwork yet, ${[PAYMENT[String(c.verified)], posted, c.country ?? ''].filter(Boolean).join(', ')}`;
 }
 
 const NOT_SENT: Tag = ['Not sent', 'gray'];
@@ -231,10 +242,14 @@ function forChrisFold({ job, assessment, draft }: Assessed): Block[] {
 
 function matchFold(data: Assessed): Block {
   const a = data.assessment.output;
-  const ratings = Object.fromEntries(FACTORS.map((f) => [f, a.ratings[f].rating])) as Record<Factor, number>;
-  const counted = countedRatings({ facts: { ...a.facts, contract_type: data.job.contract_type ?? 'hourly' }, ratings }, data.settings.policy);
-  // A fixed price that pays enough is not held back by guessed hours (DEC-070), and the card says so.
-  const why = (f: Factor) => (counted[f] === ratings[f] ? a.ratings[f].why : `Fixed price, so the guessed hours do not count against it (rated ${ratings[f]}). ${a.ratings[f].why}`);
+  const input = scoreInput(data.job, a);
+  const changed = overrides(input, data.settings.policy);
+  const counted = countedRatings(input, data.settings.policy);
+  // Where code overrides a rating (DEC-070, DEC-077), the card says why, and what Claude had rated.
+  const why = (f: Factor) => {
+    const o = changed[f];
+    return o ? `${o.why} Rated ${input.ratings[f]} without that: ${a.ratings[f].why}` : a.ratings[f].why;
+  };
   return fold('dart', 'Match', [matchTag(data) ?? ['Not scored', 'gray']], [
     table([['Factor', '0 to 5', 'Why'], ...FACTORS.map((f) => [FACTOR_NAMES[f], [String(counted[f]), ratingColor(counted[f])] as Tag, why(f)])]),
     ...(a.requirements.length > 0

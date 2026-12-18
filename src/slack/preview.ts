@@ -1,7 +1,8 @@
 import type { LiveBoost } from '../policy/money.ts';
 import type { Settings } from '../settings.ts';
 import type { PreviewRow } from '../store.ts';
-import { actions, button, escapeText, fields, section, slackTime, usd, type Block } from './kit.ts';
+import { usd } from '../text.ts';
+import { actions, button, escapeText, fields, section, slackTime, type Block } from './kit.ts';
 
 /** The bids Upwork showed, as one sentence, or nothing. */
 export function bidsLine(boost: LiveBoost | null): string {

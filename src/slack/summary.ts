@@ -1,15 +1,15 @@
 import { headlineOf } from '../policy/attention.ts';
 import type { Outstanding, Summary } from '../report.ts';
-import { cut } from '../text.ts';
-import { ago, bullets, context, escape, linkCell, opening, section, table, URGENCY_TAGS, usd, type Block, type Cell } from './kit.ts';
+import { cut, usd } from '../text.ts';
+import { ago, bullets, context, escape, linkCell, opening, section, table, URGENCY_TAGS, type Block, type Cell } from './kit.ts';
 
 export const OUTSTANDING_HEADER = ['What', 'Job', 'How urgent', 'Since'];
-/** One thing that waits for Chris: what to do, linked to its message, the job, how urgent it is, and since when. */
-export const outstandingRow = (i: Outstanding & { url: string }): Cell[] => [linkCell(i.ask, i.url), cut(i.title, 100), URGENCY_TAGS[i.urgency], ago(i.since)];
+/** One thing that waits for Chris: what to do, by default linked to its message, the job, how urgent it is, and since when. */
+export const outstandingRow = (i: Outstanding & { url: string }, what: Cell = linkCell(i.ask, i.url)): Cell[] => [what, cut(i.title, 100), URGENCY_TAGS[i.urgency], ago(i.since)];
 
 /** What waits for Chris, most urgent first, each with the link to its message. */
 export function outstandingTable(items: (Outstanding & { url: string })[]): Block {
-  return table([OUTSTANDING_HEADER, ...items.map(outstandingRow)]);
+  return table([OUTSTANDING_HEADER, ...items.map((i) => outstandingRow(i))]);
 }
 
 /** The message that Chris gets once or twice a day: first what waits for them, then what happened. */

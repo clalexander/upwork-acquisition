@@ -18,10 +18,19 @@ export const SettingsSchema = z.object({
      */
     fixed_price_floor_share: z.number().positive().max(1),
     /**
-     * A client who has spent less than `low_below` on Upwork and asks for a job worth more than `job_multiple` times that
-     * is not serious, and the job is skipped (DEC-075).
+     * Code's part of the client rating (DEC-077). A job worth more than `spend_multiple` times what the client has spent
+     * holds the rating at 1, or at 0 when they spent nothing, unless the client is new with verified payment, at most
+     * `new_max_jobs` jobs posted and outside `lower_rate_countries`. Such a country holds the rating at 3 unless the budget
+     * pays the floor, and with payment not verified it skips the job.
      */
-    client_spend: z.object({ low_below: z.number().min(0), job_multiple: z.number().positive() }),
+    client: z.object({
+      spend_multiple: z.number().positive(),
+      /** The most hours of hourly work that count in what the client asks for. */
+      hourly_ask_hours: z.number().positive(),
+      new_max_jobs: z.number().int().min(0),
+      /** As Upwork names them, in full or by three-letter code; letter case and accents do not matter. */
+      lower_rate_countries: z.array(z.string()),
+    }),
     /** Jobs that advertise less are skipped before anything is spent on them. */
     skip_hourly_below: z.number().min(0),
     skip_fixed_up_to: z.number().min(0),
@@ -58,7 +67,7 @@ export const SettingsSchema = z.object({
     /** What the cheap first pass must find before the full assessment is worth its cost. */
     full_assessment_from: z.object({
       score: z.number(),
-      ratings: z.object({ evidence: z.number(), commercial: z.number(), credibility: z.number(), arrangement: z.number() }),
+      ratings: z.object({ evidence: z.number(), commercial: z.number(), arrangement: z.number() }),
       /** One of so many jobs that just miss this, down to `score`, is assessed all the same, to see whether good ones get lost. */
       sample: z.object({ one_in: z.number().int().positive(), score: z.number() }),
     }),
