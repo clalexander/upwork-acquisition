@@ -1,7 +1,7 @@
 // TST-003: nothing is written to Upwork without Chris's two taps on the same preview.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SubmissionService, type SubmissionStore } from '../src/submission.ts';
+import { questionsIn, SubmissionService, type SubmissionStore } from '../src/submission.ts';
 import type { BoostRefusal } from '../src/policy/proposals.ts';
 import type { ApplicationRow, DraftRow, JobRow, PreviewRow, Stage } from '../src/store.ts';
 import { isAllowed } from '../src/upwork/access.ts';
@@ -13,9 +13,9 @@ const JOB = '1';
 const PROPOSAL = '7';
 type Json = Record<string, any>;
 
-function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; unread?: boolean; questions?: string[]; applied?: boolean; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing']; letter?: string } = {}) {
+function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; cooldown?: number; unread?: boolean; questions?: string[]; applied?: boolean; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing']; letter?: string } = {}) {
   const clock = { now: Date.parse('2026-01-10T12:00:00Z') };
-  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, turn: 0, interest_level: 3, boost_timing: options.timing ?? null, submit_failure: null, detail: options.unread ? null : { screening_questions: options.questions ?? ['Why you?'] } } as unknown as JobRow;
+  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, turn: 0, interest_level: 3, boost_timing: options.timing ?? null, submit_failure: null, pasted_page: null, detail: options.unread ? null : { screening_questions: options.questions ?? ['Why you?'] } } as unknown as JobRow;
   const draft = {
     job_id: JOB, version: 1,
     strategy_snapshot: { bidding: { boost: 'when_client_active', share_of_ceiling: 1 } },
@@ -38,6 +38,11 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     application: async (id) =>
       id === PROPOSAL ? ({ proposal_id: id, job_id: JOB, status: 'Submitted', boosted: false, strategy: null, submitted_at: new Date(clock.now - 7_200_000), ...options.application } as ApplicationRow) : undefined,
     hasApplication: async () => options.applied ?? false,
+    keepPage: async (_, response) => {
+      const detail = { applied: response.applied ?? null, can_apply: response.can_apply ?? null, open: response.open ?? true, screening_questions: response.screening_questions ?? [] } as unknown as JobRow['detail'] & {};
+      job.detail = detail;
+      return detail;
+    },
     connectsBalance: async () => 500,
     boostCase: async (a) => ({ boosted: a.boosted, posted_at: new Date(clock.now - 10_800_000), refusal, balance: 500, active_since: options.active === false ? null : new Date(clock.now - 3_600_000) }),
     proposalStates: async () => [],
@@ -67,6 +72,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
   };
 
   const defaults: Record<string, (params: Json, count: number) => Json> = {
+    'find_jobs get': () => ({ open: true, can_apply: true, screening_questions: ['Why you?'] }),
     'list_freelancer_proposals invitations': () => ({ data: { invitations: [] } }),
     'list_freelancer_proposals list': () => ({ data: { vendorProposals: { edges: listed.map((node) => ({ node })) } } }),
     'manage_proposals create': (_, count) => ({
@@ -91,7 +97,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
         calls.push({ name, params });
         return (options.responses?.[name] ?? defaults[name])(params, count(name));
       },
-      gate: { interactive: (action) => action() },
+      gate: { interactive: (action) => action(), cooldownLeft: () => options.cooldown ?? 0 },
     },
     settings: () => settings,
     highlights: () => ({}),
@@ -216,6 +222,11 @@ test('no preview is kept for a job that cannot be applied to (SUB-003)', async (
   const refused = setup({ responses: { 'manage_proposals create': () => ({ preview_id: 'p', can_apply: false }) } });
   assert.equal((await refused.service.prepare(CHRIS, JOB)).type, 'unavailable');
   assert.deepEqual([refused.previews.size, refused.job.stage], [0, 'awaiting_user']);
+  for (const page of [{ applied: true }, { open: false }, { can_apply: false }]) {
+    const t = setup({ unread: true, responses: { 'find_jobs get': () => page } });
+    assert.equal((await t.service.prepare(CHRIS, JOB)).type, 'unavailable');
+    assert.equal(t.count('manage_proposals create'), 0);
+  }
 });
 
 test('a job that became private, or that Chris was invited to, stays with Chris and says why (SUB-021, SUB-022)', async () => {
@@ -262,13 +273,32 @@ test('a proposal with a gap in it never becomes a preview (SUB-024)', async () =
   assert.equal(t.calls.length, 0);
 });
 
-test('Prepare never opens the job page, and a job whose page was never read still gets its preview (SUB-002, DEC-072)', async () => {
+test('Prepare opens a job page that was never read, and goes by one read before (SUB-002, DEC-073)', async () => {
   const read = setup();
   await read.ready();
+  assert.equal(read.count('find_jobs get'), 0);
   const t = setup({ unread: true });
-  const preview = await t.ready();
-  assert.equal(t.calls.filter((c) => c.name === 'find_jobs get').length + read.calls.filter((c) => c.name === 'find_jobs get').length, 0);
-  assert.match(preview.details!.notes.join(), /have not opened the job page/);
+  await t.ready();
+  assert.equal(t.count('find_jobs get'), 1);
+  assert.deepEqual(t.job.detail?.screening_questions, ['Why you?']);
+});
+
+test('without the job page, Chris pastes the questions and the preview is made from them (SUB-026, DEC-073)', async () => {
+  for (const options of [{ cooldown: 60_000 }, { responses: { 'find_jobs get': () => { throw new UpworkError('throttled', 'refused'); } } }]) {
+    const t = setup({ unread: true, ...options });
+    assert.deepEqual(await t.service.prepare(CHRIS, JOB), { type: 'needs_page' });
+    assert.deepEqual([t.count('manage_proposals create'), t.job.stage], [0, 'awaiting_user']);
+    assert.equal(await t.service.pastePage(CHRIS, JOB, '1. Why you?\n2. When can you start?'), 2);
+    assert.deepEqual(await t.service.prepare(CHRIS, JOB), { type: 'questions', questions: ['Why you?', 'When can you start?'] });
+    await t.service.pastePage(CHRIS, JOB, 'Why you?');
+    assert.match((await t.ready()).details!.notes.join(), /ones you pasted/);
+  }
+  await assert.rejects(setup().service.pastePage('U_OTHER', JOB, 'none'));
+});
+
+test('pasted questions are read one per line, and "none" means none', () => {
+  assert.deepEqual(questionsIn('None.'), []);
+  assert.deepEqual(questionsIn(' 1) Why you?\n\n- What is your rate?\n\u2022 Describe a similar project '), ['Why you?', 'What is your rate?', 'Describe a similar project']);
 });
 
 test('a question on a job page read before that the draft does not answer comes back before anything is prepared', async () => {

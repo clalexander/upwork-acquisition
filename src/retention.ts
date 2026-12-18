@@ -1,14 +1,31 @@
 import type { Sql } from './db.ts';
-import { parseRow } from './upwork/parse.ts';
+import { cut } from './text.ts';
+import { jobUrl, parseRow, type JobSummary } from './upwork/parse.ts';
 
 /**
  * Upwork allows what its MCP server returns to be kept for 30 days at most (API & MCP Terms, 8.6). After that the raw
- * answers go, and what stays is the service's own: ratings, drafts, Chris's decisions, and what came of each proposal
- * (DEC-071). A job keeps its ID, link, title and dates, so that the results can still be told apart.
+ * answers go, and what stays is the service's own: ratings, drafts, Chris's decisions, what came of each proposal, and a
+ * summary of each job in the service's words (DEC-074).
  */
 export const KEPT = '30 days';
 
 export type Forgotten = Record<'observations' | 'proposal_looks' | 'account_looks' | 'previews' | 'proposals' | 'jobs' | 'issues', number>;
+
+/** What the service itself wrote about a job: the assessment's summary and requirements, or the quick screen's reason. */
+export interface OwnWords {
+  id: string;
+  outcome: string | null;
+  problem: string | null;
+  requirements: { requirement: string }[] | null;
+  screen: string | null;
+}
+
+/** A job as the service describes it, in place of Upwork's text: its own title, summary and list of skills. */
+export function ownSummary({ id, outcome, problem, requirements, screen }: OwnWords): JobSummary {
+  const title = outcome ? cut(outcome.replace(/\s+/g, ' ').trim(), 100) : `Job ${id}`;
+  const description = [outcome, problem].filter(Boolean).join(' ') || screen || '';
+  return { ...parseRow({ id }), url: jobUrl(id), title, description, skills: (requirements ?? []).map((r) => r.requirement) };
+}
 
 export async function forgetUpworkData(sql: Sql): Promise<Forgotten> {
   const old = sql`now() - ${KEPT}::interval`;
@@ -27,12 +44,20 @@ export async function forgetUpworkData(sql: Sql): Promise<Forgotten> {
     // Open issues keep what is needed to fix them.
     issues: await count(sql`update ai_issue set context = '{}'::jsonb where status <> 'open' and last_seen_at < ${old} and context <> '{}'::jsonb`),
   };
-  const jobs = await sql<{ id: string; url: string; title: string; contract_type: string | null; published_at: Date | null }[]>`
-    select id, url, title, contract_type, published_at from job
-    where last_seen_at < ${old} and coalesce(detail_at, last_seen_at) < ${old} and (detail is not null or coalesce(summary->>'description', '') <> '')`;
-  for (const { id, url, title, contract_type, published_at } of jobs) {
-    const summary = parseRow({ id, url, title, job_type: contract_type, published_date: published_at?.toISOString() ?? null });
-    await sql`update job set summary = ${sql.json(summary as never)}, detail = null where id = ${id}`;
+  const jobs = await sql<OwnWords[]>`
+    select j.id, a.output->'summary'->>'outcome' as outcome, a.output->'summary'->>'problem' as problem, a.output->'requirements' as requirements, t.reason as screen
+    from job j
+      left join lateral (select output from assessment where job_id = j.id order by version desc limit 1) a on true
+      left join triage t on t.job_id = j.id
+    where j.forgotten_at is null and j.last_seen_at < ${old} and coalesce(j.detail_at, j.last_seen_at) < ${old}`;
+  for (const words of jobs) {
+    const summary = ownSummary(words);
+    // Upwork's title, text, budget, client and posting time go; the kind of contract stays, as a label of the service.
+    await sql`
+      update job set summary = ${sql.json(summary as never)}, title = ${summary.title}, url = ${summary.url}, detail = null, pasted_page = null,
+        client_id = null, published_at = null, forgotten_at = now()
+      where id = ${words.id}`;
+    await sql`update application set job_title = ${summary.title} where job_id = ${words.id} and updated_at < ${old}`;
   }
   forgotten.jobs = jobs.length;
   return forgotten;

@@ -17,7 +17,7 @@ import type { JobActions, JobChanges } from '../workflows/job-actions.ts';
 import type { Notifier, ProposalNews } from '../workflows/notifier.ts';
 import type { Proposals } from '../workflows/proposals.ts';
 import { readNow, setPaused, WORKFLOWS, type Workflow } from '../workflows/runner.ts';
-import { answersModal, changeModal, readForm, skipModal } from './card-form.ts';
+import { answersModal, changeModal, pastePageModal, readForm, skipModal } from './card-form.ts';
 import { clientMessageBlocks, clientMessageText, clientMessageTitle, REPLY_ACTIONS, replyModal } from './client-message.ts';
 import { homeBlocks } from './home.ts';
 import { cardTitle, earlierDraft, jobCard, matchText, type CardData } from './job-card.ts';
@@ -452,6 +452,8 @@ export class SlackInterface implements Notifier {
           detail: result.questions.map((q) => `• ${escape(q)}`).join('\n'),
         };
       }
+      case 'needs_page':
+        return { result: '⚠️ Upwork did not open the job page for me, so I cannot see whether the client asks questions. Tap *Paste the questions* on the card and paste them from the job on Upwork, or write none, and I prepare it from that. Nothing was sent.' };
       case 'superseded':
         return { result: 'I stopped preparing the preview, because you asked for something else. Nothing was sent.' };
       case 'unavailable':
@@ -685,6 +687,7 @@ export class SlackInterface implements Notifier {
     on('change', async ({ value, trigger }) => open(trigger, changeModal(withDraft(await this.formData(value)))), { opens: true });
     on('skip', async ({ value, trigger }) => open(trigger, skipModal(isSample(value) ? this.sample().job : (await store.job(value))!)), { opens: true });
     on('prepare', ({ value, thread }) => this.onJob(value, thread, 'Yes, prepare it', () => this.prepare(value)));
+    on('paste_page', async ({ value, trigger }) => open(trigger, pastePageModal(isSample(value) ? this.sample().job : (await store.job(value))!)), { opens: true });
     on('write', ({ value, thread }) => this.onJob(value, thread, 'write the proposal', async () => ({ result: await jobs.write(value) })));
     on('stop', ({ value, thread }) => this.onJob(value, thread, 'Stop', async () => ({ result: await jobs.stop(value) })), { interrupts: true });
     on('keep_draft', ({ value, thread }) => this.onJob(value, thread, 'go on with the draft', async () => ({ result: await jobs.keepDraft(value) })));
@@ -814,6 +817,20 @@ export class SlackInterface implements Notifier {
       });
 
     on('answer', async (state, jobId) => readForm(state, await this.formData(jobId)), (changes, job) => this.answered(job.id, changes));
+    on(
+      'paste_page',
+      async (state) => {
+        const text = readOne(state, 'questions') ?? '';
+        if (!text.trim()) throw new Error('Paste the questions, or write none.');
+        return text;
+      },
+      (text, job) =>
+        this.onJob(job.id, job.slack_ts, 'Prepare it with these questions', async () => {
+          const n = await this.services.submission.pastePage(this.userId, job.id, text);
+          const prepared = await this.prepare(job.id);
+          return { ...prepared, result: `${n === 0 ? 'No questions, as you said.' : `${n} question${n === 1 ? '' : 's'} from you.`} ${prepared.result}` };
+        }),
+    );
     on(
       'change',
       async (state, jobId) => {

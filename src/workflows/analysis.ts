@@ -14,7 +14,7 @@ import { isQuiet, policyAt, type Settings, type SettingsStore } from '../setting
 import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
-import { parseDetail, tierOf, withoutText, type JobDetail } from '../upwork/parse.ts';
+import { tierOf, withoutText } from '../upwork/parse.ts';
 import type { DraftEditor } from './job-actions.ts';
 import type { JobWork } from './job-work.ts';
 import type { Notifier } from './notifier.ts';
@@ -154,7 +154,7 @@ export class Analysis implements DraftEditor {
   detail = (forChris = false): Promise<boolean> =>
     this.next('detail_queued', forChris, async (job) => {
       if (!hasFullText(job)) {
-        const detail = await this.keepPage(job, await this.open(job));
+        const detail = await this.store.keepPage(job, await this.open(job));
         if (detail.applied) return this.drop(job, 'already_applied', 'already applied');
         if (!detail.open) return this.drop(job, 'closed', 'the listing is closed');
         const excluded = await this.store.exclusionFor(job.summary, detail.client_id);
@@ -165,31 +165,15 @@ export class Analysis implements DraftEditor {
       await this.store.advance(job.id, 'detail_queued', 'assess_queued');
     });
 
-  /** Stores a job page that Upwork opened. */
-  private async keepPage(job: JobRow, response: Json): Promise<JobDetail> {
-    const detail = parseDetail(response);
-    await this.store.observe(job.id, 'detail', 'get', response);
-    await this.store.patch(job.id, {
-      detail,
-      detail_at: new Date(),
-      client_id: detail.client_id,
-      contract_type: detail.contract_type ?? job.contract_type,
-      title: detail.title || job.title,
-      url: detail.url || job.url,
-      applied: detail.applied,
-    });
-    return detail;
-  }
-
   /**
    * The job with its page, when Upwork opens it, for a letter that Chris asked for: the page names the client's questions.
-   * Without it the letter is written all the same, and the official preview shows the questions later (DEC-072).
+   * Without it the letter is written all the same, and Prepare tries the page again (DEC-073).
    */
   private async withPage(job: JobRow): Promise<JobRow> {
     if (job.detail || this.upwork.gate.cooldownLeft('detail') > 0) return job;
     try {
       const response = await this.upwork.call('interactive', 'find_jobs', 'get', { id: job.id });
-      return { ...job, detail: await this.keepPage(job, response) };
+      return { ...job, detail: await this.store.keepPage(job, response) };
     } catch (error) {
       if (!(error instanceof UpworkError && (error.type === 'throttled' || error.type === 'rejected'))) throw error;
       log('job_page_skipped', { job_id: job.id, step: 'draft', error: errorText(error).slice(0, 200) });

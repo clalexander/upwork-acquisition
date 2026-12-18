@@ -6,7 +6,7 @@ import { boostRefusal, boostState, type BoostCase, type BoostRefusal } from './p
 import type { Settings } from './settings.ts';
 import type { ApplicationRow, DraftRow, JobRow, Move, PreviewDetails, PreviewRow, PreviewStatus, Stage, SubmitFailure } from './store.ts';
 import { UpworkError } from './upwork/gateway.ts';
-import { stripTags, type ProposalState } from './upwork/parse.ts';
+import { stripTags, type JobDetail, type ProposalState } from './upwork/parse.ts';
 
 type Json = Record<string, any>;
 
@@ -29,6 +29,7 @@ export interface SubmissionStore {
   draft(id: string): Promise<DraftRow | undefined>;
   application(proposalId: string): Promise<ApplicationRow | undefined>;
   hasApplication(jobId: string): Promise<boolean>;
+  keepPage(job: JobRow, response: Json): Promise<JobDetail>;
   connectsBalance(): Promise<number | null>;
   boostCase(application: ApplicationRow, job: JobRow): Promise<BoostCase>;
   proposalStates(proposalId: string, limit: number): Promise<{ state: ProposalState }[]>;
@@ -47,7 +48,7 @@ export interface SubmissionStore {
 
 export interface SubmissionUpwork {
   call(lane: 'interactive', tool: string, action: string, params?: Json): Promise<Json>;
-  gate: { interactive<T>(action: () => Promise<T>): Promise<T> };
+  gate: { interactive<T>(action: () => Promise<T>): Promise<T>; cooldownLeft(lane: 'detail'): number };
 }
 
 export interface SubmissionDeps {
@@ -63,10 +64,21 @@ export interface SubmissionDeps {
 export type PrepareResult =
   | { type: 'ready'; preview: PreviewRow }
   | { type: 'questions'; questions: string[] }
+  /** Upwork did not open the job page, so Chris pastes the client's questions (DEC-073). */
+  | { type: 'needs_page' }
   | { type: 'unavailable'; reason: string }
   /** Chris asked for something else meanwhile, so the preview does not count. */
   | { type: 'superseded' }
   | { type: 'blocked'; reason: string };
+
+/** The questions in what Chris pasted: one per line, without numbers or bullets. "None" means that the job asks none. */
+export function questionsIn(text: string): string[] {
+  if (/^\s*(none|no questions?)\W*$/i.test(text)) return [];
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[-*\u2022]|\(?\d+[.):])\s*/, '').trim())
+    .filter((line) => line.length > 0);
+}
 
 export type ConfirmResult =
   | { type: 'submitted'; preview: PreviewRow; proposal: Json | null }
@@ -117,6 +129,27 @@ export class SubmissionService {
     return { type: 'superseded' };
   }
 
+  /** Keeps the client's questions that Chris pasted, because Upwork did not open the job page (DEC-073). */
+  async pastePage(actorId: string, jobId: string, text: string): Promise<number> {
+    if (actorId !== this.deps.userId) throw new Error('Only Chris can do this.');
+    const questions = questionsIn(text);
+    await this.deps.store.patch(jobId, { pasted_page: { questions, at: new Date(this.now()).toISOString() } });
+    await this.deps.store.recordAction(actorId, 'paste_page', jobId, { questions: questions.length });
+    return questions.length;
+  }
+
+  /** The job page, or null while Upwork refuses to open it. */
+  private async openJob(jobId: string): Promise<Json | null> {
+    const { upwork } = this.deps;
+    if (upwork.gate.cooldownLeft('detail') > 0) return null;
+    try {
+      return await upwork.call('interactive', 'find_jobs', 'get', { id: jobId });
+    } catch (error) {
+      if (error instanceof UpworkError && error.type === 'throttled') return null;
+      throw error;
+    }
+  }
+
   private async tryPreview(jobId: string, draft: DraftRow, turn: number): Promise<PrepareResult> {
     const { store, upwork } = this.deps;
     try {
@@ -133,10 +166,18 @@ export class SubmissionService {
     const outdated = async () => !(await store.isCurrent({ id: jobId, stage: 'preview_pending', turn }));
     const job = (await store.job(jobId))!;
     const notes: string[] = [];
-    // The job page is not opened here: Upwork opens only a few a day, and its preview shows the questions and whether Chris
-    // can apply (DEC-072). A page read before still names questions early.
     if (job.applied || (await store.hasApplication(jobId))) return { type: 'unavailable', reason: 'You have already applied to this job.' };
-    if (!job.detail) notes.push('I have not opened the job page, because Upwork opens only a few a day. Upwork checked the proposal against the job for this preview.');
+    // The client's questions must be known first: from the job page, opened now if it never was, or as Chris pasted them (DEC-073).
+    let page = job.detail;
+    if (!page && !job.pasted_page) {
+      const fresh = await this.openJob(jobId);
+      if (!fresh) return { type: 'needs_page' };
+      page = await store.keepPage(job, fresh);
+      if (page.applied) return { type: 'unavailable', reason: 'You have already applied to this job.' };
+      if (!page.open) return { type: 'unavailable', reason: 'The listing is no longer open.' };
+      if (page.can_apply === false) return { type: 'unavailable', reason: 'Upwork says you cannot apply to this job.' };
+    }
+    if (!page) notes.push('Upwork did not open the job page for me, so the client\'s questions are the ones you pasted.');
     const answered = new Set(draft.output.screening_answers.map((a) => normalize(a.question)));
     const unanswered = (questions: string[]) => questions.some((q) => q && !answered.has(normalize(q)));
     const invitations = await upwork.call('interactive', 'list_freelancer_proposals', 'invitations', { job_posting_id: jobId });
@@ -146,7 +187,7 @@ export class SubmissionService {
       return { type: 'blocked', reason: 'The client invited you to this job, so Upwork only takes your answer to the invitation, on its own page. The draft has the letter and the price for it.' };
     }
 
-    const known = job.detail?.screening_questions ?? [];
+    const known = page?.screening_questions ?? job.pasted_page?.questions ?? [];
     if (unanswered(known)) return { type: 'questions', questions: known };
 
     const params = this.proposalParams(jobId, draft);

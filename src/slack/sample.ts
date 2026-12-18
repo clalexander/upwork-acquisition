@@ -57,6 +57,8 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     answered: false,
     wants_letter: true,
     submit_failure: null,
+    pasted_page: null,
+    forgotten_at: null,
   };
   const rating = (value: number, why: string) => ({ rating: value, why });
   const assessment: AssessmentRow = {

@@ -447,8 +447,14 @@ function decision(data: Assessed, step: JobAsk): Block[] {
     const { at, verified } = job.submit_failure!;
     return [
       section(`*You confirmed it, and Upwork failed to submit it.* ${verified ? 'Nothing was sent and no Connects were spent.' : 'I could not read your proposals afterwards, so check there first that it was not sent.'}${job.detail ? '' : ' Upwork had not let me open the job page, so the client may ask for something that I could not see. *Apply now* on Upwork shows it.'}\nThe surest way now: open the job on Upwork, tap *Apply now* there, and copy what is in *What the client gets* below. I notice it within about an hour and follow it from there.`),
-      actions(`job:${job.id}`, [{ ...link('Submit it on Upwork', job.url), style: 'primary' }, button('prepare', 'Try again here', job.id), button('change', 'Change something', job.id), skip]),
-      context(`Upwork asks not to repeat a failed request at once, so *Try again here* works from ${slackTime(new Date(Date.parse(at) + RETRY_AFTER_MS))} on${job.detail ? '' : ', and only once Upwork opens the job page for me'}.`),
+      actions(`job:${job.id}`, [
+        { ...link('Submit it on Upwork', job.url), style: 'primary' },
+        button('prepare', 'Try again here', job.id),
+        ...(job.detail || job.pasted_page ? [] : [button('paste_page', 'Paste the questions', job.id)]),
+        button('change', 'Change something', job.id),
+        skip,
+      ]),
+      context(`Upwork asks not to repeat a failed request at once, so *Try again here* works from ${slackTime(new Date(Date.parse(at) + RETRY_AFTER_MS))} on.${job.detail || job.pasted_page ? '' : ' It opens the job page first; if Upwork refuses, paste the questions.'}`),
     ];
   }
   if (step === 'skip') {
@@ -482,10 +488,10 @@ function decision(data: Assessed, step: JobAsk): Block[] {
   }
   const questions = openQuestions(job, assessment);
   const n = questions.length === 1 ? '1 question' : `${questions.length} questions`;
-  if (step === 'apply' && !job.detail) {
+  if (step === 'apply' && !job.detail && !job.pasted_page) {
     return [
-      actions(`job:${job.id}`, [{ ...link('Submit it on Upwork', job.url), style: 'primary' }, button('prepare', 'Prepare it here', job.id), button('change', 'Change something', job.id), skip]),
-      context('Upwork has not let me open this job page, so I cannot see whether the client asks questions. *Apply now* on Upwork shows them, and the text to copy is below. *Prepare it here* works once the page opens for me.'),
+      actions(`job:${job.id}`, [button('prepare', 'Yes, prepare it', job.id, 'primary'), button('paste_page', 'Paste the questions', job.id), button('change', 'Change something', job.id), skip]),
+      context("I have not read this job page yet, so *Prepare* opens it first to see the client's questions. If Upwork does not open it for me, paste them with *Paste the questions*, and I prepare it from that. Nothing is sent by this."),
     ];
   }
   return [

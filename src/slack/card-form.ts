@@ -110,6 +110,13 @@ export function changeModal(data: DraftData): Block {
   ]);
 }
 
+/** Where Chris pastes the client's questions when Upwork does not open the job page for the service (DEC-073). */
+export const pastePageModal = (job: JobRow): Block =>
+  modal('paste_page', "The client's questions", job.id, [
+    context(`Upwork did not open <${job.url}|this job> for me. Its questions stand on the job page under the description, and under *Apply now*.`),
+    textInput('questions', 'Questions, one per line', '', { multiline: true, optional: false, hint: 'Write "none" when the job asks no questions. Numbers and bullets are fine.' }),
+  ], 'Prepare');
+
 const EXCLUDE = ['nothing_else', 'this_client', 'a_keyword'];
 export const skipModal = (job: JobRow): Block =>
   modal('skip', 'Skip this job', job.id, [

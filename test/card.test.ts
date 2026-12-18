@@ -70,10 +70,10 @@ test('what the client gets stands apart from what is only for Chris (FR-035)', (
   assert.ok(['The confirmed letter', '$95/h', 'Sample highlight: platform rescue'].every((x) => submit.includes(x)) && !submit.includes(cover_letter.slice(0, 40)));
 });
 
-test('a job whose page was never read is sent on Upwork, where its questions show', () => {
-  const unread = at({ answered: true, detail: null });
-  assert.deepEqual(rows(unread), [['prepare', 'change', 'skip']]);
-  assert.match(JSON.stringify(messages(unread)), /Submit it on Upwork/);
+test('a job whose page was never read offers to paste its questions next to Prepare (DEC-073)', () => {
+  const unread = at({ answered: true, detail: null, pasted_page: null });
+  assert.deepEqual(rows(unread), [['prepare', 'paste_page', 'change', 'skip']]);
+  assert.deepEqual(rows(at({ answered: true, detail: null, pasted_page: { questions: [], at: '' } })), [['prepare', 'change', 'skip']]);
 });
 
 test('a failed submission asks to send it by hand (SUB-023)', () => {

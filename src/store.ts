@@ -10,7 +10,8 @@ import type { BoostTiming, Strategy } from './policy/strategy.ts';
 import { lateBoostLimit, type LiveBoost } from './policy/money.ts';
 import type { Disposition, ScoredVerdict } from './policy/score.ts';
 import type { Settings } from './settings.ts';
-import { createdAt, parseRow, proposalStatus, stripTags, TIER_FLOORS, tierOf, type JobDetail, type JobSummary, type ProposalState } from './upwork/parse.ts';
+import type { Json } from './upwork/gateway.ts';
+import { createdAt, parseDetail, parseRow, proposalStatus, stripTags, TIER_FLOORS, tierOf, type JobDetail, type JobSummary, type ProposalState } from './upwork/parse.ts';
 
 export type Stage =
   | 'new' | 'triage_queued' | 'detail_queued' | 'assess_queued' | 'draft_queued' | 'notify_queued' | 'awaiting_user'
@@ -75,6 +76,10 @@ export interface JobRow {
   wants_letter: boolean;
   /** Upwork's last failure to submit a proposal that Chris had confirmed. */
   submit_failure: SubmitFailure | null;
+  /** The client's questions as Chris pasted them, because Upwork would not open the job page (DEC-073). */
+  pasted_page: PastedPage | null;
+  /** When Upwork's text of the job gave way to the service's own summary (DEC-074). */
+  forgotten_at: Date | null;
 }
 
 /** What goes along when a job moves on. */
@@ -85,6 +90,12 @@ export interface Move {
   told?: string[];
   /** A new message in the conversation about its draft. */
   said?: { author: 'chris' | 'claude'; text: string } | null;
+}
+
+export interface PastedPage {
+  /** Empty when Chris said that the job asks none. */
+  questions: string[];
+  at: string;
 }
 
 export interface SubmitFailure {
@@ -197,7 +208,7 @@ export interface ProposalEventRow extends ProposalEvent {
 const AUCTION_LOOKS = 200;
 const json = (sql: Sql, value: unknown) => sql.json(value as never);
 /** Columns of a job that hold JSON. `facts` is left out, because it is never replaced. */
-const JOB_JSON: readonly (keyof JobRow)[] = ['summary', 'detail', 'submit_failure'];
+const JOB_JSON: readonly (keyof JobRow)[] = ['summary', 'detail', 'submit_failure', 'pasted_page'];
 
 /** Which assessment and draft a card shows, and whether it says that the client invited Chris. */
 export interface CardVersions {
@@ -233,6 +244,22 @@ export class Store {
       returning (xmax = 0) as inserted`;
     await this.observe(row.id, FULL_TEXT_SOURCE.test(source) ? 'search_row' : 'feed_row', source, raw);
     return saved.inserted;
+  }
+
+  /** Stores a job page that Upwork opened, with what it says about the job. */
+  async keepPage(job: JobRow, response: Json): Promise<JobDetail> {
+    const detail = parseDetail(response);
+    await this.observe(job.id, 'detail', 'get', response);
+    await this.patch(job.id, {
+      detail,
+      detail_at: new Date(),
+      client_id: detail.client_id,
+      contract_type: detail.contract_type ?? job.contract_type,
+      title: detail.title || job.title,
+      url: detail.url || job.url,
+      applied: detail.applied,
+    });
+    return detail;
   }
 
   async observe(jobId: string, type: string, source: string, payload: unknown): Promise<void> {
