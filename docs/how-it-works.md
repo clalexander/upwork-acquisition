@@ -68,7 +68,7 @@ AI rates five areas from 0 to 5 and gives a reason for each: how well the freela
 
 Experience that can be shown raises the rating. Missing experience alone does not rule a job out, because clients list more than they need and good engineers learn new tools with every project. Only what nobody can learn in time does, such as a license or a security clearance.
 
-Code then applies weights, minimum ratings and firm rules, such as the lowest acceptable rate, or a client who has spent little on Upwork and asks for a job worth many times that. The same ratings always lead to the same decision, and the card shows why. When a rule skips a job, the card says that the rule counts whatever the score.
+Code then applies weights, minimum ratings and firm rules, such as the lowest acceptable rate. Code also takes part in the client rating: a client who asks for many times what they have spent on Upwork is rated down far, unless they look like a real new client, and the card says so. The same ratings always lead to the same decision, and the card shows why. When a rule skips a job, the card says that the rule counts whatever the score.
 
 For a fixed price, the hourly rate depends on how many hours the work takes, and that is a guess. So code lets the guess count against a job only when even a generous estimate would pay far below the lowest rate (below a share of it, set in the settings). Above that, the freelancer sees the job and decides about the price.
 
