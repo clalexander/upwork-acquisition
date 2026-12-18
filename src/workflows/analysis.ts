@@ -8,7 +8,7 @@ import { heldRating, proposalsOnArrival, rateCompetition, type CompetitionRating
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { boostPlan, termProblems } from '../policy/money.ts';
-import { countedRatings, decide, isSampled, prefilter, scoreInput, underpaid, worthFullAssessment, type AssessmentInput, type ScoredVerdict } from '../policy/score.ts';
+import { decide, isSampled, prefilter, scoreInput, underpaid, worthFullAssessment, type AssessmentInput, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, policyAt, type Settings, type SettingsStore } from '../settings.ts';
 import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
@@ -200,9 +200,9 @@ export class Analysis implements DraftEditor {
     this.next('assess_queued', forChris, async (job) => {
       const rated = (await this.store.assessment(job.id)) !== undefined;
       const certain = rated || job.priority >= REQUESTED_PRIORITY || job.invitation_uid !== null;
-      let { ratings, verdict } = await this.rate(job, certain ? 'assess' : 'quick_assess');
+      let { input, verdict } = await this.rate(job, certain ? 'assess' : 'quick_assess');
       const policy = this.policyFor(job);
-      if (!certain && (worthFullAssessment(ratings, policy) || isSampled(job.id, ratings, policy))) {
+      if (!certain && (worthFullAssessment(input, policy) || isSampled(job.id, input, policy))) {
         if (!hasFullText(job)) return void (await this.store.advance(job.id, 'assess_queued', 'detail_queued'));
         ({ verdict } = await this.rate(job, 'assess'));
       }
@@ -238,7 +238,7 @@ export class Analysis implements DraftEditor {
     }
   }
 
-  private async rate(job: JobRow, step: AssessmentStep): Promise<{ ratings: AssessmentInput['ratings']; verdict: ScoredVerdict }> {
+  private async rate(job: JobRow, step: AssessmentStep): Promise<{ input: AssessmentInput; verdict: ScoredVerdict }> {
     const { minimum_rating } = this.settings.current.policy;
     const content = [this.describe(job), ...((await this.store.chrisDecides(job)) ? [] : [trusted('how_to_answer', shortWhenRejected(minimum_rating))])];
     const { value: judged } = await this.ask(step, job, AssessmentSchema, this.policy.assess, content);
@@ -247,7 +247,7 @@ export class Analysis implements DraftEditor {
     const policy = this.policyFor(job);
     const verdict = decide(input, policy);
     await this.store.saveAssessment(job.id, step, output, verdict, this.settings.version);
-    return { ratings: countedRatings(input, policy), verdict };
+    return { input, verdict };
   }
 
   /** The bar for a job at the time of its assessment. A job that Chris knows, asked for or is invited to never meets the higher one of a weekend. */
@@ -383,7 +383,7 @@ export class Analysis implements DraftEditor {
       const policy = this.policyFor(job, created_at);
       const verdict = decide(input, policy);
       // A job that only had the first pass gets the full one when it now reaches its bounds, as a new job would.
-      const reopens = verdict.disposition !== 'skip' || (step === 'quick_assess' && worthFullAssessment(countedRatings(input, policy), policy));
+      const reopens = verdict.disposition !== 'skip' || (step === 'quick_assess' && worthFullAssessment(input, policy));
       const patch = { disposition: verdict.disposition, score: verdict.score };
       if (job.stage === 'awaiting_user' && verdict.disposition === 'skip' && !(await this.store.chrisDecides(job))) {
         await this.skip(job, patch, verdict.reason);
@@ -592,7 +592,7 @@ screening questions, the Connects cost and how many people are wanted are unknow
 
 /** Most assessed jobs are closed without anybody reading about them, and what is written costs the most. */
 const shortWhenRejected = (least: number): string => `Nobody reads about this job unless it is suggested. If one of these holds, leave conditions, ai_gaps, reasons_to_apply,
-soft_downsides and risks empty: evidence, credibility or arrangement is rated below ${least}, or commercial is and the job has no fixed price; or exclusivity_required, azure_centered_build,
+soft_downsides and risks empty: evidence or arrangement is rated below ${least}, or commercial is and the job has no fixed price; or exclusivity_required, azure_centered_build,
 ai_training_data_work, unpaid_or_speculative, survey_or_recruiting or openings_filled is true; or mandatory_non_ai_gap is not empty. Otherwise fill them in as usual.`;
 
 const EARLIER_WISHES = `What Chris asked for in that conversation applies to this draft as well, unless they said something else later or chose another strategy since.`;

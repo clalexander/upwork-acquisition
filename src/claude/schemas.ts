@@ -47,6 +47,9 @@ export const AssessmentSchema = z.object({
     openings_filled: z.boolean(),
     mandatory_non_ai_gap: z.string().describe('A mandatory requirement that no learning can meet, such as a citizenship, a clearance, a license or a place; empty if none. Never missing experience'),
     client_sets_proposal_length: z.boolean().describe('True if the client asks for a proposal length or format that overrides the default'),
+    generic_posting: z
+      .boolean()
+      .describe('True if the posting could stand for many projects: it names no specific product, system, problem or deliverable, or reads as a template'),
   }),
   requirements: z.array(
     z.object({

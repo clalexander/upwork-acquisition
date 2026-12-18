@@ -10,6 +10,10 @@ policy:
   # jobs posted and outside lower_rate_countries (as Upwork names them, in full or by three-letter code). Such a country
   # holds the client at 3 unless the budget pays the floor, and skips the job when payment is not verified. An exponent
   # above 1 lets a client who has spent more ask for a larger multiple of it.
+  # What a thin posting costs the score, in points. A description shorter than short_below_words costs up to short_points,
+  # and a job worth less than small_below dollars up to small_points, the more the further below; a posting that Claude
+  # finds generic costs generic_points.
+  posting: { short_below_words: 80, short_points: 12, generic_points: 6, small_below: 2000, small_points: 6 }
   client: { spend_multiple: 10, history_exponent: 1.1, new_max_jobs: 3, lower_rate_countries: [] }
   skip_hourly_below: 30
   skip_fixed_up_to: 200

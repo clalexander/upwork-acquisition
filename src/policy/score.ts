@@ -2,6 +2,7 @@ import type { Assessment } from '../claude/schemas.ts';
 import type { Settings } from '../settings.ts';
 import type { JobRow } from '../store.ts';
 import type { JobSummary } from '../upwork/parse.ts';
+import { usd, wordCount } from '../text.ts';
 import { clientCap, clientGate, type Client } from './client.ts';
 
 export const FACTORS = ['evidence', 'commercial', 'credibility', 'timing_competition', 'value_stability', 'arrangement'] as const;
@@ -60,6 +61,8 @@ export interface Listing {
   /** The fixed price, or the top hourly rate. */
   budget_max: number | null;
   client: Client;
+  /** The length of the job's description; null when unknown. */
+  description_words: number | null;
 }
 
 /** Roughly what a job is worth: its fixed price, or the expected hours at the client's top rate, or else at the floor. 0 when unknown. */
@@ -81,6 +84,8 @@ export interface GateFacts {
   survey_or_recruiting: boolean;
   openings_filled: boolean;
   mandatory_non_ai_gap: string;
+  /** Assessments from before 2026-12-18 lack it. */
+  generic_posting?: boolean | undefined;
 }
 
 /**
@@ -123,6 +128,31 @@ export function countedRatings(a: Pick<AssessmentInput, 'facts' | 'ratings' | 'l
   return counted;
 }
 
+export interface PostingCost {
+  points: number;
+  why: string[];
+}
+
+/**
+ * What a thin posting costs the score, in points (DEC-078): a short description and a small job each cost up to their
+ * points, the more the further below their bound, and a generic posting costs its points.
+ */
+export function postingCost(a: Pick<AssessmentInput, 'facts' | 'listing'>, policy: Settings['policy']): PostingCost {
+  const p = policy.posting;
+  const parts: [number, string][] = [];
+  const words = a.listing.description_words;
+  if (words !== null && words < p.short_below_words) parts.push([p.short_points * (1 - words / p.short_below_words), `short posting (${words} words)`]);
+  if (a.facts.generic_posting === true) parts.push([p.generic_points, 'generic posting']);
+  const worth = jobWorth(a.facts, a.listing, policy);
+  if (worth > 0 && worth < p.small_below) parts.push([p.small_points * (1 - worth / p.small_below), `small job (about ${usd(Math.round(worth))})`]);
+  return { points: Math.round(parts.reduce((sum, [points]) => sum + points, 0) * 10) / 10, why: parts.map(([, why]) => why) };
+}
+
+/** The score that code goes by: the weighted total of the counted ratings, less what the posting costs. */
+export function scoreOf(a: Pick<AssessmentInput, 'facts' | 'listing' | 'ratings'>, policy: Settings['policy']): number {
+  return Math.max(0, Math.round((totalScore(countedRatings(a, policy), policy) - postingCost(a, policy).points) * 10) / 10);
+}
+
 /** The first failed hard gate, or null (DISP-005). */
 export function failedGate(f: GateFacts, policy: Settings['policy']): string | null {
   if (f.exclusivity_required) return 'exclusive engagement required';
@@ -160,20 +190,21 @@ export interface AssessmentInput {
 /**
  * Whether a first, cheap pass leaves enough hope to pay for the full assessment. Its bounds are lower than those of
  * `decide`, and it ignores the hard gates, because the cheap model is less exact: the full assessment confirms those.
- * It takes the ratings that code goes by (`countedRatings`).
+ * It goes by the ratings and the score that code goes by.
  */
-export function worthFullAssessment(ratings: Record<Factor, number>, policy: Settings['policy']): boolean {
+export function worthFullAssessment(a: Pick<AssessmentInput, 'facts' | 'listing' | 'ratings'>, policy: Settings['policy']): boolean {
   const { score, ratings: least } = policy.full_assessment_from;
-  return totalScore(ratings, policy) >= score && MINIMUM_FACTORS.every((f) => ratings[f] >= least[f]);
+  const ratings = countedRatings(a, policy);
+  return scoreOf(a, policy) >= score && MINIMUM_FACTORS.every((f) => ratings[f] >= least[f]);
 }
 
 /**
  * Whether a job that the first pass gave up on is assessed in full all the same, to see whether good ones get lost.
  * It goes by the job ID, so that the answer is the same each time. Such a job has both kinds of assessment.
  */
-export function isSampled(jobId: string, ratings: Record<Factor, number>, policy: Settings['policy']): boolean {
+export function isSampled(jobId: string, a: Pick<AssessmentInput, 'facts' | 'listing' | 'ratings'>, policy: Settings['policy']): boolean {
   const { one_in, score } = policy.full_assessment_from.sample;
-  return totalScore(ratings, policy) >= score && BigInt(jobId) % BigInt(one_in) === 0n;
+  return scoreOf(a, policy) >= score && BigInt(jobId) % BigInt(one_in) === 0n;
 }
 
 interface Rated {
@@ -196,7 +227,11 @@ export function weakRatings(ratings: Ratings): (Rated & { factor: Factor })[] {
 export const scoreInput = (job: JobRow, output: Assessment): AssessmentInput => ({
   ...output,
   facts: { ...output.facts, contract_type: job.contract_type ?? 'hourly' },
-  listing: { budget_max: job.detail?.budget_max ?? job.summary.budget_max, client: job.summary.client },
+  listing: {
+    budget_max: job.detail?.budget_max ?? job.summary.budget_max,
+    client: job.summary.client,
+    description_words: wordCount(job.detail?.description || job.summary.description) || null,
+  },
   ratings: Object.fromEntries(Object.entries(output.ratings).map(([factor, { rating }]) => [factor, rating])) as Record<Factor, number>,
 });
 
@@ -207,7 +242,7 @@ export interface ScoredVerdict extends Verdict {
 /** Applies gates, factor minimums and thresholds in order; the first match wins (DISP-005 to DISP-010). */
 export function decide(a: AssessmentInput, policy: Settings['policy']): ScoredVerdict {
   const ratings = countedRatings(a, policy);
-  const score = totalScore(ratings, policy);
+  const score = scoreOf(a, policy);
   const gate = failedGate(a.facts, policy) ?? clientGate(a.listing.client, policy);
   if (gate) return { disposition: 'skip', reason: gate, score };
   const weak = MINIMUM_FACTORS.find((f) => ratings[f] < policy.minimum_rating);

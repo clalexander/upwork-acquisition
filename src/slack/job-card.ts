@@ -5,7 +5,7 @@ import { headlineOf, jobAsk, jobStep, jobUrgency, openQuestions, type Ask, type 
 import type { BoostState } from '../policy/proposals.ts';
 import { isNewClient } from '../policy/client.ts';
 import { proposalsOnArrival } from '../policy/competition.ts';
-import { changedRatings, countedRatings, FACTOR_NAMES, FACTORS, overrides, scoreInput, weakRatings, type Factor } from '../policy/score.ts';
+import { changedRatings, countedRatings, FACTOR_NAMES, FACTORS, overrides, postingCost, scoreInput, weakRatings, type Factor } from '../policy/score.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
 import { RETRY_AFTER_MS, termsOf } from '../submission.ts';
@@ -245,6 +245,7 @@ function matchFold(data: Assessed): Block {
   const input = scoreInput(data.job, a);
   const changed = overrides(input, data.settings.policy);
   const counted = countedRatings(input, data.settings.policy);
+  const posting = postingCost(input, data.settings.policy);
   // Where code overrides a rating (DEC-070, DEC-077), the card says why, and what Claude had rated.
   const why = (f: Factor) => {
     const o = changed[f];
@@ -252,6 +253,8 @@ function matchFold(data: Assessed): Block {
   };
   return fold('dart', 'Match', [matchTag(data) ?? ['Not scored', 'gray']], [
     table([['Factor', '0 to 5', 'Why'], ...FACTORS.map((f) => [FACTOR_NAMES[f], [String(counted[f]), ratingColor(counted[f])] as Tag, why(f)])]),
+    // A thin posting costs points outside the ratings (DEC-078).
+    ...(posting.points > 0 ? [context(`Posting: ${posting.points} points off the score: ${posting.why.join(', ')}`)] : []),
     ...(a.requirements.length > 0
       ? [table([['Requirement', 'Importance', 'Support'], ...a.requirements.slice(0, 15).map((r) => [r.requirement, r.type, SUPPORT[r.support]])])]
       : []),

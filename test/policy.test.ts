@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { draftProblems } from '../src/policy/draft-checks.ts';
 import { isNewClient, type Client } from '../src/policy/client.ts';
-import { countedRatings, decide, isSampled, overrides, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
+import { decide, isSampled, overrides, postingCost, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
 import { minutesBetween, policyAt } from '../src/settings.ts';
 import { settings } from './fixtures.ts';
 
@@ -19,7 +19,7 @@ const good: AssessmentInput = {
     azure_centered_build: false, ai_training_data_work: false, unpaid_or_speculative: false, survey_or_recruiting: false,
     openings_filled: false, mandatory_non_ai_gap: '',
   },
-  listing: { budget_max: 90, client: unknown },
+  listing: { budget_max: 90, client: unknown, description_words: 300 },
   ratings: { evidence: 4, commercial: 4, credibility: 4, timing_competition: 4, value_stability: 4, arrangement: 4 },
   conditions: [],
   ai_gaps: [],
@@ -118,15 +118,16 @@ test('only a firm low budget is a gate, and unknown values never are', () => {
 });
 
 test('guessed hours never skip a fixed price that pays at least a share of the floor (DEC-070)', () => {
+  const fixedListing = { ...good.listing, budget_max: 3600 };
   const fixed = (effective_hourly_at_budget: number, commercial: number, budget_is_firm = false) =>
-    decide({ ...good, facts: { ...good.facts, contract_type: 'fixed', effective_hourly_at_budget, budget_is_firm }, ratings: { ...good.ratings, commercial } }, policy);
+    decide({ ...good, facts: { ...good.facts, contract_type: 'fixed', effective_hourly_at_budget, budget_is_firm }, listing: fixedListing, ratings: { ...good.ratings, commercial } }, policy);
   assert.deepEqual([fixed(25, 2).disposition, fixed(25, 2).score], ['apply', 75]);
   assert.equal(fixed(0, 1).disposition, 'apply', 'unknown pay');
   assert.match(fixed(19, 2).reason!, /pay rated below/);
   assert.equal(fixed(25, 2, true).disposition, 'apply');
   assert.match(fixed(19, 4, true).reason!, /firm budget/);
   assert.match(decide({ ...good, facts: { ...good.facts, effective_hourly_at_budget: 25 }, ratings: { ...good.ratings, commercial: 2 } }, policy).reason!, /pay rated below/, 'hourly');
-  const first = countedRatings({ ...good, facts: { ...good.facts, contract_type: 'fixed', effective_hourly_at_budget: 30 }, ratings: { ...good.ratings, commercial: 1.5 } }, policy);
+  const first = { ...good, facts: { ...good.facts, contract_type: 'fixed', effective_hourly_at_budget: 30 }, listing: fixedListing, ratings: { ...good.ratings, commercial: 1.5 } } as const;
   assert.ok(worthFullAssessment(first, policy), 'the first pass too');
 });
 
@@ -144,7 +145,7 @@ test('factor minimums and the threshold skip weak jobs, and a weak client only c
 });
 
 test('the cheap first pass drops only jobs that are clearly below the full bounds (DISP-013)', () => {
-  const worth = (ratings: Partial<AssessmentInput['ratings']>) => worthFullAssessment({ ...good.ratings, ...ratings }, policy);
+  const worth = (ratings: Partial<AssessmentInput['ratings']>) => worthFullAssessment({ ...good, ratings: { ...good.ratings, ...ratings } }, policy);
   assert.ok(worth({}));
   assert.ok(worth({ evidence: 2, commercial: 2 }), 'below the minimum rating, but close');
   assert.ok(!worth({ commercial: 1.5 }));
@@ -153,10 +154,27 @@ test('the cheap first pass drops only jobs that are clearly below the full bound
 });
 
 test('one in so many jobs that just miss the full assessment gets it all the same (DISP-014)', () => {
-  const near = { ...good.ratings, evidence: 1.5, commercial: 2, credibility: 2, value_stability: 2, arrangement: 2 };
+  const near = { ...good, ratings: { ...good.ratings, evidence: 1.5, commercial: 2, credibility: 2, value_stability: 2, arrangement: 2 } };
   assert.ok(!worthFullAssessment(near, policy));
   assert.deepEqual(['1230', '1231'].map((id) => isSampled(id, near, policy)), [true, false]);
-  assert.ok(!isSampled('1230', { ...near, commercial: 1, timing_competition: 1 }, policy), 'too far below');
+  assert.ok(!isSampled('1230', { ...near, ratings: { ...near.ratings, commercial: 1, timing_competition: 1 } }, policy), 'too far below');
+});
+
+test('a short, generic or small posting costs points, the shorter or smaller the more (DEC-078)', () => {
+  // Made-up costs: up to 12 points below 80 words, 6 for a generic posting, up to 6 below $2,000.
+  const posting = (facts: Partial<AssessmentInput['facts']>, listing: Partial<AssessmentInput['listing']>) => ({
+    ...good, facts: { ...good.facts, ...facts }, listing: { ...good.listing, ...listing },
+  });
+  assert.equal(decide(posting({}, { description_words: 40 }), policy).score, 74);
+  assert.equal(decide(posting({}, { description_words: 8 }), policy).score, 69.2);
+  assert.equal(decide(posting({ generic_posting: true }, {}), policy).score, 74);
+  const small = posting({ contract_type: 'fixed', generic_posting: true }, { budget_max: 1000, description_words: 60 });
+  assert.deepEqual(postingCost(small, policy), { points: 12, why: ['short posting (60 words)', 'generic posting', 'small job (about $1,000)'] });
+  assert.equal(decide(small, policy).score, 68);
+  assert.match(decide(small, policy).reason!, /threshold/);
+  assert.deepEqual(postingCost(posting({}, { description_words: null }), policy), { points: 0, why: [] }, 'length unknown');
+  assert.equal(postingCost(posting({ generic_posting: undefined }, {}), policy).points, 0, 'assessed before the fact existed');
+  assert.ok(!worthFullAssessment(posting({ generic_posting: true }, { description_words: 10 }), { ...policy, full_assessment_from: { ...policy.full_assessment_from, score: 70 } }), 'the first pass too');
 });
 
 test('on a weekend new jobs are looked for less often and have to be better (DEC-063)', () => {

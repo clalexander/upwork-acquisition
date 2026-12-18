@@ -1,3 +1,4 @@
+import { wordCount } from '../text.ts';
 import type { WeeklyHours } from './library.ts';
 
 export interface CheckableDraft {
@@ -47,7 +48,7 @@ export function draftProblems(draft: CheckableDraft, { evidenceIds, hours, links
   const problems: string[] = [];
   const letter = draft.cover_letter.trim();
   const all = [letter, ...draft.screening_answers.map((a) => a.answer)].join('\n');
-  const words = letter.split(/\s+/).filter(Boolean).length;
+  const words = wordCount(letter);
   if (!clientSetsLength && words < WORDS.min) problems.push(`The cover letter has only ${words} words, which is too short to show understanding.`);
   if (!clientSetsLength && words > WORDS.max) problems.push(`The cover letter has ${words} words, which is too long. Keep what the client needs to decide.`);
   if (letter.length > 5000) problems.push('The cover letter is over Upwork\'s 5,000-character limit.');

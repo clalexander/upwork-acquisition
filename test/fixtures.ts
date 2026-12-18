@@ -7,6 +7,7 @@ export const settings = {
   policy: {
     rate_floor: 50,
     fixed_price_floor_share: 0.4,
+    posting: { short_below_words: 80, short_points: 12, generic_points: 6, small_below: 2000, small_points: 6 },
     client: { spend_multiple: 10, history_exponent: 1.1, new_max_jobs: 3, lower_rate_countries: ['Freedonia', 'FRD', 'Ruritania'] },
     skip_hourly_below: 30,
     skip_fixed_up_to: 200,

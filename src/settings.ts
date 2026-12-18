@@ -31,6 +31,18 @@ export const SettingsSchema = z.object({
       /** As Upwork names them, in full or by three-letter code; letter case and accents do not matter. */
       lower_rate_countries: z.array(z.string()),
     }),
+    /**
+     * What a thin posting costs the score, in points (DEC-078). A description shorter than `short_below_words` costs up
+     * to `short_points`, and a job worth less than `small_below` dollars up to `small_points`, the more the further below;
+     * a posting that Claude finds generic costs `generic_points`.
+     */
+    posting: z.object({
+      short_below_words: z.number().int().positive(),
+      short_points: z.number().min(0),
+      generic_points: z.number().min(0),
+      small_below: z.number().positive(),
+      small_points: z.number().min(0),
+    }),
     /** Jobs that advertise less are skipped before anything is spent on them. */
     skip_hourly_below: z.number().min(0),
     skip_fixed_up_to: z.number().min(0),

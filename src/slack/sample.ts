@@ -77,7 +77,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
       },
       facts: {
         categories: [], budget_is_firm: false, effective_hourly_at_budget: 150, expected_hours: 80, exclusivity_required: false, azure_centered_build: false, ai_training_data_work: false,
-        unpaid_or_speculative: false, survey_or_recruiting: false, openings_filled: false, mandatory_non_ai_gap: '', client_sets_proposal_length: false,
+        unpaid_or_speculative: false, survey_or_recruiting: false, openings_filled: false, mandatory_non_ai_gap: '', client_sets_proposal_length: false, generic_posting: false,
       },
       requirements: [
         { requirement: 'Performance work on a live system', type: 'mandatory', support: 'met', evidence_ids: ['E1'] },
