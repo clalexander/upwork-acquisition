@@ -16,7 +16,7 @@ import type { Conversations } from '../workflows/conversations.ts';
 import type { JobActions, JobChanges } from '../workflows/job-actions.ts';
 import type { Notifier, ProposalNews } from '../workflows/notifier.ts';
 import type { Proposals } from '../workflows/proposals.ts';
-import { readNow, setPaused, WORKFLOWS, type Workflow } from '../workflows/runner.ts';
+import { PAUSABLE, readNow, setPaused, setPauses, type Pausable } from '../workflows/runner.ts';
 import { answersModal, changeModal, pastePageModal, readForm, skipModal } from './card-form.ts';
 import { clientMessageBlocks, clientMessageText, clientMessageTitle, REPLY_ACTIONS, replyModal } from './client-message.ts';
 import { homeBlocks } from './home.ts';
@@ -32,7 +32,7 @@ const HELP = [
   'Write to me in plain words, for example: "analyze <job link>", "how are my proposals doing?", "skip the Shopify job, too small", "boost the AWS one with 40".',
   'Reply in the thread of any message to ask about that job or proposal, or to change a draft.',
   'Tell me when a result is wrong, and I keep it with everything needed to fix it.',
-  '`/upwork` status, summary, analyze <job link>, proposals, exclude <keyword>, pause or resume [discovery, analysis, proposals, messages]',
+  '`/upwork` status, summary, analyze <job link>, proposals, exclude <keyword>, pause or resume [suggestions, discovery, analysis, proposals, messages]',
 ].join('\n');
 
 /** Raise it when the buttons or the layout of cards change, so that no card keeps old ones. */
@@ -761,6 +761,9 @@ export class SlackInterface implements Notifier {
     });
     onHome('home_pause', () => setPaused(this.sql, 'all', true));
     onHome('home_resume', () => setPaused(this.sql, 'all', false));
+    onHome('home_pause_suggestions', () => setPaused(this.sql, 'suggestions', true));
+    onHome('home_resume_suggestions', () => setPaused(this.sql, 'suggestions', false));
+    onHome('home_monitor', () => setPauses(this.sql, ['suggestions']));
     onHome('home_list', (list) => void (this.homeList = list as JobList));
     onHome(rowAction('home_assess'), async (id) => this.say(await jobs.analyze(id)));
     // Skip on Home asks for the reason in the same window as the card's.
@@ -881,9 +884,10 @@ export class SlackInterface implements Notifier {
         return this.status();
       case 'pause':
       case 'resume':
-        if (argument && !WORKFLOWS.includes(argument as Workflow)) return `Name one of: ${WORKFLOWS.join(', ')}, or nothing for all.`;
-        await setPaused(this.sql, (argument as Workflow) || 'all', name === 'pause');
-        return name === 'pause' ? 'Paused. Your own actions still work.' : 'Resumed.';
+        if (argument && !PAUSABLE.includes(argument as Pausable)) return `Name one of: ${PAUSABLE.join(', ')}, or nothing for all.`;
+        await setPaused(this.sql, (argument as Pausable) || 'all', name === 'pause');
+        if (name === 'resume') return 'Resumed.';
+        return argument === 'suggestions' ? 'New job suggestions are paused. Jobs are still found and kept, and everything else goes on.' : 'Paused. Your own actions still work.';
       case 'analyze':
         return jobs.analyze(argument);
       case 'proposals':

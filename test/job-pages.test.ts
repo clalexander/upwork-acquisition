@@ -44,6 +44,7 @@ async function detail(job: Partial<JobRow>, cooldown: number) {
   const seen = { calls: 0, stage: 'detail_queued', deferred: 0, alerts: 0 };
   const row = { id: '1', url: '', title: '', stage: 'detail_queued', detail: null, detail_at: null, priority: 5, ...job };
   const store = {
+    sql: async () => [],
     waiting: async () => [row],
     job: async () => row,
     advance: async (_id: string, _from: string, to: string) => void (seen.stage = to),

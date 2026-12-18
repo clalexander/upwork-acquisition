@@ -47,6 +47,8 @@ export function jobStore(known: Partial<JobRow> = {}) {
   const moves: Stage[] = [];
   const messages: { author: string; text: string }[] = [];
   const store = {
+    /** A database without stored values, so nothing is paused. */
+    sql: async () => [],
     job: async () => ({ ...job }),
     waiting: async (stage: Stage) => (job.stage === stage ? [{ ...job }] : []),
     advance: async (_: string, from: Stage | Stage[], to: Stage, patch: Partial<JobRow> = {}, { turn, told = [], said }: Move = {}) => {

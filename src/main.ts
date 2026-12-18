@@ -20,7 +20,7 @@ import { Discovery } from './workflows/discovery.ts';
 import { JobActions } from './workflows/job-actions.ts';
 import { JobWork } from './workflows/job-work.ts';
 import { Proposals } from './workflows/proposals.ts';
-import { pausedWorkflows, Runner, type Source } from './workflows/runner.ts';
+import { pausedNow, Runner, type Source } from './workflows/runner.ts';
 
 function env(name: string): string {
   const value = process.env[name];
@@ -216,7 +216,7 @@ const server = createServer(async (_, res) => {
     const sources = await sql`select source, last_success_at, last_error from source_state`;
     const feed = sources.find((s) => s.source === 'feed');
     const limit = 3 * minutesBetween(settings.current, 'feed', new Date(), 'night') * 60_000;
-    const paused = await pausedWorkflows(sql);
+    const paused = await pausedNow(sql);
     const healthy = paused.includes('discovery') || Boolean(feed?.last_success_at && Date.now() - feed.last_success_at.getTime() < limit);
     res.writeHead(healthy ? 200 : 503, { 'content-type': 'application/json' }).end(JSON.stringify({ healthy, paused, sources }));
   } catch {

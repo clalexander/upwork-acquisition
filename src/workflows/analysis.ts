@@ -11,14 +11,14 @@ import { boostPlan, termProblems } from '../policy/money.ts';
 import { decide, isSampled, prefilter, scoreInput, underpaid, worthFullAssessment, type AssessmentInput, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, policyAt, type Settings, type SettingsStore } from '../settings.ts';
-import { hasFullText, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
+import { hasFullText, isNewSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
 import { tierOf, withoutText } from '../upwork/parse.ts';
 import type { DraftEditor } from './job-actions.ts';
 import type { JobWork } from './job-work.ts';
 import type { Notifier } from './notifier.ts';
-import { pausedWorkflows } from './runner.ts';
+import { pausedNow } from './runner.ts';
 
 const TRIAGE_BATCH = 10;
 /** How many waiting jobs a step looks at to find one that no other step has. */
@@ -70,7 +70,7 @@ export class Analysis implements DraftEditor {
    * one are only `forChris`, so that no job that Chris works on waits for another.
    */
   private async next(stage: (typeof WORK_STAGES)[number], forChris: boolean, step: (job: JobRow) => Promise<void>): Promise<boolean> {
-    const found = (await this.store.waiting(stage, CANDIDATES)).find((job) => (!forChris || isRequested(job)) && this.running.start(job.id));
+    const found = (await this.store.waiting(stage, CANDIDATES, await this.suggestionsPaused())).find((job) => (!forChris || isRequested(job)) && this.running.start(job.id));
     if (!found) return false;
     try {
       // It may have moved on since it was listed.
@@ -91,13 +91,21 @@ export class Analysis implements DraftEditor {
     return answer;
   }
 
+  /**
+   * While new job suggestions are paused, the steps only take jobs that Chris asked for, was invited to or has a card for.
+   * The others wait after the code-only rules, which cost nothing, and those that grow too old meanwhile expire (FR-050).
+   */
+  private async suggestionsPaused(): Promise<boolean> {
+    return (await pausedNow(this.store.sql)).includes('suggestions');
+  }
+
   /** Code-only rules for new jobs, plus expiry of jobs that waited too long. */
   screen = async (): Promise<boolean> => {
     const { policy } = this.settings.current;
     await this.letGo(policy.max_age_hours);
     await this.store.sql`
       update job set stage = 'closed', disposition = 'expired', closed_reason = 'older than the recency window', updated_at = now()
-      where stage in ('triage_queued', 'detail_queued', 'assess_queued', 'draft_queued') and priority < ${REQUESTED_PRIORITY} and notified_at is null
+      where stage in ${this.store.sql(QUEUED_STAGES)} and priority < ${REQUESTED_PRIORITY} and notified_at is null
         and published_at < now() - ${`${policy.max_age_hours} hours`}::interval`;
     const jobs = await this.store.waiting('new', 50);
     for (const job of jobs) {
@@ -120,7 +128,7 @@ export class Analysis implements DraftEditor {
   };
 
   triage = async (): Promise<boolean> => {
-    const jobs = await this.store.waiting('triage_queued', TRIAGE_BATCH);
+    const jobs = await this.store.waiting('triage_queued', TRIAGE_BATCH, await this.suggestionsPaused());
     if (jobs.length === 0) return false;
     return this.attempt(jobs, async () => {
       const rows = jobs.map(({ summary: { url, ...row } }) => ({ ...row, description: row.description.slice(0, 1500) }));
@@ -255,9 +263,10 @@ export class Analysis implements DraftEditor {
     return isRequested(job) || job.invitation_uid || job.notified_at ? this.settings.current.policy : policyAt(this.settings.current, at);
   }
 
-  /** Keeps the long instructions of the assessment in Claude's cache while no job comes in. */
+  /** Keeps the long instructions of the assessment in Claude's cache while no job comes in, but not while hardly any can. */
   async keepWarm(): Promise<void> {
-    if ((await pausedWorkflows(this.store.sql)).includes('analysis')) return;
+    const paused = await pausedNow(this.store.sql);
+    if (paused.includes('analysis') || paused.includes('suggestions')) return;
     await this.claude.keepWarm('assess', AssessmentSchema, this.policy.assess).catch((error) => log('keep_warm_failed', { error: errorText(error) }));
   }
 
@@ -350,7 +359,7 @@ export class Analysis implements DraftEditor {
 
   notify = async (): Promise<boolean> => {
     let job: JobRow | undefined;
-    for (const candidate of await this.store.waiting('notify_queued', 20)) {
+    for (const candidate of await this.store.waiting('notify_queued', 20, await this.suggestionsPaused())) {
       if (!(await this.mayTell(candidate))) continue;
       job = candidate;
       break;
@@ -365,7 +374,7 @@ export class Analysis implements DraftEditor {
   /** At night Chris only hears about a job that they asked for or worked on. A new invitation waits for the morning like any other news. */
   private async mayTell(job: JobRow): Promise<boolean> {
     if (!isQuiet(this.settings.current)) return true;
-    if (!job.notified_at && !isRequested(job)) return false;
+    if (isNewSuggestion(job)) return false;
     return !job.invitation_uid || Boolean((await this.store.shownOnCard(job.id))?.invited);
   }
 
@@ -534,7 +543,7 @@ export class Analysis implements DraftEditor {
       const standstill = `${job.id}:${job.turn}:${job.stage}`;
       if (this.reported.has(standstill) || !(await this.mayTell(job))) continue;
       this.reported.add(standstill);
-      const paused = (await pausedWorkflows(this.store.sql)).includes('analysis');
+      const paused = (await pausedNow(this.store.sql)).includes('analysis');
       const where = job.stage.replaceAll('_', ' ');
       if (!paused) {
         await this.claude.issues.record('step_stuck', `No progress for ${STUCK_MINUTES} minutes at "${where}"`, { step: AI_STEPS[job.stage] ?? 'detail', job_id: job.id }, { since: job.updated_at, attempts: job.attempts, last_error: job.last_error });

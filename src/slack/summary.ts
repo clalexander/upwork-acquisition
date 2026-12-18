@@ -1,5 +1,5 @@
 import { headlineOf } from '../policy/attention.ts';
-import type { Outstanding, Summary } from '../report.ts';
+import { pausedText, type Outstanding, type Summary } from '../report.ts';
 import { cut, usd } from '../text.ts';
 import { ago, bullets, context, escape, linkCell, opening, section, table, URGENCY_TAGS, type Block, type Cell } from './kit.ts';
 
@@ -29,7 +29,7 @@ export function summaryBlocks({ funnel, changes, state, hours }: Summary, items:
       ...(funnel.closed.length > 0 ? [`Not sent: ${funnel.closed.map((c) => `${c.reason} (${c.n})`).join(', ')}`] : []),
     ])}`),
     context([
-      state.paused.length > 0 ? `⏸️ Paused: ${state.paused.join(', ')}` : '🟢 Running',
+      pausedText(state.paused) ? `⏸️ Paused: ${pausedText(state.paused)}` : '🟢 Running',
       ...(spending ? [`Claude ${usd(spending.today)} of ${usd(spending.today_limit)} today, ${usd(spending.month)} of ${usd(spending.month_budget)} this month`] : []),
       ...(state.open_issues > 0 ? [`${state.open_issues} open AI issues`] : []),
       ...state.sources.filter((s) => s.last_error).map((s) => `⚠️ ${s.source}: ${escape(s.last_error!.slice(0, 120))}`),

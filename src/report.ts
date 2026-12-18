@@ -4,10 +4,10 @@ import type { Sql } from './db.ts';
 import { roomKey } from './messages.ts';
 import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
 import { minutesBetween, type Settings, type SettingsStore } from './settings.ts';
-import { REQUESTED_PRIORITY, type ApplicationRow, type JobRow, type Store } from './store.ts';
+import { QUEUED_STAGES, REQUESTED_PRIORITY, type ApplicationRow, type JobRow, type Store } from './store.ts';
 import { jobUrl, PROPOSALS_URL, roomUrl, type ProposalState } from './upwork/parse.ts';
 import { callsToday, jobPages, PAUSE_AFTER_REFUSAL_MS, type DailyCalls, type JobPages } from './upwork/quota.ts';
-import { pausedWorkflows, SOURCES, type Source, type Workflow } from './workflows/runner.ts';
+import { pausedNow, pauseLevel, SOURCES, type Pausable, type Source } from './workflows/runner.ts';
 
 const clock = (at: Date | null) => (at ? `<!date^${Math.floor(at.getTime() / 1000)}^{time}|${at.toISOString()}>` : 'never');
 
@@ -25,7 +25,9 @@ export interface SourceState {
 const JOB_SOURCES: Partial<Record<Source, string>> = { market: 'market', feed: 'feed', search: 'search', account: 'invitation' };
 
 export interface ServiceState {
-  paused: Workflow[];
+  paused: Pausable[];
+  /** New jobs on their way to a card that nobody asked for. While suggestions are paused, they wait for the resume. */
+  new_queued: number;
   stages: { stage: JobRow['stage']; n: number }[];
   sources: SourceState[];
   connects: number | null;
@@ -46,10 +48,10 @@ export interface ServiceState {
 export async function serviceState(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<ServiceState> {
   const { sql } = store;
   const { boost } = settings.current;
-  const [stages, rows, paused, connects, spending, open_issues, [live], found, job_pages, calls] = await Promise.all([
+  const [stages, rows, paused, connects, spending, open_issues, [live], found, job_pages, calls, [queued]] = await Promise.all([
     sql<ServiceState['stages']>`select stage, count(*)::int as n from job where stage not in ('closed', 'monitoring') group by stage order by stage`,
     sql<Omit<SourceState, 'every_minutes' | 'jobs'>[]>`select source, last_run_at, last_success_at, last_error from source_state`,
-    pausedWorkflows(sql),
+    pausedNow(sql),
     store.connectsBalance(),
     claude.spending(),
     claude.issues.openCount(),
@@ -59,12 +61,24 @@ export async function serviceState(store: Store, claude: ClaudeGateway, settings
       where first_seen_at > now() - interval '24 hours' group by 1`,
     jobPages(sql),
     callsToday(sql),
+    sql`select count(*)::int as n from job where stage in ${sql(QUEUED_STAGES)} and priority < ${REQUESTED_PRIORITY} and notified_at is null`,
   ]);
   const sources = (Object.keys(SOURCES) as Source[]).map((source) => ({
     last_run_at: null, last_success_at: null, last_error: null, ...rows.find((r) => r.source === source),
     source, every_minutes: minutesBetween(settings.current, source), jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
   }));
-  return { paused, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages, calls, calls_limit: settings.current.upwork.background_calls_per_day };
+  return { paused, new_queued: queued.n, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages, calls, calls_limit: settings.current.upwork.background_calls_per_day };
+}
+
+const PAUSE_NAMES: Record<Pausable, string> = {
+  suggestions: 'new job suggestions', discovery: 'finding jobs', analysis: 'judging and drafting', proposals: 'following proposals', messages: 'client messages',
+};
+
+/** What is paused, in words, or null when nothing is. */
+export function pausedText(paused: readonly Pausable[]): string | null {
+  const level = pauseLevel(paused);
+  if (level === 'none') return null;
+  return level === 'everything' ? 'everything' : paused.map((p) => PAUSE_NAMES[p]).join(', ');
 }
 
 /** For example "320 of 600 searches". */
@@ -85,7 +99,7 @@ export const refusalText = (since: Date, p: JobPages): string =>
 export async function statusText(store: Store, claude: ClaudeGateway, settings: SettingsStore): Promise<string> {
   const s = await serviceState(store, claude, settings);
   return [
-    s.paused.length > 0 ? `:double_vertical_bar: *Paused:* ${s.paused.join(', ')}` : ':satellite_antenna: *Running*',
+    pausedText(s.paused) ? `:double_vertical_bar: *Paused:* ${pausedText(s.paused)}` : ':satellite_antenna: *Running*',
     `*Jobs:* ${s.stages.map(({ stage, n }) => `${stage.replaceAll('_', ' ')} ${n}`).join(', ') || 'none open'}`,
     `*Proposals followed:* ${s.proposals}   *Connects:* ${s.connects ?? 'unknown'}`,
     `*Claude:* ${s.spending === null ? 'no API key' : `$${s.spending.today.toFixed(2)} of $${s.spending.today_limit.toFixed(2)} today, $${s.spending.month.toFixed(2)} of $${s.spending.month_budget} this month`}   *Open AI issues:* ${s.open_issues}`,

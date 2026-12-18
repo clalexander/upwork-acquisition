@@ -12,16 +12,37 @@ const RETRY_MINUTES = 5;
 const STEP_PAUSE_MS = 2000;
 const TICK_PAUSE_MS = 5000;
 
-export async function pausedWorkflows(sql: Sql): Promise<Workflow[]> {
-  return (await getValue<Workflow[]>(sql, 'paused_workflows')) ?? [];
+/**
+ * What Chris can pause: a whole workflow, or only new job suggestions. Those are the jobs that nobody asked for and no card
+ * shows yet: while they are paused, discovery still finds and keeps them, and everything else goes on (FR-050).
+ */
+export const PAUSABLE = [...WORKFLOWS, 'suggestions'] as const;
+export type Pausable = (typeof PAUSABLE)[number];
+
+/** How much is paused: nothing, only new job suggestions, every workflow, or some of them. */
+export type PauseLevel = 'none' | 'suggestions' | 'everything' | 'partly';
+
+export function pauseLevel(paused: readonly Pausable[]): PauseLevel {
+  if (WORKFLOWS.every((w) => paused.includes(w))) return 'everything';
+  if (paused.length === 0) return 'none';
+  return paused.length === 1 && paused[0] === 'suggestions' ? 'suggestions' : 'partly';
 }
 
-/** Pauses or resumes one workflow, or all of them. */
-export async function setPaused(sql: Sql, which: Workflow | 'all', paused: boolean): Promise<void> {
-  const chosen: readonly Workflow[] = which === 'all' ? WORKFLOWS : [which];
-  const now = new Set(await pausedWorkflows(sql));
-  for (const w of chosen) paused ? now.add(w) : now.delete(w);
-  await setValue(sql, 'paused_workflows', [...now]);
+export async function pausedNow(sql: Sql): Promise<Pausable[]> {
+  return (await getValue<Pausable[]>(sql, 'paused_workflows')) ?? [];
+}
+
+/** Pauses exactly these, and resumes the rest, in one write. */
+export async function setPauses(sql: Sql, paused: readonly Pausable[]): Promise<void> {
+  await setValue(sql, 'paused_workflows', [...new Set(paused)]);
+}
+
+/** Pauses or resumes one workflow, new job suggestions, or all of them. */
+export async function setPaused(sql: Sql, which: Pausable | 'all', paused: boolean): Promise<void> {
+  const chosen: readonly Pausable[] = which === 'all' ? PAUSABLE : [which];
+  const now = new Set(await pausedNow(sql));
+  for (const p of chosen) paused ? now.add(p) : now.delete(p);
+  await setPauses(sql, [...now]);
 }
 
 /** Makes a source due, so its loop reads it within seconds. */
@@ -42,7 +63,7 @@ export class Runner {
   }
 
   private async active(workflow: Workflow | null): Promise<boolean> {
-    return !this.stopping && (workflow === null || !(await pausedWorkflows(this.sql)).includes(workflow));
+    return !this.stopping && (workflow === null || !(await pausedNow(this.sql)).includes(workflow));
   }
 
   /** Runs a step for as long as it finds work, then checks again every few seconds. `null` can never be paused. */

@@ -12,7 +12,7 @@ import { BOOST_TIMINGS } from '../policy/strategy.ts';
 import { UPWORK_RULES } from '../policy/upwork-rules.ts';
 import { outstanding, statusText } from '../report.ts';
 import type { SettingsStore } from '../settings.ts';
-import { WORK_STAGES, type ApplicationRow, type JobRow, type Store } from '../store.ts';
+import { isNewSuggestion, WORK_STAGES, type ApplicationRow, type JobRow, type Store } from '../store.ts';
 import { cut } from '../text.ts';
 import type { UpworkGateway } from '../upwork/gateway.ts';
 import type { Conversations } from './conversations.ts';
@@ -20,7 +20,7 @@ import type { Discovery } from './discovery.ts';
 import type { JobActions } from './job-actions.ts';
 import type { Notifier } from './notifier.ts';
 import { standing, type Proposals } from './proposals.ts';
-import { pausedWorkflows, readNow, setPaused, SOURCES, WORKFLOWS, type Source } from './runner.ts';
+import { PAUSABLE, pausedNow, readNow, setPaused, SOURCES, type Source } from './runner.ts';
 
 interface CommandRow {
   id: number;
@@ -337,8 +337,8 @@ export class Commands {
           const { results = [] } = await upwork.call('interactive', 'search_help_center', 'search', { query: words, audience: 'talent' });
           return untrusted('help_articles', (results as { title: string; url: string; content: string }[]).map(({ title, url, content }) => ({ title, url, content: cut(content, 3000) })));
         }),
-      action('pause_workflow', 'Pause or resume a workflow: discovery (finding jobs), analysis (judging and drafting), proposals (following submitted ones), messages (clients who wait for an answer), or all.',
-        z.object({ workflow: z.enum([...WORKFLOWS, 'all']), paused: z.boolean() }),
+      action('pause_workflow', 'Pause or resume a workflow: discovery (finding jobs), analysis (judging and drafting), proposals (following submitted ones), messages (clients who wait for an answer), or all. Or only suggestions: new jobs that nobody asked for are still found and kept, but neither judged nor shown, while invitations, the jobs Chris asks for, proposals and client messages go on.',
+        z.object({ workflow: z.enum([...PAUSABLE, 'all']), paused: z.boolean() }),
         async ({ workflow, paused }) => {
           await setPaused(this.sql, workflow, paused);
           return paused ? 'Paused.' : 'Resumed.';
@@ -389,13 +389,15 @@ export class Commands {
   }
 
   /** What runs for a job, or why it waits. Null when nothing runs. */
-  private async workOn({ stage, updated_at, retry_at, attempts, last_error }: JobRow) {
+  private async workOn(job: JobRow) {
+    const { stage, updated_at, retry_at, attempts, last_error } = job;
     if (!(WORK_STAGES as readonly string[]).includes(stage)) return null;
     const waits = retry_at !== null && retry_at.getTime() > Date.now();
-    const paused = (await pausedWorkflows(this.sql)).includes('analysis');
+    const paused = await pausedNow(this.sql);
+    const held = paused.includes('analysis') ? 'the analysis is paused' : paused.includes('suggestions') && isNewSuggestion(job) ? 'new job suggestions are paused' : null;
     return {
       step: stage, in_this_step_since: updated_at, failed_tries: attempts,
-      waits_because: paused ? 'the analysis is paused' : waits ? last_error : null,
+      waits_because: held ?? (waits ? last_error : null),
       tries_again_at: waits ? retry_at : null,
     };
   }

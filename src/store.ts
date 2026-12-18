@@ -17,11 +17,17 @@ export type Stage =
   | 'new' | 'triage_queued' | 'detail_queued' | 'assess_queued' | 'draft_queued' | 'notify_queued' | 'awaiting_user'
   | 'revise_queued' | 'preview_pending' | 'preview_ready' | 'submitted' | 'monitoring' | 'closed';
 
+/** Stages in which a job waits on its way to a card, after the code-only rules. */
+export const QUEUED_STAGES = ['triage_queued', 'detail_queued', 'assess_queued', 'draft_queued', 'notify_queued'] as const satisfies Stage[];
+
 /** Stages in which a step of the analysis works on a job, or is about to. */
 export const WORK_STAGES = ['detail_queued', 'assess_queued', 'draft_queued', 'revise_queued'] as const satisfies Stage[];
 
 /** Jobs Chris asked for, or was invited to, skip the age limit and go first. */
 export const REQUESTED_PRIORITY = 100;
+
+/** A job that would be news to Chris: nobody asked for it, no client invited them, and no card shows it yet. `waiting` says the same in SQL. */
+export const isNewSuggestion = (job: Pick<JobRow, 'priority' | 'notified_at'>): boolean => job.priority < REQUESTED_PRIORITY && !job.notified_at;
 
 /** Sources whose rows hold the whole description; the feed only gives the first lines. */
 const FULL_TEXT_SOURCE = /^(search|market):/;
@@ -288,10 +294,11 @@ export class Store {
     return row;
   }
 
-  /** The next jobs waiting in a stage, most important and newest first. */
-  async waiting(stage: Stage, limit = 1): Promise<JobRow[]> {
+  /** The next jobs waiting in a stage, most important and newest first. With `withoutNew`, it leaves out new suggestions (`isNewSuggestion`). */
+  async waiting(stage: Stage, limit = 1, withoutNew = false): Promise<JobRow[]> {
     return this.sql<JobRow[]>`
       select * from job where stage = ${stage} and (retry_at is null or retry_at <= now())
+        ${withoutNew ? this.sql`and (priority >= ${REQUESTED_PRIORITY} or notified_at is not null)` : this.sql``}
       order by priority desc, published_at desc nulls last limit ${limit}`;
   }
 

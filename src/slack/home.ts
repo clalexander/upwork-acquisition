@@ -1,9 +1,9 @@
 import { nearLimit, type Spending } from '../claude/budget.ts';
-import { callsText, JOB_LISTS, pagesRefusedSince, pagesText, refusalText, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
+import { callsText, JOB_LISTS, pagesRefusedSince, pagesText, pausedText, refusalText, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
 import type { ApplicationRow, JobRow, Stage } from '../store.ts';
 import type { ProposalState } from '../upwork/parse.ts';
 import { usd } from '../text.ts';
-import { SOURCES, type Source } from '../workflows/runner.ts';
+import { pauseLevel, SOURCES, type PauseLevel, type Source } from '../workflows/runner.ts';
 import { OUTSTANDING_HEADER, outstandingRow } from './summary.ts';
 import { competition, proposalUrl, range, VERDICTS } from './job-card.ts';
 import {
@@ -58,10 +58,36 @@ const SOURCE_NAMES: Record<Source, string> = {
   messages: 'Messages from clients',
 };
 
-function problems({ paused, sources, spending, job_pages }: ServiceState): Block[] {
+/** What Home says while something is paused. */
+function pauseAlert({ paused, new_queued }: ServiceState): Block[] {
+  const level = pauseLevel(paused);
+  if (level === 'none') return [];
+  if (level === 'suggestions') {
+    const waiting = `${new_queued} new ${new_queued === 1 ? 'job waits' : 'jobs wait'} to be judged when you resume`;
+    return [alert('info', `New job suggestions are paused, and ${waiting}. Invitations, the jobs you ask for, proposals and client messages go on.`)];
+  }
+  const what = level === 'everything' ? 'Everything is paused: no jobs are found or judged, and proposals and client messages are not followed.' : `Paused: ${pausedText(paused)}. Nothing new happens there until you resume.`;
+  return [alert('warning', `${what} Your messages, Prepare and Submit still work.`)];
+}
+
+/** Pause and resume, for what is paused now (FR-050). */
+const PAUSE_BUTTONS: Record<PauseLevel, Block[]> = {
+  none: [button('home_pause_suggestions', 'Pause suggestions', 'suggestions'), button('home_pause', 'Pause everything', 'all')],
+  suggestions: [button('home_resume_suggestions', 'Resume suggestions', 'suggestions', 'primary'), button('home_pause', 'Pause everything', 'all')],
+  everything: [button('home_resume', 'Resume everything', 'all', 'primary'), button('home_monitor', 'Resume all but suggestions', 'monitor')],
+  partly: [button('home_resume', 'Resume everything', 'all', 'primary'), button('home_monitor', 'Resume all but suggestions', 'monitor')],
+};
+
+/** What the state tag at the top says. */
+const PAUSE_TAGS: Record<PauseLevel, Tag> = {
+  none: ['Running', 'green'], suggestions: ['Suggestions paused', 'yellow'], everything: ['Paused', 'yellow'], partly: ['Partly paused', 'yellow'],
+};
+
+function problems(state: ServiceState): Block[] {
+  const { sources, spending, job_pages } = state;
   const refused = pagesRefusedSince(job_pages);
   return [
-    ...(paused.length > 0 ? [alert('warning', `Paused: ${paused.join(', ')}. Nothing new happens there until you tap Resume.`)] : []),
+    ...pauseAlert(state),
     ...sources.filter((s) => s.last_error).map((s) => alert('error', `${SOURCE_NAMES[s.source]}: the last read failed. ${escape(s.last_error!)}`)),
     ...(refused ? [alert('warning', refusalText(refused, job_pages))] : []),
     ...(spending === null ? [alert('error', 'There is no Anthropic API key, so jobs are collected but not judged.')] : []),
@@ -179,14 +205,16 @@ function proposalsFold(proposals: HomeData['proposals'], followed: number): Bloc
 /** The app's Home tab: whether it runs, what needs an answer, the jobs it pulled, and what became of them. */
 export function homeBlocks(data: HomeData): Block[] {
   const { at, state, waiting, list, jobs, total } = data;
-  const paused = state.paused.length > 0;
+  const level = pauseLevel(state.paused);
   const urgent = waiting.filter((w) => w.urgency === 'now').length;
-  const working = state.stages.filter((s) => !['awaiting_user', 'preview_ready', 'submitted'].includes(s.stage)).reduce((sum, s) => sum + s.n, 0);
+  const moving = state.stages.filter((s) => !['awaiting_user', 'preview_ready', 'submitted'].includes(s.stage)).reduce((sum, s) => sum + s.n, 0);
+  // New jobs held by a pause of suggestions wait; nothing works on them.
+  const working = moving - (level === 'suggestions' ? state.new_queued : 0);
   const option = (value: JobList) => ({ text: plain(LISTS[value]), value });
   const shown = sortableTable(`home_jobs:${list}`, LISTS[list], ['Job', 'Result', 'Score', 'Pay', 'Proposals', 'Posted', 'Why', 'Again'], jobs.map(jobRow));
   return [
     tags([
-      paused ? ['Paused', 'yellow'] : ['Running', 'green'],
+      PAUSE_TAGS[level],
       waiting.length === 0 ? ['Nothing waits for you', 'gray'] : urgent > 0 ? [`${urgent} urgent`, 'red'] : [`${waiting.length} waiting for you`, 'orange'],
     ]),
     ...(waiting.length > 0 ? [heading(`${urgent > 0 ? '🚨' : '👉'} Waiting for you: ${waiting.length}`), waitingTable(waiting)] : []),
@@ -195,7 +223,7 @@ export function homeBlocks(data: HomeData): Block[] {
     actions('home_controls', [
       button('home_refresh', 'Refresh', 'refresh'),
       button('home_check', 'Look for jobs now', 'check'),
-      paused ? button('home_resume', 'Resume', 'all', 'primary') : button('home_pause', 'Pause everything', 'all'),
+      ...PAUSE_BUTTONS[level],
     ]),
     tiles('Numbers', [
       [
