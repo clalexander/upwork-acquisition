@@ -9,7 +9,7 @@ import { settings } from './fixtures.ts';
 const { policy } = settings;
 const now = Date.parse('2026-01-10T12:00:00Z');
 const hoursAgo = (h: number) => new Date(now - h * 3_600_000).toISOString();
-const fresh = { applied: null, has_application: false, excluded: null, published_at: hoursAgo(1), invited: false, pay: { contract_type: 'hourly', budget_max: 80 } } as const;
+const fresh = { applied: null, has_application: false, excluded: null, published_at: hoursAgo(1), invited: false, pay: { contract_type: 'hourly', budget_max: 80 }, client_spent: null } as const;
 
 const good: AssessmentInput = {
   facts: {
@@ -17,6 +17,7 @@ const good: AssessmentInput = {
     azure_centered_build: false, ai_training_data_work: false, unpaid_or_speculative: false, survey_or_recruiting: false,
     openings_filled: false, mandatory_non_ai_gap: '',
   },
+  listing: { budget_max: 90, client_spent: null },
   ratings: { evidence: 4, commercial: 4, credibility: 4, timing_competition: 4, value_stability: 4, arrangement: 4 },
   conditions: [],
   ai_gaps: [],
@@ -46,6 +47,21 @@ test('advertised pay below the limits skips a job unless the client invited Chri
   const low = { ...fresh, pay: { contract_type: 'fixed', budget_max: 50 } } as const;
   assert.equal(prefilter(low, policy, now)?.disposition, 'skip');
   assert.equal(prefilter({ ...low, invited: true }, policy, now), null);
+});
+
+test('a client who has spent little and asks for many times that is not serious, whatever the score (DISP-016, DEC-075)', () => {
+  // Made-up rule: under $500 spent, more than 10 times the spending. 40 hours at $90 are worth $3,600.
+  const client = (client_spent: number | null) => decide({ ...good, listing: { ...good.listing, client_spent } }, policy);
+  assert.match(client(160).reason!, /^client not serious: the job is worth about \$3,600, 22 times the \$160/);
+  assert.match(client(0).reason!, /spent nothing/);
+  for (const fine of [null, 360, 500]) assert.equal(client(fine).disposition, 'apply', String(fine));
+  // An unknown hourly budget counts at the floor: 40 hours at $50 are $2,000.
+  assert.equal(decide({ ...good, facts: { ...good.facts, effective_hourly_at_budget: 0 }, listing: { budget_max: null, client_spent: 190 } }, policy).disposition, 'skip');
+  // A fixed price shows it before anything is spent, unless the client invited Chris.
+  const fixed = { ...fresh, pay: { contract_type: 'fixed', budget_max: 5000 }, client_spent: 100 } as const;
+  assert.match(prefilter(fixed, policy, now)!.reason!, /50 times/);
+  assert.equal(prefilter({ ...fixed, invited: true }, policy, now), null);
+  assert.equal(prefilter({ ...fixed, pay: { contract_type: 'hourly', budget_max: 5000 } }, policy, now), null);
 });
 
 test('score is the weighted total of the six ratings', () => {

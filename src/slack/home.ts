@@ -3,7 +3,7 @@ import { callsText, JOB_LISTS, pagesRefusedSince, pagesText, refusalText, type F
 import type { ApplicationRow, JobRow, Stage } from '../store.ts';
 import type { ProposalState } from '../upwork/parse.ts';
 import { SOURCES, type Source } from '../workflows/runner.ts';
-import { outstandingTable } from './summary.ts';
+import { OUTSTANDING_HEADER, outstandingRow } from './summary.ts';
 import { competition, proposalUrl, range, VERDICTS } from './job-card.ts';
 import {
   actions, ago, alert, barChart, beside, button, buttonCell, context, escape, fold, heading, linkCell, numberCell, plain, section, slackTime, sortableTable, table, tags, tiles,
@@ -111,6 +111,19 @@ function payCell({ summary: s, detail, contract_type }: JobRow): Cell {
   return amount ? numberCell(max ?? 0, contract_type === 'hourly' ? `${amount} /h` : `${amount} fixed`) : numberCell(0, 'Not stated');
 }
 
+/** The jobs table takes the most room; this leaves the rest of Slack's 20,000 characters to the other tables. */
+const WAITING_CHARACTERS = 5_000;
+
+/** What waits for Chris, each with a button to its message and, for a job, one to skip it there (development note 25). */
+function waitingTable(items: HomeData['waiting']): Block {
+  const rows = items.map((i, n): Cell[] => [
+    ...outstandingRow(i),
+    buttonCell('home_view', 'View', String(n), i.url),
+    i.type === 'job' && i.job_id ? buttonCell('home_skip', 'Skip', i.job_id) : '-',
+  ]);
+  return sortableTable('home_waiting', 'Most urgent first', [...OUTSTANDING_HEADER, 'View', 'Skip'], rows, 10, WAITING_CHARACTERS);
+}
+
 function jobRow(job: JobRow): Cell[] {
   const closed = job.stage === 'closed';
   const { text, floor } = competition(job);
@@ -175,7 +188,7 @@ export function homeBlocks(data: HomeData): Block[] {
       paused ? ['Paused', 'yellow'] : ['Running', 'green'],
       waiting.length === 0 ? ['Nothing waits for you', 'gray'] : urgent > 0 ? [`${urgent} urgent`, 'red'] : [`${waiting.length} waiting for you`, 'orange'],
     ]),
-    ...(waiting.length > 0 ? [heading(`${urgent > 0 ? '🚨' : '👉'} Waiting for you: ${waiting.length}`), outstandingTable(waiting)] : []),
+    ...(waiting.length > 0 ? [heading(`${urgent > 0 ? '🚨' : '👉'} Waiting for you: ${waiting.length}`), waitingTable(waiting)] : []),
     context(`As of ${slackTime(at)}. The page is written anew every five minutes and when you open it, so an old time here means that the service has stopped.`),
     ...problems(state),
     actions('home_controls', [

@@ -267,6 +267,14 @@ test('a proposal that Upwork fails to submit comes back to Chris to send by hand
   assert.equal((await t.service.confirm(CHRIS, q.preview_id, q.terms_hash)).type, 'submitted');
 });
 
+test('a job that is gone when Chris confirms closes, and is not offered to send by hand (SUB-027)', async () => {
+  const t = setup({ responses: { 'confirm_preview confirm': () => { throw new UpworkError('rejected', 'Proposal submission failed: JOB_IS_NO_LONGER_AVAILABLE', 0, { trace_id: 't2' }); } } });
+  const p = await t.ready();
+  const gone = await t.service.confirm(CHRIS, p.preview_id, p.terms_hash);
+  assert.equal(gone.type, 'unavailable');
+  assert.deepEqual([t.job.stage, t.job.disposition, t.job.submit_failure, t.issues], ['closed', 'closed', null, []]);
+});
+
 test('a proposal with a gap in it never becomes a preview (SUB-024)', async () => {
   const t = setup({ letter: 'I can start on [Chris: start date].' });
   assert.match(((await t.service.prepare(CHRIS, JOB)) as { reason: string }).reason, /\[Chris: start date\]/);

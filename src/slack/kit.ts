@@ -110,11 +110,13 @@ export const numberCell = (value: number, text: string): Cell => ({ block: { typ
 /** Separates a row's value from the name of its button's action. */
 export const ROW_VALUE = '~';
 /**
- * A button in a table row. Its action ID names the row, because Slack wants action IDs unique within a block, and a table
- * that sorts and pages its rows sent the value of another row when they were all the same (development note 15).
+ * A button in a row of a sortable table; with `url`, it opens that. Its action ID names the row, because Slack wants action
+ * IDs unique within a block, and a table that sorts and pages its rows sent the value of another row when they were all the
+ * same (development note 15).
  */
-export const buttonCell = (action_id: string, text: string, value: string): Cell => ({
-  block: { type: 'action_cell', element: button(`${action_id}${ROW_VALUE}${value}`, text, value), fallback: rawText('-') }, length: text.length,
+export const buttonCell = (action_id: string, text: string, value: string, url?: string): Cell => ({
+  block: { type: 'action_cell', element: { ...button(`${action_id}${ROW_VALUE}${value}`, text, value), ...(url ? { url } : {}) }, fallback: rawText('-') },
+  length: text.length,
 });
 /** Matches the buttons of `buttonCell` with this action, in every row. */
 export const rowAction = (action_id: string): RegExp => new RegExp(`^${action_id}${ROW_VALUE}`);
@@ -127,12 +129,12 @@ export const table = (rows: Cell[][]): Block => ({
   rows: rows.slice(0, 40).map((row) => row.map(cell)),
 });
 
-/** Slack allows 20,000 characters in all tables of a page, and this leaves room for the others. */
-const SORTABLE_TABLE_CHARACTERS = 13_000;
+/** Slack allows 20,000 characters in all tables of a page; this leaves room for the others. */
+const SORTABLE_TABLE_CHARACTERS = 12_000;
 
 /** A table that Chris can sort, filter and page through in Slack. It takes as many rows as fit. Not allowed inside a fold. */
-export function sortableTable(block_id: string, caption: string, header: string[], rows: Cell[][], page_size = 10): Block {
-  let left = SORTABLE_TABLE_CHARACTERS;
+export function sortableTable(block_id: string, caption: string, header: string[], rows: Cell[][], page_size = 10, characters = SORTABLE_TABLE_CHARACTERS): Block {
+  let left = characters;
   const fitting = rows.slice(0, 200).filter((row) => (left -= row.reduce((sum, c) => sum + cellLength(c), 0)) > 0);
   return { type: 'data_table', block_id, caption, page_size, rows: [header.map(rawText), ...fitting.map((row) => row.map(cell))] };
 }

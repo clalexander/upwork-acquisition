@@ -80,10 +80,15 @@ export function questionsIn(text: string): string[] {
     .filter((line) => line.length > 0);
 }
 
+/** Upwork's code for a job that was closed or made private: no proposal can go to it any more. */
+const JOB_GONE = 'JOB_IS_NO_LONGER_AVAILABLE';
+
 export type ConfirmResult =
   | { type: 'submitted'; preview: PreviewRow; proposal: Json | null }
   /** Upwork took the confirmation and then did not submit the proposal. */
   | { type: 'failed'; failure: SubmitFailure }
+  /** The client closed the job or made it private between the preview and the confirmation. */
+  | { type: 'unavailable'; reason: string; verified: boolean }
   | { type: 'blocked'; reason: string };
 
 /**
@@ -333,6 +338,13 @@ export class SubmissionService {
       }
       const found = boosting ? await this.findBoosted(preview.proposal_id!) : await this.findSubmitted(preview.job_id);
       const proposal = found ?? null;
+      if (failure && !proposal && !boosting && failure.includes(JOB_GONE)) {
+        // Not a fault to send by hand: the job is gone, so the card closes and says why.
+        const reason = 'the client closed the job or made it private before the proposal went out';
+        await store.finishPreview(previewId, 'failed', result ?? { error: failure, trace_id: trace });
+        await store.advance(preview.job_id, 'preview_ready', 'closed', { closed_reason: reason, disposition: 'closed' });
+        return { type: 'unavailable', reason, verified: found !== undefined };
+      }
       if (failure && !proposal) {
         const details: SubmitFailure = { at: new Date(this.now()).toISOString(), error: failure, trace_id: trace, verified: found !== undefined };
         await store.finishPreview(previewId, 'failed', result ?? details);

@@ -42,6 +42,7 @@ const isRequested = (job: JobRow): boolean => job.priority >= REQUESTED_PRIORITY
 const scoreInput = (job: JobRow, output: Assessment): AssessmentInput => ({
   ...output,
   facts: { ...output.facts, contract_type: job.contract_type ?? 'hourly' },
+  listing: { budget_max: job.detail?.budget_max ?? job.summary.budget_max, client_spent: job.summary.client.total_spent },
   ratings: Object.fromEntries(Object.entries(output.ratings).map(([factor, { rating }]) => [factor, rating])) as Record<Factor, number>,
 });
 
@@ -115,6 +116,7 @@ export class Analysis implements DraftEditor {
           published_at: job.published_at?.toISOString() ?? null,
           invited: job.invitation_uid !== null,
           pay: job.summary,
+          client_spent: job.summary.client.total_spent,
         },
         policy,
       );

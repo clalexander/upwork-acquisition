@@ -19,6 +19,8 @@ export interface PrefilterInput {
   published_at: string | null;
   invited: boolean;
   pay: Pay;
+  /** What the client has spent on Upwork, as the search says; null when it does not say. */
+  client_spent: number | null;
 }
 
 export type Pay = Pick<JobSummary, 'contract_type' | 'budget_max'>;
@@ -42,9 +44,39 @@ export function prefilter(job: PrefilterInput, policy: Settings['policy'], now =
   if (job.excluded) return { disposition: 'skip', reason: `excluded: ${job.excluded}` };
   const age = job.published_at ? now - Date.parse(job.published_at) : 0;
   if (!job.invited && age > policy.max_age_hours * 3_600_000) return { disposition: 'expired', reason: 'older than the recency window' };
-  const low = job.invited ? null : underpaid(job.pay, policy);
+  if (job.invited) return null;
+  const low = underpaid(job.pay, policy);
   if (low) return { disposition: 'skip', reason: low };
+  // Only a fixed price says what the job is worth before anything is spent on it.
+  const unserious = job.pay.contract_type === 'fixed' ? unseriousClient(job.client_spent, job.pay.budget_max ?? 0, policy) : null;
+  if (unserious) return { disposition: 'skip', reason: unserious };
   return null;
+}
+
+const usd = (n: number): string => `$${Math.round(n).toLocaleString('en-US')}`;
+
+/**
+ * Chris's rule for clients with little history: one who has spent less than a set amount on Upwork and asks for a job
+ * worth many times that is not serious (DEC-075). Null when the rule does not apply, or the spending or the worth is unknown.
+ */
+export function unseriousClient(spent: number | null, worth: number, policy: Settings['policy']): string | null {
+  const { low_below, job_multiple } = policy.client_spend;
+  if (spent === null || spent >= low_below || worth <= 0 || worth <= job_multiple * spent) return null;
+  const times = spent > 0 ? `, ${Math.floor(worth / spent)} times the ${usd(spent)} they have spent on Upwork` : ', and they have spent nothing on Upwork';
+  return `client not serious: the job is worth about ${usd(worth)}${times}`;
+}
+
+/** What Upwork says about a job's pay and its client, as code reads it. */
+export interface Listing {
+  /** The fixed price, or the top hourly rate. */
+  budget_max: number | null;
+  client_spent: number | null;
+}
+
+/** Roughly what a job is worth: its fixed price, or the expected hours at the client's top rate, or else at the floor. 0 when unknown. */
+export function jobWorth(f: Pick<GateFacts, 'contract_type' | 'expected_hours' | 'effective_hourly_at_budget'>, listing: Listing, policy: Settings['policy']): number {
+  if (f.contract_type === 'fixed') return listing.budget_max || f.expected_hours * f.effective_hourly_at_budget;
+  return f.expected_hours * (f.effective_hourly_at_budget > 0 ? f.effective_hourly_at_budget : policy.rate_floor);
 }
 
 export interface GateFacts {
@@ -107,6 +139,7 @@ export function totalScore(ratings: Record<Factor, number>, policy: Settings['po
 
 export interface AssessmentInput {
   facts: GateFacts;
+  listing: Listing;
   ratings: Record<Factor, number>;
   /** Only whether there are any matters here. */
   conditions: readonly unknown[];
@@ -157,7 +190,7 @@ export interface ScoredVerdict extends Verdict {
 export function decide(a: AssessmentInput, policy: Settings['policy']): ScoredVerdict {
   const ratings = countedRatings(a, policy);
   const score = totalScore(ratings, policy);
-  const gate = failedGate(a.facts, policy);
+  const gate = failedGate(a.facts, policy) ?? unseriousClient(a.listing.client_spent, jobWorth(a.facts, a.listing, policy), policy);
   if (gate) return { disposition: 'skip', reason: gate, score };
   const weak = MINIMUM_FACTORS.find((f) => ratings[f] < policy.minimum_rating);
   if (weak) return { disposition: 'skip', reason: `${FACTOR_NAMES[weak]} rated below the minimum`, score };

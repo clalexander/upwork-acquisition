@@ -17,6 +17,11 @@ export const SettingsSchema = z.object({
      * rate floor (DEC-070). The commercial rubric of the private policy names the same share.
      */
     fixed_price_floor_share: z.number().positive().max(1),
+    /**
+     * A client who has spent less than `low_below` on Upwork and asks for a job worth more than `job_multiple` times that
+     * is not serious, and the job is skipped (DEC-075).
+     */
+    client_spend: z.object({ low_below: z.number().min(0), job_multiple: z.number().positive() }),
     /** Jobs that advertise less are skipped before anything is spent on them. */
     skip_hourly_below: z.number().min(0),
     skip_fixed_up_to: z.number().min(0),

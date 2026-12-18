@@ -485,6 +485,9 @@ export class SlackInterface implements Notifier {
       await this.expirePreviews();
       return { result: `⚠️ ${escape(result.reason)}` };
     }
+    if (result.type === 'unavailable') {
+      return { result: `Upwork did not take it: ${result.reason}. ${result.verified ? 'Nothing was sent and no Connects were spent.' : 'I could not check your proposals afterwards, so look there to be sure that nothing was sent.'}`, outcome: 'The job is gone' };
+    }
     if (result.type === 'failed') {
       const { at, error, trace_id, verified } = result.failure;
       const { job_id } = (await this.services.store.preview(previewId))!;
@@ -760,6 +763,9 @@ export class SlackInterface implements Notifier {
     onHome('home_resume', () => setPaused(this.sql, 'all', false));
     onHome('home_list', (list) => void (this.homeList = list as JobList));
     onHome(rowAction('home_assess'), async (id) => this.say(await jobs.analyze(id)));
+    // View opens its message by itself; Skip asks for the reason in the same window as the card's.
+    this.app.action(rowAction('home_view'), async ({ ack }) => ack());
+    on(rowAction('home_skip'), async ({ value, trigger }) => open(trigger, skipModal((await store.job(value))!)), { opens: true });
   }
 
   private sample() {
@@ -852,8 +858,11 @@ export class SlackInterface implements Notifier {
         if (exclude === 'a_keyword' && !read('keyword')) throw new Error('Enter the keyword to exclude.');
         return { reason: read('reason'), client: exclude === 'this_client', ...(exclude === 'a_keyword' ? { keyword: read('keyword') } : {}) };
       },
-      ({ reason, ...exclude }, job) =>
-        this.onJob(job.id, job.slack_ts, 'Skip', async () => ({ result: `${escape(await jobs.skip(job.id, reason, exclude))} *Reopen* brings it back as it was.` })),
+      async ({ reason, ...exclude }, job) => {
+        await this.onJob(job.id, job.slack_ts, 'Skip', async () => ({ result: `${escape(await jobs.skip(job.id, reason, exclude))} *Reopen* brings it back as it was.` }));
+        // A skip from the Home tab leaves its row there until the page is written anew.
+        await this.publishHome();
+      },
     );
   }
 

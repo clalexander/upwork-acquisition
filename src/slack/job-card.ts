@@ -433,7 +433,11 @@ export function matchText(assessment: AssessmentRow, previous: AssessmentRow | u
   const lines = changes.length > 0 ? changes.map((c) => `${FACTOR_NAMES[c.factor]} ${c.before} to ${c.after}: ${c.why}`) : weak.map((r) => `${FACTOR_NAMES[r.factor]} ${r.rating}: ${r.why}`);
   const [then, now] = [previous?.output.ratings.timing_competition.proposals, assessment.output.ratings.timing_competition.proposals];
   if (typeof then === 'number' && typeof now === 'number' && now > then) lines.push(`Proposals went from ${then} to ${now} meanwhile. That alone changes nothing in what I suggest.`);
-  return `The match is ${Math.round(assessment.score)}${was}${assessment.reason ? ` (${escape(assessment.reason)})` : ''}.${lines.length > 0 ? `\n${bullets(lines)}` : ''}`;
+  // A rule that skips a job counts before its score, so a score that rose says so instead of looking like a contradiction (development note 22).
+  const why = !assessment.reason ? '' : assessment.disposition === 'skip' && !/below the threshold/.test(assessment.reason)
+    ? `, but ${escape(assessment.reason)}, and that skips a job whatever its score`
+    : ` (${escape(assessment.reason)})`;
+  return `The match is ${Math.round(assessment.score)}${was}${why}.${lines.length > 0 ? `\n${bullets(lines)}` : ''}`;
 }
 
 /** One question and one row of buttons for each step. Filling in happens in a window that a button opens. */

@@ -7,6 +7,7 @@ export const settings = {
   policy: {
     rate_floor: 50,
     fixed_price_floor_share: 0.4,
+    client_spend: { low_below: 500, job_multiple: 10 },
     skip_hourly_below: 30,
     skip_fixed_up_to: 200,
     public_rate: 100,

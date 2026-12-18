@@ -5,6 +5,9 @@ policy:
   # The hours behind a fixed price are a guess, so its effective rate counts against a job only below this share of the
   # floor. policy/commercial.md names the same share.
   fixed_price_floor_share: 0.4
+  # A client who has spent less than low_below on Upwork and asks for a job worth more than job_multiple times that is
+  # not serious. policy/qualification.md names the same rule for when the search does not say what the client spent.
+  client_spend: { low_below: 500, job_multiple: 10 }
   skip_hourly_below: 30
   skip_fixed_up_to: 200
   public_rate: 100

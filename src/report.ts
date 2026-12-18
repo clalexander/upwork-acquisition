@@ -121,6 +121,10 @@ export async function funnel(sql: Sql): Promise<Funnel> {
 
 /** Something that waits for Chris, with the message where they can settle it. */
 export interface Outstanding {
+  /** A job that waits for Chris's decision, a client who waits for an answer, or a message about something else. */
+  type: 'job' | 'client_message' | 'message';
+  /** The job to skip, for a row of type `job`. */
+  job_id: string | null;
   ask: string;
   title: string;
   urgency: Urgency;
@@ -140,6 +144,7 @@ async function unanswered(store: Store): Promise<Outstanding[]> {
     const urgent = m.status === 'waiting' || m.status === 'sending';
     const message = m.alerted_at ? await store.messages.current(roomKey(m.room_id)) : undefined;
     return {
+      type: 'client_message', job_id: null,
       ask: urgent ? 'Answer this client' : 'Answer this client, no hurry', title: [m.client, m.topic ?? m.analysis?.about].filter(Boolean).join(': '),
       urgency: urgent ? 'now' : 'decide', since: m.received_at, channel: message?.channel ?? null, ts: message?.ts ?? null, url: roomUrl(m.room_id),
     };
@@ -157,12 +162,13 @@ export async function outstanding(store: Store, { policy }: Settings): Promise<O
     const [assessment, draft] = await Promise.all([store.assessment(job.id), store.draft(job.id)]);
     if (!assessment) return null;
     const { title, urgency } = jobAsk(jobStep(job, assessment, draft), jobUrgency(job, policy));
-    return { ask: title, title: job.title, urgency, since: job.notified_at ?? job.first_seen_at, channel: job.slack_channel, ts: job.slack_ts, url: job.url };
+    return { type: 'job', job_id: job.id, ask: title, title: job.title, urgency, since: job.notified_at ?? job.first_seen_at, channel: job.slack_channel, ts: job.slack_ts, url: job.url };
   }));
   return [
     ...clients,
     ...items.filter((i) => i !== null),
     ...messages.map((m): Outstanding => ({
+      type: 'message', job_id: null,
       ask: m.purpose ? PURPOSE_ASKS[m.purpose].title : 'Solve a problem', title: m.job_title ?? m.text.slice(0, 150), urgency: m.urgency, since: m.created_at, channel: m.channel, ts: m.ts,
       url: m.job_id ? jobUrl(m.job_id) : PROPOSALS_URL,
     })),
