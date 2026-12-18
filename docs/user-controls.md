@@ -34,7 +34,7 @@ These happen without asking: finding and rating jobs, skipping jobs that nobody 
 
 The service turns that into one of its allowed actions and says what it did.
 
-**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, with a *View* button to each message and a *Skip* button for each job there, how many job pages Upwork opened or refused in the last 24 hours, the jobs with their results and a button to assess a skipped one again, the last 24 hours as a chart, the newest proposals, and today's costs. Buttons there look for jobs right away, or pause and resume.
+**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, with a *View* button to each message and a *Skip* button for each job there, how many job pages Upwork opened or refused in the last 24 hours, the jobs with their results and a button to assess a skipped one again, the last 24 hours as a chart, the newest proposals, and today's costs. Buttons there look for jobs right away, or pause and resume either new job suggestions alone or everything.
 
 **Summaries** come at set hours of the day, the later ones only when there is something to say.
 
@@ -57,7 +57,8 @@ The folder [`examples/private/`](../examples/private) has an invented version of
 
 | To | Do this |
 | --- | --- |
-| Stop everything, or one workflow | `/upwork pause`, or `/upwork pause discovery`. Submitting still works |
+| Stop new job suggestions, while jobs are still found and invitations, proposals and client messages go on | *Pause suggestions* on the Home tab, or `/upwork pause suggestions`. Jobs found meanwhile are judged after the resume if they are still recent |
+| Stop everything, or one workflow | *Pause everything* on the Home tab, `/upwork pause`, or `/upwork pause discovery`. Submitting still works |
 | Stop automatic messages to clients | `messages.automatic_reply: none` in the settings |
 | Stop one automatic message | Tap any button on the message in Slack, or reply under it. The time when it would go out is shown there |
 | Let the service answer clients itself where it is safe | `messages.automatic_reply: answer`. An answer then needs proof from the register or from what the freelancer already said, and may not decide anything. With `away`, the service shows in Slack what it would have answered |
