@@ -22,7 +22,7 @@ Upwork offers an official interface for AI assistants, an [MCP server](https://m
 
 **Limits are respected, and the freelancer comes first.** Upwork limits how often a program may ask. The service sets itself lower limits, per minute and per day. Requests run in lanes: searching, opening job pages, the account, and everything that the freelancer does. The background lanes share a smaller allowance and pause while the freelancer prepares or submits something. When Upwork refuses a lane, only that lane waits, for as long as Upwork says or longer each time. Should Upwork restrict the account itself, the service stops asking and tells the freelancer at once.
 
-**Scarce things are used late.** Upwork opens only a limited number of job pages a day. The service therefore rates a job from its search result first, and opens the page only for promising ones.
+**Scarce things are kept for the freelancer.** Upwork opens only a limited number of job pages for an account, counted over the last 24 hours, and does not say how many. Search results already hold the whole description, so the service rates jobs from them and opens a page only when it has to: in the background for the rare job whose text is incomplete, a handful a day at most and none for a day after Upwork refused one. The rest are left for the letters that the freelancer asks for. Submitting needs no page at all, because Upwork's own preview shows the client's questions and whether the freelancer can apply. The Home tab counts the pages of the last 24 hours, and Slack says when Upwork refuses them.
 
 ## Slack
 
@@ -51,6 +51,7 @@ All AI work goes through one gateway that checks the budget, records the price a
 | --- | --- | --- |
 | Jobs, proposals, conversations | The database at home | Claude reads what a step needs, Slack shows what the freelancer needs |
 | Client messages | The database at home, deleted after 30 days | As above |
+| Everything else that Upwork returns | The database at home. After 30 days the raw answers are deleted; the service's own ratings, decisions and results stay, with each job's title and link | As above |
 | Rules, prices, strategies, evidence | Private repository | Claude, as instructions for the steps that need them |
 | Passwords and access tokens | Files on the computer at home that are never part of a repository | Nobody |
 | This repository | Public | Contains code and invented examples only |

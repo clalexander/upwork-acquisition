@@ -55,7 +55,7 @@ flowchart TB
   A["100 jobs found"] --> B["Rules in code<br/>age, pay, already applied, exclusions<br/><b>about 40 left</b>"]
   B --> C["Quick screen by a small AI model<br/>ten jobs in one request<br/><b>about 17 left</b>"]
   C --> D["First rating by a small AI model<br/>the same questions as the full one<br/><b>about 11 left</b>"]
-  D --> E["Job page opened, full rating by a stronger model<br/>code computes the score and applies the rules<br/><b>about 1 left</b>"]
+  D --> E["Full rating by a stronger model<br/>code computes the score and applies the rules<br/><b>about 1 left</b>"]
   E --> F["Card in Slack<br/>the freelancer decides"]
   F --> G["Letter, price and answers<br/>only for jobs the freelancer wants"]
 ```
@@ -69,6 +69,8 @@ AI rates five areas from 0 to 5 and gives a reason for each: how well the freela
 Experience that can be shown raises the rating. Missing experience alone does not rule a job out, because clients list more than they need and good engineers learn new tools with every project. Only what nobody can learn in time does, such as a license or a security clearance.
 
 Code then applies weights, minimum ratings and firm rules, such as the lowest acceptable rate. The same ratings always lead to the same decision, and the card shows why.
+
+For a fixed price, the hourly rate depends on how many hours the work takes, and that is a guess. So code lets the guess count against a job only when even a generous estimate would pay far below the lowest rate (below a share of it, set in the settings). Above that, the freelancer sees the job and decides about the price.
 
 ## What happens when
 

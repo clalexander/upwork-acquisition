@@ -34,7 +34,7 @@ These happen without asking: finding and rating jobs, skipping jobs that nobody 
 
 The service turns that into one of its allowed actions and says what it did.
 
-**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, the jobs with their results, the last 24 hours as a chart, the newest proposals, and today's costs. Buttons there look for jobs right away, or pause and resume.
+**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, how many job pages Upwork opened or refused in the last 24 hours, the jobs with their results and a button to assess a skipped one again, the last 24 hours as a chart, the newest proposals, and today's costs. Buttons there look for jobs right away, or pause and resume.
 
 **Summaries** come at set hours of the day, the later ones only when there is something to say.
 
