@@ -20,6 +20,8 @@ These happen without asking: finding and rating jobs, skipping jobs that nobody 
 
 **Buttons tell the truth.** After a tap the buttons give way to what was chosen and what came of it, with a way back where there is one. Nothing can be tapped twice.
 
+**One job at a time.** New suggestions wait on a stack, best match first. One message says how many there are, how their matches spread and which comes first, with *Start the review* and the pause buttons. The review then shows one card at a time. Under its buttons the card names the next job with its match, has a box for going on to it after a decision, and *Next job now*. A review ends after a set time without an answer, and jobs that come later start a new one. Invitations and jobs that the freelancer asked for come at once.
+
 **What the client gets is set apart.** A card with a draft shows the whole proposal, word for word, under "What the client gets". Everything else on it is marked as not sent.
 
 **There is always a way by hand.** The service submits only jobs whose page it could read. For any other, or when Upwork refuses, the card links to the job and has the text ready to copy. A job that became private can be set aside until the client sends an invitation, and then returns with its draft.
@@ -34,7 +36,7 @@ These happen without asking: finding and rating jobs, skipping jobs that nobody 
 
 The service turns that into one of its allowed actions and says what it did.
 
-**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, with a *View* button to each message and a *Skip* button for each job there, how many job pages Upwork opened or refused in the last 24 hours, the jobs with their results and a button to assess a skipped one again, the last 24 hours as a chart, the newest proposals, and today's costs. Buttons there look for jobs right away, or pause and resume either new job suggestions alone or everything.
+**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, with a *View* button to each message and a *Skip* button for each job there, how many job pages Upwork opened or refused in the last 24 hours, the jobs with their results and a button to assess a skipped one again, the last 24 hours as a chart, the newest proposals, and today's costs. Buttons there look for jobs right away, or pause and resume either new job suggestions alone or everything; the message about the stack has the same pause buttons.
 
 **Summaries** come at set hours of the day, the later ones only when there is something to say.
 
@@ -57,6 +59,8 @@ The folder [`examples/private/`](../examples/private) has an invented version of
 
 | To | Do this |
 | --- | --- |
+| Review new job suggestions | *Start the review* on the message about them, or `/upwork review` |
+| Give a review more or less time before it ends | `slack.review_timeout_minutes` in the settings |
 | Stop new job suggestions, while jobs are still found and invitations, proposals and client messages go on | *Pause suggestions* on the Home tab, or `/upwork pause suggestions`. Jobs found meanwhile are judged after the resume if they are still recent |
 | Stop everything, or one workflow | *Pause everything* on the Home tab, `/upwork pause`, or `/upwork pause discovery`. Submitting still works |
 | Stop automatic messages to clients | `messages.automatic_reply: none` in the settings |

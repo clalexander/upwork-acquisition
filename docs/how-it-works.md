@@ -56,7 +56,7 @@ flowchart TB
   B --> C["Quick screen by a small AI model<br/>ten jobs in one request<br/><b>about 17 left</b>"]
   C --> D["First rating by a small AI model<br/>the same questions as the full one<br/><b>about 11 left</b>"]
   D --> E["Full rating by a stronger model<br/>code computes the score and applies the rules<br/><b>about 1 left</b>"]
-  E --> F["Card in Slack<br/>the freelancer decides"]
+  E --> F["Review in Slack<br/>one card at a time, best match first<br/>the freelancer decides"]
   F --> G["Letter, price and answers<br/>only for jobs the freelancer wants"]
 ```
 
@@ -94,10 +94,16 @@ In the first days of use, half of the new jobs were stored within about five min
 
 At night the service goes on working and keeps its news for the morning. The only thing it sends to Slack then is the result of something that the freelancer does themselves at that hour. A client who writes at night does not have to wait for the morning, see below.
 
+### One job at a time
+
+New suggestions do not arrive as a pile of cards. They wait on a stack, best match first, and one message says how many there are, how their matches spread and which comes first. The freelancer starts the review there when it suits them. Then the jobs come one card at a time, and each card names the next job, so the freelancer knows what follows. After a decision the next card comes by itself, unless the freelancer unticks that box. A review ends after a set time without an answer, and jobs that come later start a new one with a new message. Invitations and jobs that the freelancer asked for skip the stack and come at once.
+
+The bar for the stack stays the same. A busy day puts more jobs on it, but the best one is always on top, so a good job is never hidden behind a number that moves.
+
 ### Why timing has its own rules
 
 - **A job that cannot wait is marked.** A fresh job with few proposals gets "Needs you now". The mark goes away when it is no longer true.
-- **A suggestion is not taken back because time passes.** More proposals will arrive while the freelancer reads. The rating keeps the value it had when the card was sent.
+- **A suggestion is not taken back because time passes.** More proposals will arrive while the freelancer reads. The rating keeps the value it had when the card was sent. Before that, while a job waits on the stack, code rates it again every minute, so the order follows the competition and a job that falls below the bar leaves the stack.
 - **A boost waits for the client.** A top place is charged even when the client never looks. The service therefore offers one only after it has seen the client open or answer proposals.
 - **A prepared submission expires** after 20 minutes, so that nobody confirms something they no longer remember.
 
