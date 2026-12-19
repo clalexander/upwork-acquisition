@@ -11,7 +11,7 @@ import { boostPlan, termProblems } from '../policy/money.ts';
 import { decide, isSampled, prefilter, scoreInput, underpaid, worthFullAssessment, type AssessmentInput, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, policyAt, type Settings, type SettingsStore } from '../settings.ts';
-import { hasFullText, isNewSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
+import { hasFullText, isNewSuggestion, newSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
 import { tierOf, withoutText } from '../upwork/parse.ts';
@@ -105,7 +105,7 @@ export class Analysis implements DraftEditor {
     await this.letGo(policy.max_age_hours);
     await this.store.sql`
       update job set stage = 'closed', disposition = 'expired', closed_reason = 'older than the recency window', updated_at = now()
-      where stage in ${this.store.sql(QUEUED_STAGES)} and priority < ${REQUESTED_PRIORITY} and notified_at is null
+      where stage in ${this.store.sql(QUEUED_STAGES)} and ${newSuggestion(this.store.sql)}
         and published_at < now() - ${`${policy.max_age_hours} hours`}::interval`;
     const jobs = await this.store.waiting('new', 50);
     for (const job of jobs) {
@@ -357,9 +357,10 @@ export class Analysis implements DraftEditor {
       }
     });
 
+  /** Posts the cards that Chris waits for. New suggestions are not posted here: they wait on the stack for the review (FR-051). */
   notify = async (): Promise<boolean> => {
     let job: JobRow | undefined;
-    for (const candidate of await this.store.waiting('notify_queued', 20, await this.suggestionsPaused())) {
+    for (const candidate of await this.store.waiting('notify_queued', 20, true)) {
       if (!(await this.mayTell(candidate))) continue;
       job = candidate;
       break;
@@ -378,6 +379,32 @@ export class Analysis implements DraftEditor {
     return !job.invitation_uid || Boolean((await this.store.shownOnCard(job.id))?.invited);
   }
 
+  /** The verdict on a job from its last assessment, with today's settings and competition, without asking Claude again. */
+  private async rescore(job: JobRow): Promise<{ input: AssessmentInput; verdict: ScoredVerdict; policy: Settings['policy']; step: AssessmentStep }> {
+    const { output, step, created_at } = (await this.store.assessment(job.id))!;
+    const input = scoreInput(job, { ...output, ratings: { ...output.ratings, timing_competition: await this.competition(job) } });
+    const policy = this.policyFor(job, created_at);
+    return { input, verdict: decide(input, policy), policy, step };
+  }
+
+  /**
+   * Scores the jobs on the stack again, because their competition and timing change by the hour, so that the review
+   * always shows the best one first. A job that falls below the bar meanwhile leaves the stack (FR-051).
+   */
+  async restack(): Promise<void> {
+    for (const job of await this.store.stack()) {
+      try {
+        const { verdict } = await this.rescore(job);
+        const patch = { disposition: verdict.disposition, score: verdict.score };
+        if (verdict.disposition === 'skip') await this.skip(job, patch, verdict.reason);
+        else if (verdict.disposition !== job.disposition || Math.round(verdict.score) !== Math.round(job.score ?? -1)) await this.store.patch(job.id, patch);
+      } catch (error) {
+        // The job keeps its score from before, which is only less fresh.
+        log('restack_failed', { job_id: job.id, error: errorText(error) });
+      }
+    }
+  }
+
   /** Applies changed settings to open and recently skipped jobs without asking Claude again (LOOP-008). */
   async reevaluate(): Promise<{ opened: number; changed: number; skipped: number }> {
     const { policy } = this.settings.current;
@@ -387,10 +414,7 @@ export class Analysis implements DraftEditor {
           and not exists (select 1 from user_action a where a.job_id = job.id and a.type = 'skip'))`;
     const result = { opened: 0, changed: 0, skipped: 0 };
     for (const job of jobs) {
-      const { output, step, created_at } = (await this.store.assessment(job.id))!;
-      const input = scoreInput(job, { ...output, ratings: { ...output.ratings, timing_competition: await this.competition(job) } });
-      const policy = this.policyFor(job, created_at);
-      const verdict = decide(input, policy);
+      const { input, verdict, policy, step } = await this.rescore(job);
       // A job that only had the first pass gets the full one when it now reaches its bounds, as a new job would.
       const reopens = verdict.disposition !== 'skip' || (step === 'quick_assess' && worthFullAssessment(input, policy));
       const patch = { disposition: verdict.disposition, score: verdict.score };

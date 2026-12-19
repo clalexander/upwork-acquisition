@@ -26,8 +26,10 @@ export const WORK_STAGES = ['detail_queued', 'assess_queued', 'draft_queued', 'r
 /** Jobs Chris asked for, or was invited to, skip the age limit and go first. */
 export const REQUESTED_PRIORITY = 100;
 
-/** A job that would be news to Chris: nobody asked for it, no client invited them, and no card shows it yet. `waiting` says the same in SQL. */
+/** A job that would be news to Chris: nobody asked for it, no client invited them, and no card shows it yet. */
 export const isNewSuggestion = (job: Pick<JobRow, 'priority' | 'notified_at'>): boolean => job.priority < REQUESTED_PRIORITY && !job.notified_at;
+/** `isNewSuggestion` in SQL. */
+export const newSuggestion = (sql: Sql) => sql`(priority < ${REQUESTED_PRIORITY} and notified_at is null)`;
 
 /** Sources whose rows hold the whole description; the feed only gives the first lines. */
 const FULL_TEXT_SOURCE = /^(search|market):/;
@@ -298,8 +300,15 @@ export class Store {
   async waiting(stage: Stage, limit = 1, withoutNew = false): Promise<JobRow[]> {
     return this.sql<JobRow[]>`
       select * from job where stage = ${stage} and (retry_at is null or retry_at <= now())
-        ${withoutNew ? this.sql`and (priority >= ${REQUESTED_PRIORITY} or notified_at is not null)` : this.sql``}
+        ${withoutNew ? this.sql`and not ${newSuggestion(this.sql)}` : this.sql``}
       order by priority desc, published_at desc nulls last limit ${limit}`;
+  }
+
+  /** The stack: new suggestions that are judged and wait for Chris's review, best match first (FR-051). */
+  async stack(): Promise<JobRow[]> {
+    return this.sql<JobRow[]>`
+      select * from job where stage = 'notify_queued' and ${newSuggestion(this.sql)} and (retry_at is null or retry_at <= now())
+      order by score desc nulls last, published_at desc nulls last limit 200`;
   }
 
   /** Moves a job only if it is still in the expected stage and turn, so no step runs twice and no outdated one counts. */

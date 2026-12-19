@@ -20,6 +20,7 @@ import { Discovery } from './workflows/discovery.ts';
 import { JobActions } from './workflows/job-actions.ts';
 import { JobWork } from './workflows/job-work.ts';
 import { Proposals } from './workflows/proposals.ts';
+import { Review } from './workflows/review.ts';
 import { pausedNow, Runner, type Source } from './workflows/runner.ts';
 
 function env(name: string): string {
@@ -54,6 +55,8 @@ const slack = new SlackInterface(config.slack, sql);
 const discovery = new Discovery(store, upwork, settings);
 const work = new JobWork();
 const analysis = new Analysis(store, upwork, claude, policy, settings, slack, work);
+const review = new Review(store, settings, slack);
+await review.load();
 const jobs = new JobActions(store, slack, config.slack.userId, analysis, work);
 const proposals = new Proposals(store, upwork, claude, policy, settings, slack);
 const conversations = new Conversations(store, upwork, claude, policy, settings, slack);
@@ -79,7 +82,7 @@ await sql`
 const interrupted = await sql<{ thread_ts: string | null }[]>`
   update command set status = 'failed', reply = 'interrupted by a restart', finished_at = now() where status = 'running' returning thread_ts`;
 
-await slack.start({ store, policy, settings, claude, proposals, conversations, jobs, commands, submission });
+await slack.start({ store, policy, settings, claude, proposals, conversations, jobs, commands, submission, review });
 for (const { thread_ts } of interrupted) await slack.say('⚠️ I was restarted while I worked on your message. Please send it again if it is not done.', thread_ts);
 // The service only starts with files that it could read.
 await slack.resolve('private_files');
@@ -151,6 +154,9 @@ async function sweep(): Promise<boolean> {
   if (Date.now() - sweptAt < SWEEP_MS) return false;
   sweptAt = Date.now();
   await slack.sweep();
+  // Fresh scores first, so that the review shows the best job (FR-051).
+  await analysis.restack();
+  await review.tick().catch((error) => log('review_failed', { error: errorText(error) }));
   await analysis.watch();
   await analysis.keepWarm();
   await watchJobPages();

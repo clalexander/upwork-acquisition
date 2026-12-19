@@ -160,6 +160,11 @@ export const button = (action_id: string, text: string, value: string, style?: '
   type: 'button', action_id, text: plain(text), value, ...(style ? { style } : {}),
 });
 export const link = (text: string, url: string): Block => ({ type: 'button', action_id: 'open_link', text: plain(text), url });
+/** One box to tick, for a row of buttons. Slack sends its action on every change, with `selected_options` empty when it is not ticked. */
+export function checkbox(action_id: string, text: string, ticked: boolean): Block {
+  const option = { text: plain(text), value: 'on' };
+  return { type: 'checkboxes', action_id, options: [option], ...(ticked ? { initial_options: [option] } : {}) };
+}
 export const actions = (block_id: string, elements: Block[]): Block => ({ type: 'actions', block_id: block_id.slice(0, 255), elements });
 export const divider: Block = { type: 'divider' };
 

@@ -4,8 +4,8 @@ import type { Purpose, Urgency } from './policy/attention.ts';
 export interface MessageRow {
   channel: string;
   ts: string;
-  /** `card` is only for a job card that a newer one has replaced. */
-  type: 'proposal_news' | 'client_message' | 'review' | 'alert' | 'summary' | 'card';
+  /** `card` is only for a job card that a newer one has replaced. `stack` is about the suggested jobs to review (FR-051). */
+  type: 'proposal_news' | 'client_message' | 'review' | 'alert' | 'summary' | 'card' | 'stack';
   /** What it is about. Only the newest message with a key is current; older ones are `replaced`. */
   key: string;
   job_id: string | null;

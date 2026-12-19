@@ -1,5 +1,6 @@
 import type { Purpose, Urgency } from '../policy/attention.ts';
 import type { ApplicationRow } from '../store.ts';
+import type { StackView } from './review.ts';
 
 /** One piece of news about a submitted proposal. */
 export interface ProposalNews {
@@ -35,4 +36,6 @@ export interface Notifier {
   clientMessage(id: number, about?: { told?: string }): Promise<void>;
   /** The answer to a review that Chris asked for: all proposals in one message. */
   review(items: ProposalNews[]): Promise<void>;
+  /** The message about the stack of suggested jobs: a new one when `fresh`, otherwise the current one, when it changed (FR-051). */
+  stack(view: StackView, fresh: boolean): Promise<void>;
 }

@@ -94,6 +94,9 @@ slack:
   quiet_end_hour: 7
   # Hours of the day for a summary. After the first, one is only sent when there is something to say.
   summary_hours: [8, 18]
+  # Suggested jobs come one card at a time, in a review that you start. It ends after this many minutes without an
+  # answer from you, and new jobs then start a new one.
+  review_timeout_minutes: 45
 claude:
   monthly_budget_usd: 50
   steps:

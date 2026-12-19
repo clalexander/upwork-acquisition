@@ -1,11 +1,12 @@
 import { nearLimit, type Spending } from '../claude/budget.ts';
 import { callsText, JOB_LISTS, pagesRefusedSince, pagesText, pausedText, refusalText, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
-import type { ApplicationRow, JobRow, Stage } from '../store.ts';
+import { isNewSuggestion, type ApplicationRow, type JobRow, type Stage } from '../store.ts';
 import type { ProposalState } from '../upwork/parse.ts';
 import { usd } from '../text.ts';
 import { pauseLevel, SOURCES, type PauseLevel, type Source } from '../workflows/runner.ts';
 import { OUTSTANDING_HEADER, outstandingRow } from './summary.ts';
 import { competition, proposalUrl, range, VERDICTS } from './job-card.ts';
+import { PAUSE_BUTTONS } from './pause.ts';
 import {
   actions, ago, alert, barChart, beside, button, buttonCell, context, escape, fold, heading, linkCell, numberCell, plain, section, slackTime, sortableTable, table, tags, tiles,
   timeCell, words, type Block, type Cell, type Color, type Tag,
@@ -59,24 +60,15 @@ const SOURCE_NAMES: Record<Source, string> = {
 };
 
 /** What Home says while something is paused. */
-function pauseAlert({ paused, new_queued }: ServiceState): Block[] {
+function pauseAlert({ paused, new_queued, stack }: ServiceState): Block[] {
   const level = pauseLevel(paused);
   if (level === 'none') return [];
   if (level === 'suggestions') {
-    const waiting = `${new_queued} new ${new_queued === 1 ? 'job waits' : 'jobs wait'} to be judged when you resume`;
-    return [alert('info', `New job suggestions are paused, and ${waiting}. Invitations, the jobs you ask for, proposals and client messages go on.`)];
+    return [alert('info', `New job suggestions are paused: ${new_queued - stack} new jobs wait to be judged and ${stack} to be reviewed. Invitations, the jobs you ask for, proposals and client messages go on.`)];
   }
   const what = level === 'everything' ? 'Everything is paused: no jobs are found or judged, and proposals and client messages are not followed.' : `Paused: ${pausedText(paused)}. Nothing new happens there until you resume.`;
   return [alert('warning', `${what} Your messages, Prepare and Submit still work.`)];
 }
-
-/** Pause and resume, for what is paused now (FR-050). */
-const PAUSE_BUTTONS: Record<PauseLevel, Block[]> = {
-  none: [button('home_pause_suggestions', 'Pause suggestions', 'suggestions'), button('home_pause', 'Pause everything', 'all')],
-  suggestions: [button('home_resume_suggestions', 'Resume suggestions', 'suggestions', 'primary'), button('home_pause', 'Pause everything', 'all')],
-  everything: [button('home_resume', 'Resume everything', 'all', 'primary'), button('home_monitor', 'Resume all but suggestions', 'monitor')],
-  partly: [button('home_resume', 'Resume everything', 'all', 'primary'), button('home_monitor', 'Resume all but suggestions', 'monitor')],
-};
 
 /** What the state tag at the top says. */
 const PAUSE_TAGS: Record<PauseLevel, Tag> = {
@@ -151,12 +143,16 @@ function waitingTable(items: HomeData['waiting']): Block {
   return sortableTable('home_waiting', 'Most urgent first', [...OUTSTANDING_HEADER, 'View', 'Skip'], rows, 10, WAITING_CHARACTERS);
 }
 
+/** A suggested job that waits on the stack is waiting for Chris's review, not about to be sent (FR-051). */
+const stageTag = (job: JobRow): Tag =>
+  job.stage === 'notify_queued' && isNewSuggestion(job) ? ['Waiting for your review', 'orange'] : (STAGES[job.stage] ?? [words(job.stage), 'blue']);
+
 function jobRow(job: JobRow): Cell[] {
   const closed = job.stage === 'closed';
   const { text, floor } = competition(job);
   return [
     linkCell(job.title, job.url),
-    closed ? (VERDICTS[job.disposition ?? 'closed'] ?? ['Closed', 'gray']) : (STAGES[job.stage] ?? [words(job.stage), 'blue']),
+    closed ? (VERDICTS[job.disposition ?? 'closed'] ?? ['Closed', 'gray']) : stageTag(job),
     scoreCell(job.score),
     payCell(job),
     numberCell(floor ?? -1, text.replace(/ proposals$/, '').replace(/^Proposals /, '')),
@@ -208,8 +204,8 @@ export function homeBlocks(data: HomeData): Block[] {
   const level = pauseLevel(state.paused);
   const urgent = waiting.filter((w) => w.urgency === 'now').length;
   const moving = state.stages.filter((s) => !['awaiting_user', 'preview_ready', 'submitted'].includes(s.stage)).reduce((sum, s) => sum + s.n, 0);
-  // New jobs held by a pause of suggestions wait; nothing works on them.
-  const working = moving - (level === 'suggestions' ? state.new_queued : 0);
+  // New jobs held by a pause of suggestions wait, and so do those on the stack; nothing works on them.
+  const working = moving - (state.paused.includes('suggestions') ? state.new_queued : state.stack);
   const option = (value: JobList) => ({ text: plain(LISTS[value]), value });
   const shown = sortableTable(`home_jobs:${list}`, LISTS[list], ['Job', 'Result', 'Score', 'Pay', 'Proposals', 'Posted', 'Why', 'Again'], jobs.map(jobRow));
   return [

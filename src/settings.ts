@@ -152,6 +152,8 @@ export const SettingsSchema = z.object({
     quiet_end_hour: z.number().int().min(0).max(23),
     /** When the summary of what waits for Chris is sent. The last one of a day is left out when there is nothing to say. */
     summary_hours: z.array(z.number().int().min(0).max(23)).min(1).max(3).default([8, 18]),
+    /** A review of the suggested jobs ends after so long without a reaction from Chris; new jobs then start a new one (FR-051). */
+    review_timeout_minutes: z.number().positive().default(30),
   }),
   claude: z.object({
     /** For a calendar month. How much of it one day may use is worked out from what is left. */

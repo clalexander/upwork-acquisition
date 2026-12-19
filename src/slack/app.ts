@@ -16,6 +16,7 @@ import type { Conversations } from '../workflows/conversations.ts';
 import type { JobActions, JobChanges } from '../workflows/job-actions.ts';
 import type { Notifier, ProposalNews } from '../workflows/notifier.ts';
 import type { Proposals } from '../workflows/proposals.ts';
+import type { Review, StackView } from '../workflows/review.ts';
 import { PAUSABLE, readNow, setPaused, setPauses, type Pausable } from '../workflows/runner.ts';
 import { answersModal, changeModal, pastePageModal, readForm, skipModal } from './card-form.ts';
 import { clientMessageBlocks, clientMessageText, clientMessageTitle, REPLY_ACTIONS, replyModal } from './client-message.ts';
@@ -26,17 +27,18 @@ import { newsBlocks, newsText, newsTitle, reviewBlocks, waitsForChris, type News
 import { Outbox } from './outbox.ts';
 import { bidsLine } from './preview.ts';
 import { isSample, sampleCard } from './sample.ts';
+import { STACK_KEY, stackMessage } from './stack.ts';
 import { summaryBlocks, summaryTitle } from './summary.ts';
 
 const HELP = [
   'Write to me in plain words, for example: "analyze <job link>", "how are my proposals doing?", "skip the Shopify job, too small", "boost the AWS one with 40".',
   'Reply in the thread of any message to ask about that job or proposal, or to change a draft.',
   'Tell me when a result is wrong, and I keep it with everything needed to fix it.',
-  '`/upwork` status, summary, analyze <job link>, proposals, exclude <keyword>, pause or resume [suggestions, discovery, analysis, proposals, messages]',
+  '`/upwork` status, summary, review, analyze <job link>, proposals, exclude <keyword>, pause or resume [suggestions, discovery, analysis, proposals, messages]',
 ].join('\n');
 
 /** Raise it when the buttons or the layout of cards change, so that no card keeps old ones. */
-const CARD_LOOK = 5;
+const CARD_LOOK = 6;
 
 export interface SlackConfig {
   botToken: string;
@@ -54,6 +56,7 @@ export interface SlackServices {
   jobs: JobActions;
   commands: Commands;
   submission: SubmissionService;
+  review: Review;
 }
 
 /** What came of something Chris did: one sentence for the message, more for its thread. */
@@ -62,6 +65,8 @@ interface Outcome {
   /** Takes the place of the question at the top of a news message, which is then settled. */
   outcome?: string;
   detail?: string;
+  /** The action did not work, so nothing was decided. */
+  failed?: boolean;
 }
 
 type AlertOptions = Parameters<Notifier['alert']>[2];
@@ -199,6 +204,7 @@ export class SlackInterface implements Notifier {
     const bids = bidsLine((seen?.boost ?? null) as Parameters<typeof bidsLine>[0]);
     return {
       job, assessment, previous, draft, balance, application, state, preview,
+      review: await this.services.review.peek(job.id),
       bids: seen && bids ? { text: bids, at: seen.at } : null,
       boost: application ? await store.boostState(application, job, state, settings.current) : null,
       strategies: policy.strategies, evidence: policy.evidence, settings: settings.current,
@@ -377,6 +383,32 @@ export class SlackInterface implements Notifier {
     for (const item of items) if (waitsForChris(item.purpose)) await this.news(item);
   }
 
+  // The stack of suggested jobs
+
+  /** The message about the stack as it was drawn last, so that an unchanged one is not sent again. */
+  private stackDrawn = '';
+
+  async stack(view: StackView, fresh: boolean): Promise<void> {
+    await this.outbox.inTurn(STACK_KEY, async () => {
+      const { messages } = this.services.store;
+      const { title, text, blocks, urgency, open } = stackMessage(view, this.services.settings.current);
+      const current = await messages.current(STACK_KEY);
+      const drawn = JSON.stringify(blocks);
+      const status = open ? 'open' : 'done';
+      if (!fresh) {
+        if (!current || drawn === this.stackDrawn) return;
+        await this.outbox.update(current, title, blocks);
+        await messages.change(current, { text, urgency, status });
+      } else {
+        const sent = await this.outbox.send(title, blocks);
+        if (current) await messages.change(current, { status: 'replaced' });
+        await messages.add({ ...sent, type: 'stack', key: STACK_KEY, job_id: null, proposal_id: null, purpose: null, urgency, text, content: {}, status });
+        if (current) await this.outbox.shrink(current, 'An earlier message about the jobs to review', sent);
+      }
+      this.stackDrawn = drawn;
+    });
+  }
+
   /** Keeps what a message says that never changes, so that a reply to it can be understood. */
   private async logPlain(sent: { channel: string; ts: string }, type: 'review' | 'summary', text: string): Promise<void> {
     await this.services.store.messages.add({ ...sent, type, key: `${type}:${sent.ts}`, job_id: null, proposal_id: null, purpose: null, urgency: 'info', text, content: {}, status: 'done' });
@@ -385,9 +417,15 @@ export class SlackInterface implements Notifier {
   // What Chris does
 
   /** Handles something Chris chose for a job: the buttons go at once, then the result is on the card and in the thread. */
-  private async onJob(jobId: string, thread: string | null, choice: string, run: () => Promise<Outcome>): Promise<void> {
-    const { result, detail } = await this.whileBusy(jobId, chose(choice), () => this.card(jobId), run);
-    await this.outbox.reply(thread, detail ? `${result}\n${detail}` : result);
+  private async onJob(jobId: string, thread: string | null, choice: string, run: () => Promise<Outcome>): Promise<Outcome> {
+    const outcome = await this.whileBusy(jobId, chose(choice), () => this.card(jobId), run);
+    await this.outbox.reply(thread, outcome.detail ? `${outcome.result}\n${outcome.detail}` : outcome.result);
+    return outcome;
+  }
+
+  /** Chris has decided on a job, as long as that worked: in a review, the next job may follow (FR-051). */
+  private async decided(jobId: string, outcome: Outcome): Promise<void> {
+    if (!outcome.failed) await this.services.review.decided(jobId);
   }
 
   /** Shows on the card of a job what Chris chose, until that is done. When they chose something else meanwhile, the card belongs to that. */
@@ -516,17 +554,20 @@ export class SlackInterface implements Notifier {
     return { result: 'You went back. Nothing was sent, and no Connects were spent.' };
   }
 
-  /** Goes on after the questions: with answers through a new assessment, without any with the proposal as it is, or by writing it. */
+  /**
+   * Goes on after the questions: with answers through a new assessment, without any with the proposal as it is, or by
+   * writing it. Each is a decision, except the preview, because Submit follows on the same card.
+   */
   private async answered(jobId: string, changes: JobChanges): Promise<void> {
     const { store, jobs } = this.services;
     const { slack_ts } = (await store.job(jobId))!;
     await store.patch(jobId, { answered: true });
     const given = [...changes.answers.map((a) => `• ${escape(a.question)} *${escape(a.answer)}*`), ...(changes.facts ? [`• ${escape(changes.facts)}`] : [])];
-    if (given.length === 0) {
-      const written = (await store.draft(jobId)) !== undefined;
-      return this.onJob(jobId, slack_ts, 'go on without answers', written ? () => this.prepare(jobId) : async () => ({ result: await jobs.write(jobId) }));
+    if (given.length > 0) {
+      return this.decided(jobId, await this.onJob(jobId, slack_ts, 'answer the questions', async () => ({ result: await jobs.respond(jobId, changes), detail: given.join('\n') })));
     }
-    await this.onJob(jobId, slack_ts, 'answer the questions', async () => ({ result: await jobs.respond(jobId, changes), detail: given.join('\n') }));
+    if (await store.draft(jobId)) return void (await this.onJob(jobId, slack_ts, 'go on without answers', () => this.prepare(jobId)));
+    await this.decided(jobId, await this.onJob(jobId, slack_ts, 'go on without answers', async () => ({ result: await jobs.write(jobId) })));
   }
 
   /** Keeps messages true: previews that ran out, boosts whose moment has passed, and urgency that is over. */
@@ -576,6 +617,7 @@ export class SlackInterface implements Notifier {
       const actor = b.user?.id ?? b.user_id ?? b.event?.user ?? context.userId;
       if (actor === this.userId) {
         this.chrisActiveAt = Date.now();
+        this.services.review.touch();
         await next();
       }
       else if (b.type !== 'event_callback') log('slack_actor_rejected', { actor, type: b.type });
@@ -691,10 +733,10 @@ export class SlackInterface implements Notifier {
     on('skip', async ({ value, trigger }) => open(trigger, skipModal(isSample(value) ? this.sample().job : (await store.job(value))!)), { opens: true });
     on('prepare', ({ value, thread }) => this.onJob(value, thread, 'Yes, prepare it', () => this.prepare(value)));
     on('paste_page', async ({ value, trigger }) => open(trigger, pastePageModal(isSample(value) ? this.sample().job : (await store.job(value))!)), { opens: true });
-    on('write', ({ value, thread }) => this.onJob(value, thread, 'write the proposal', async () => ({ result: await jobs.write(value) })));
+    on('write', async ({ value, thread }) => this.decided(value, await this.onJob(value, thread, 'write the proposal', async () => ({ result: await jobs.write(value) }))));
     on('stop', ({ value, thread }) => this.onJob(value, thread, 'Stop', async () => ({ result: await jobs.stop(value) })), { interrupts: true });
-    on('keep_draft', ({ value, thread }) => this.onJob(value, thread, 'go on with the draft', async () => ({ result: await jobs.keepDraft(value) })));
-    on('set_aside', ({ value, thread }) => this.onJob(value, thread, 'wait for an invitation', async () => ({ result: await jobs.setAside(value) })));
+    on('keep_draft', async ({ value, thread }) => this.decided(value, await this.onJob(value, thread, 'go on with the draft', async () => ({ result: await jobs.keepDraft(value) }))));
+    on('set_aside', async ({ value, thread }) => this.decided(value, await this.onJob(value, thread, 'wait for an invitation', async () => ({ result: await jobs.setAside(value) }))));
     on('reopen', ({ value, thread }) => this.onJob(value, thread, 'Reopen', async () => ({ result: await jobs.reopen(value) })));
     on('prepare_boost', async ({ value, thread }) => {
       const [proposalId, connects] = value.split('|');
@@ -708,9 +750,12 @@ export class SlackInterface implements Notifier {
       if (preview.proposal_id) await this.onProposal('boost', preview.proposal_id, thread, choice, () => run(preview));
       else await this.onJob(preview.job_id, thread, choice, () => run(preview));
     };
-    on('confirm', ({ value, thread }) => {
+    on('confirm', async ({ value, thread }) => {
       const [previewId, hash] = value.split('|');
-      return onPreview(previewId, thread, 'confirm', () => this.confirm(previewId, hash));
+      await onPreview(previewId, thread, 'confirm', () => this.confirm(previewId, hash));
+      // A submitted proposal is a decision; a boost is not about the review.
+      const preview = await store.preview(previewId);
+      if (preview?.type === 'proposal' && preview.status === 'confirmed') await this.services.review.decided(preview.job_id);
     });
     on('cancel_preview', ({ value, thread }) =>
       onPreview(value, thread, 'go back', async ({ type, job_id }) => ({ ...(await this.goBack(job_id)), ...(type === 'boost' ? { outcome: 'Not boosted' } : {}) })),
@@ -759,11 +804,30 @@ export class SlackInterface implements Notifier {
     onHome('home_check', async () => {
       for (const source of ['market', 'feed', 'search'] as const) await readNow(this.sql, source);
     });
-    onHome('home_pause', () => setPaused(this.sql, 'all', true));
-    onHome('home_resume', () => setPaused(this.sql, 'all', false));
-    onHome('home_pause_suggestions', () => setPaused(this.sql, 'suggestions', true));
-    onHome('home_resume_suggestions', () => setPaused(this.sql, 'suggestions', false));
-    onHome('home_monitor', () => setPauses(this.sql, ['suggestions']));
+    /** Pause and resume, from Home or from the message about the stack: both show the change at once. */
+    const onPause = (id: string, change: () => Promise<void>) =>
+      onHome(id, async () => {
+        await change();
+        await this.services.review.tick();
+      });
+    onPause('pause_everything', () => setPaused(this.sql, 'all', true));
+    onPause('resume_everything', () => setPaused(this.sql, 'all', false));
+    onPause('pause_suggestions', () => setPaused(this.sql, 'suggestions', true));
+    onPause('resume_suggestions', () => setPaused(this.sql, 'suggestions', false));
+    onPause('resume_all_but_suggestions', () => setPauses(this.sql, ['suggestions']));
+
+    // The review of suggested jobs (FR-051).
+    const { review } = this.services;
+    on('review_start', async ({ thread }) => {
+      const why = await review.start();
+      if (why) await this.say(why, thread);
+    });
+    on('review_next', ({ value }) => review.next(value), { interrupts: true });
+    this.app.action('review_advance', async ({ ack, action }) => {
+      await ack();
+      const ticked = ((action as Record<string, any>).selected_options ?? []).length > 0;
+      await review.setAdvance(ticked).catch((error) => log('slack_action_failed', { action: 'review_advance', error: errorText(error) }));
+    });
     onHome('home_list', (list) => void (this.homeList = list as JobList));
     onHome(rowAction('home_assess'), async (id) => this.say(await jobs.analyze(id)));
     // Skip on Home asks for the reason in the same window as the card's.
@@ -803,7 +867,7 @@ export class SlackInterface implements Notifier {
      * `check` reads the window and throws what is wrong with it, which then shows there. `run` does the work after the
      * window has closed, because Slack waits only three seconds.
      */
-    const on = <T>(id: string, check: (state: FormState, jobId: string) => Promise<T>, run: (input: T, job: JobRow) => Promise<void>) =>
+    const on = <T>(id: string, check: (state: FormState, jobId: string) => Promise<T>, run: (input: T, job: JobRow) => Promise<unknown>) =>
       this.app.view(id, async ({ ack, view }) => {
         const jobId = view.private_metadata;
         let input: T;
@@ -861,7 +925,7 @@ export class SlackInterface implements Notifier {
         return { reason: read('reason'), client: exclude === 'this_client', ...(exclude === 'a_keyword' ? { keyword: read('keyword') } : {}) };
       },
       async ({ reason, ...exclude }, job) => {
-        await this.onJob(job.id, job.slack_ts, 'Skip', async () => ({ result: `${escape(await jobs.skip(job.id, reason, exclude))} *Reopen* brings it back as it was.` }));
+        await this.decided(job.id, await this.onJob(job.id, job.slack_ts, 'Skip', async () => ({ result: `${escape(await jobs.skip(job.id, reason, exclude))} *Reopen* brings it back as it was.` })));
         // A skip from the Home tab leaves its row there until the page is written anew.
         await this.publishHome();
       },
@@ -888,6 +952,8 @@ export class SlackInterface implements Notifier {
         await setPaused(this.sql, (argument as Pausable) || 'all', name === 'pause');
         if (name === 'resume') return 'Resumed.';
         return argument === 'suggestions' ? 'New job suggestions are paused. Jobs are still found and kept, and everything else goes on.' : 'Paused. Your own actions still work.';
+      case 'review':
+        return (await this.services.review.start()) ?? 'The review is under way: the card is in our conversation.';
       case 'analyze':
         return jobs.analyze(argument);
       case 'proposals':
@@ -933,6 +999,6 @@ async function outcomeOf(run: () => Promise<Outcome>): Promise<Outcome> {
     return await run();
   } catch (error) {
     log('slack_action_failed', { error: errorText(error) });
-    return { result: failure(error) };
+    return { result: failure(error), failed: true };
   }
 }

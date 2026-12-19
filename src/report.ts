@@ -4,7 +4,7 @@ import type { Sql } from './db.ts';
 import { roomKey } from './messages.ts';
 import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
 import { minutesBetween, type Settings, type SettingsStore } from './settings.ts';
-import { QUEUED_STAGES, REQUESTED_PRIORITY, type ApplicationRow, type JobRow, type Store } from './store.ts';
+import { newSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type ApplicationRow, type JobRow, type Store } from './store.ts';
 import { jobUrl, PROPOSALS_URL, roomUrl, type ProposalState } from './upwork/parse.ts';
 import { callsToday, jobPages, PAUSE_AFTER_REFUSAL_MS, type DailyCalls, type JobPages } from './upwork/quota.ts';
 import { pausedNow, pauseLevel, SOURCES, type Pausable, type Source } from './workflows/runner.ts';
@@ -28,6 +28,8 @@ export interface ServiceState {
   paused: Pausable[];
   /** New jobs on their way to a card that nobody asked for. While suggestions are paused, they wait for the resume. */
   new_queued: number;
+  /** Those of them that are judged and wait for Chris's review (FR-051). */
+  stack: number;
   stages: { stage: JobRow['stage']; n: number }[];
   sources: SourceState[];
   connects: number | null;
@@ -61,13 +63,15 @@ export async function serviceState(store: Store, claude: ClaudeGateway, settings
       where first_seen_at > now() - interval '24 hours' group by 1`,
     jobPages(sql),
     callsToday(sql),
-    sql`select count(*)::int as n from job where stage in ${sql(QUEUED_STAGES)} and priority < ${REQUESTED_PRIORITY} and notified_at is null`,
+    sql`
+      select count(*)::int as n, count(*) filter (where stage = 'notify_queued')::int as stack
+      from job where stage in ${sql(QUEUED_STAGES)} and ${newSuggestion(sql)}`,
   ]);
   const sources = (Object.keys(SOURCES) as Source[]).map((source) => ({
     last_run_at: null, last_success_at: null, last_error: null, ...rows.find((r) => r.source === source),
     source, every_minutes: minutesBetween(settings.current, source), jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
   }));
-  return { paused, new_queued: queued.n, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages, calls, calls_limit: settings.current.upwork.background_calls_per_day };
+  return { paused, new_queued: queued.n, stack: queued.stack, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages, calls, calls_limit: settings.current.upwork.background_calls_per_day };
 }
 
 const PAUSE_NAMES: Record<Pausable, string> = {
@@ -183,7 +187,8 @@ export async function outstanding(store: Store, { policy }: Settings): Promise<O
     ...items.filter((i) => i !== null),
     ...messages.map((m): Outstanding => ({
       type: 'message', job_id: null,
-      ask: m.purpose ? PURPOSE_ASKS[m.purpose].title : 'Solve a problem', title: m.job_title ?? m.text.slice(0, 150), urgency: m.urgency, since: m.created_at, channel: m.channel, ts: m.ts,
+      ask: m.purpose ? PURPOSE_ASKS[m.purpose].title : m.type === 'stack' ? 'Review the suggested jobs' : 'Solve a problem',
+      title: m.job_title ?? m.text.slice(0, 150), urgency: m.urgency, since: m.created_at, channel: m.channel, ts: m.ts,
       url: m.job_id ? jobUrl(m.job_id) : PROPOSALS_URL,
     })),
   ].sort((a, b) => RANK[a.urgency] - RANK[b.urgency]);

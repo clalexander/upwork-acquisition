@@ -11,9 +11,10 @@ import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage
 import { RETRY_AFTER_MS, termsOf } from '../submission.ts';
 import { usd } from '../text.ts';
 import { PROPOSALS_URL, stripTags, TIER_FLOORS, type ProposalState } from '../upwork/parse.ts';
+import type { ReviewPeek } from '../workflows/review.ts';
 import { TIMING_LABELS } from './card-form.ts';
 import {
-  actions, ago, bullets, busyLine, button, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, slackTime, table, verbatim, words,
+  actions, ago, bullets, busyLine, button, checkbox, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, slackTime, table, verbatim, words,
   type Block, type Color, type Pages, type Tag,
 } from './kit.ts';
 import { boostPreview, proposalPreview } from './preview.ts';
@@ -34,6 +35,8 @@ export interface CardData {
   boost: BoostState | null;
   /** What a tap has just started; it stands in for the buttons. */
   busy?: string | undefined;
+  /** The rest of the stack, on the card that is being reviewed (FR-051). */
+  review?: ReviewPeek | null | undefined;
   balance: number | null;
   strategies: Strategy[];
   evidence: Evidence[];
@@ -71,17 +74,17 @@ export function competition({ summary: s }: JobRow): { text: string; color: Colo
   return { text, floor, color: floor === null ? 'gray' : floor < 10 ? 'green' : floor < 20 ? 'yellow' : floor < 50 ? 'orange' : 'red' };
 }
 
-function matchTag({ job: { score }, settings: { policy } }: CardData): Tag | null {
+function matchTag(score: number | null, policy: Settings['policy']): Tag | null {
   if (score === null) return null;
   return [`Match ${Math.round(score)}`, score >= policy.boost_threshold ? 'green' : score >= policy.apply_threshold ? 'yellow' : 'orange'];
 }
 
-function facts(data: CardData): Tag[] {
-  const { job } = data;
+/** The labels with what tells a job apart at a glance: match, who leads, invitation, pay type, age and proposals. */
+export function jobFacts(job: JobRow, policy: Settings['policy'], assessment: AssessmentRow | undefined): Tag[] {
   const row: Tag[] = [];
-  const match = matchTag(data);
+  const match = matchTag(job.score, policy);
   if (match) row.push(match);
-  if (data.assessment?.output.delivery.lead_with === 'team') row.push(['Lead with the team', 'purple']);
+  if (assessment?.output.delivery.lead_with === 'team') row.push(['Lead with the team', 'purple']);
   if (job.invitation_uid) row.push(['Invited', 'purple']);
   if (job.contract_type) row.push([job.contract_type === 'hourly' ? 'Hourly' : 'Fixed price', 'blue']);
   if (job.published_at) {
@@ -93,10 +96,26 @@ function facts(data: CardData): Tag[] {
   return row;
 }
 
+const facts = ({ job, settings, assessment }: CardData): Tag[] => jobFacts(job, settings.policy, assessment);
+
 /** Title and summary: enough to know again what the job is. */
-function about({ job, assessment }: CardData): Block {
+export function aboutJob(job: JobRow, assessment: AssessmentRow | undefined): Block {
   const summary = assessment ? `\n${escape(assessment.output.summary.outcome)}\n${escape(assessment.output.summary.client)}` : '';
   return { ...section(`*<${job.url}|${escape(job.title)}>*${summary}`), accessory: link('Open on Upwork', job.url) };
+}
+
+const about = ({ job, assessment }: CardData): Block => aboutJob(job, assessment);
+
+/** The next job of the review, on the card that is being reviewed, and how to get to it (FR-051). */
+function reviewPart({ job, review }: CardData): Block[] {
+  if (!review) return [];
+  const { next, after, advance } = review;
+  if (!next) return [context('⏹️ This is the last job of the review. Jobs that come later start a new one.')];
+  const more = after === 0 ? 'the last one after this' : `then ${after} more`;
+  return [
+    context(`⏭️ *Next:* <${next.url}|${escape(next.title)}>, match ${Math.round(next.score ?? 0)}, ${more}`),
+    actions(`review:${job.id}`, [checkbox('review_advance', 'Show it when I decide on this one', advance), button('review_next', 'Next job now', job.id)]),
+  ];
 }
 
 const price = ({ output: { terms } }: DraftRow) => (terms.contract_type === 'hourly' ? `${usd(terms.amount)}/h` : `${usd(terms.amount)} fixed`);
@@ -237,7 +256,7 @@ function forChrisFold({ job, assessment, draft }: Assessed): Block[] {
     ...(later.length > 0 ? [section(`*❔ Still open*\n${bullets(later)}`)] : []),
     ...(job.detail ? [] : [section('*🔒 Not opened yet*\nUpwork limits how many job pages can be opened, so this comes from the search result. Look at the job before you send: it may have questions, and the Connects cost is unknown.')]),
   ];
-  return blocks.length > 0 ? [fold('eyes', 'Only for you', [NOT_SENT], blocks, true)] : [];
+  return blocks.length > 0 ? [fold('eyes', 'Only for you', [NOT_SENT], blocks)] : [];
 }
 
 function matchFold(data: Assessed): Block {
@@ -251,7 +270,7 @@ function matchFold(data: Assessed): Block {
     const o = changed[f];
     return o ? `${o.why} Rated ${input.ratings[f]} without that: ${a.ratings[f].why}` : a.ratings[f].why;
   };
-  return fold('dart', 'Match', [matchTag(data) ?? ['Not scored', 'gray']], [
+  return fold('dart', 'Match', [matchTag(data.job.score, data.settings.policy) ?? ['Not scored', 'gray']], [
     table([['Factor', '0 to 5', 'Why'], ...FACTORS.map((f) => [FACTOR_NAMES[f], [String(counted[f]), ratingColor(counted[f])] as Tag, why(f)])]),
     // A thin posting costs points outside the ratings (DEC-078).
     ...(posting.points > 0 ? [context(`Posting: ${posting.points} points off the score: ${posting.why.join(', ')}`)] : []),
@@ -403,6 +422,7 @@ function closedCard(data: CardData, ask: Ask): Pages {
       about(data),
       ...resultLine(job.closed_reason ? `Why: ${escape(job.closed_reason)}` : null),
       busy ? busyLine(busy) : actions(`job:${job.id}`, [button('reopen', 'Reopen', job.id)]),
+      ...reviewPart(data),
     ],
     [...(assessment ? [matchFold({ ...data, assessment })] : []), clientFold(data), postingFold(data)],
     [],
@@ -437,6 +457,7 @@ function submittedCard(data: CardData, ask: Ask): Pages {
         : a ? [actions(`job:${job.id}`, [link('Open the proposal', proposalUrl(a.proposal_id)), ...choice!.buttons]), ...(choice!.note ? [context(choice!.note)] : [])]
         : []),
       ...(a ? [activityTable(a, state)] : []),
+      ...reviewPart(data),
     ],
     [...(sent ? [sentFold('What the client got', ['Sent', 'green'], sent, false)] : []), ...(draft ? [reasoningFold({ ...data, draft })] : []), ...(assessment ? [matchFold({ ...data, assessment })] : []), postingFold(data)],
     [],
@@ -544,9 +565,10 @@ export function jobCard(data: CardData): Pages {
 
   // Drafts from before this was asked do not have it.
   const missing = draft?.output.missing_for_client ?? [];
+  // Details stay folded, except what the client gets where Chris has to read or copy it now.
   const sent = draft && sentFold(
     'What the client gets', ['This is sent', 'green'],
-    step === 'submit' && data.preview ? sentByPreview(data.preview, data.evidence) : sentByDraft({ ...data, draft }), step !== null && step !== 'skip' && step !== 'answer',
+    step === 'submit' && data.preview ? sentByPreview(data.preview, data.evidence) : sentByDraft({ ...data, draft }), step === 'submit' || step === 'send_by_hand' || step === 'reply',
   );
   return paginate(
     [
@@ -555,6 +577,7 @@ export function jobCard(data: CardData): Pages {
       ...(draft && draft.problems.length > 0 && step !== 'skip' ? [section(`*🚧 Fix before sending*\n${bullets(draft.problems)}`)] : []),
       ...(missing.length > 0 && step !== 'skip' ? [section(`*🧩 The client also asks for this, and the proposal leaves it out*\n${bullets(missing)}\n_Tell me with *Change something*, or send it without._`)] : []),
       ...(busy || !step ? whileWorking(data) : decision({ ...data, assessment }, step)),
+      ...reviewPart(data),
       divider,
     ],
     [
