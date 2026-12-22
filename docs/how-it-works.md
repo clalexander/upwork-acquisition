@@ -83,10 +83,12 @@ The service looks at the clock, not at a counter, so it catches up by itself aft
 | One title search from the list | every 30 minutes | every 30 minutes |
 | Messages from clients | every 10 minutes | every 30 minutes |
 | List of submitted proposals | every hour | every 2 hours |
-| A closer look at each recent proposal | about every hour | about every hour |
+| A closer look at each recent proposal | about every hour | about every hour, less often when many are live |
 | Summary in Slack | at set hours | none |
 
 On weekends new jobs are looked for less often and need a higher score, because the freelancer answers later then.
+
+Upwork allows a fixed number of reads a day, counted from midnight UTC. Looks at proposals grow with every proposal sent, so they keep to a pace: by any hour they may only have used the part of the day's reads that the hours so far are worth, and a night hour is worth less than an hour by day. Above the pace they wait, the newest proposals first, while client messages and the account go on. So the reads last until the reset, and the freelancer's afternoon has them too.
 
 In the first days of use, half of the new jobs were stored within about five minutes of being posted. The rating takes two to three minutes more, and a letter one to two minutes after the freelancer asks for it.
 
