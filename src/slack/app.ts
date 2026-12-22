@@ -7,7 +7,7 @@ import { jobUrgency, placeNews, PURPOSE_ASKS, type Urgency } from '../policy/att
 import { missingParts } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { funnel, listJobs, newestProposals, outstanding, periods, serviceState, statusText, summary, type JobList, type Outstanding } from '../report.ts';
-import { isQuiet, type Settings, type SettingsStore } from '../settings.ts';
+import { isQuiet, thresholdProblem, type Settings, type SettingsStore, type ThresholdState } from '../settings.ts';
 import type { DraftRow, JobRow, PreviewRow, Store } from '../store.ts';
 import type { SubmissionService } from '../submission.ts';
 import { cut } from '../text.ts';
@@ -28,13 +28,14 @@ import { Outbox } from './outbox.ts';
 import { bidsLine } from './preview.ts';
 import { isSample, sampleCard } from './sample.ts';
 import { STACK_KEY, stackMessage } from './stack.ts';
+import { parseThreshold, readThreshold, thresholdChanged, thresholdMessage, thresholdModal } from './threshold.ts';
 import { summaryBlocks, summaryTitle } from './summary.ts';
 
 const HELP = [
   'Write to me in plain words, for example: "analyze <job link>", "how are my proposals doing?", "skip the Shopify job, too small", "boost the AWS one with 40".',
   'Reply in the thread of any message to ask about that job or proposal, or to change a draft.',
   'Tell me when a result is wrong, and I keep it with everything needed to fix it.',
-  '`/upwork` status, summary, review, analyze <job link>, proposals, exclude <keyword>, pause or resume [suggestions, discovery, analysis, proposals, messages]',
+  '`/upwork` status, summary, review, threshold [score] [days] or reset, analyze <job link>, proposals, exclude <keyword>, pause or resume [suggestions, discovery, analysis, proposals, messages]',
 ].join('\n');
 
 /** Raise it when the buttons or the layout of cards change, so that no card keeps old ones. */
@@ -180,6 +181,12 @@ export class SlackInterface implements Notifier {
 
   async say(text: string, thread?: string | null): Promise<void> {
     await this.outbox.reply(thread ?? null, text);
+  }
+
+  /** The threshold that Chris set for some days has run out (FR-052). */
+  async thresholdBack(state: ThresholdState): Promise<void> {
+    await this.say(`⏮️ The threshold you set for some days has run out. ${thresholdMessage(state)}`);
+    await this.publishHome();
   }
 
   /** The thread about a job: under its card, or under the news about its proposal when it was never suggested here. */
@@ -693,7 +700,7 @@ export class SlackInterface implements Notifier {
   }
 
   private registerButtons(): void {
-    const { store, jobs } = this.services;
+    const { store, jobs, settings } = this.services;
     interface Tap {
       value: string;
       trigger: string;
@@ -815,6 +822,23 @@ export class SlackInterface implements Notifier {
     onPause('pause_suggestions', () => setPaused(this.sql, 'suggestions', true));
     onPause('resume_suggestions', () => setPaused(this.sql, 'suggestions', false));
     onPause('resume_all_but_suggestions', () => setPauses(this.sql, ['suggestions']));
+
+    // The match threshold for some days (FR-052).
+    on('home_threshold', async ({ trigger }) => open(trigger, thresholdModal(settings.threshold(), settings.current)), { opens: true });
+    onHome('home_threshold_reset', async () => this.say(thresholdChanged(await settings.setThreshold(null))));
+    this.app.view('threshold', async ({ ack, view }) => {
+      const { value, days } = readThreshold(view.state.values as unknown as FormState);
+      const problem = value === settings.threshold().base ? null : thresholdProblem(value, days);
+      if (problem) return void (await ack({ response_action: 'errors', errors: { [Number.isInteger(value) && value >= 1 && value <= 100 ? 'days' : 'value']: problem } }));
+      await ack();
+      try {
+        await this.say(thresholdChanged(await settings.setThreshold(value, days)));
+        await this.publishHome();
+      } catch (error) {
+        log('slack_modal_failed', { modal: 'threshold', error: errorText(error) });
+        await this.say(failure(error));
+      }
+    });
 
     // The review of suggested jobs (FR-051).
     const { review } = this.services;
@@ -954,6 +978,13 @@ export class SlackInterface implements Notifier {
         return argument === 'suggestions' ? 'New job suggestions are paused. Jobs are still found and kept, and everything else goes on.' : 'Paused. Your own actions still work.';
       case 'review':
         return (await this.services.review.start()) ?? 'The review is under way: the card is in our conversation.';
+      case 'threshold': {
+        const change = parseThreshold(argument);
+        if (!change) return thresholdMessage(this.services.settings.threshold());
+        const state = await this.services.settings.setThreshold(change.value, change.days);
+        await this.publishHome();
+        return thresholdChanged(state);
+      }
       case 'analyze':
         return jobs.analyze(argument);
       case 'proposals':

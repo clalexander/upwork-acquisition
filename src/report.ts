@@ -3,7 +3,7 @@ import type { ClaudeGateway } from './claude/gateway.ts';
 import type { Sql } from './db.ts';
 import { roomKey } from './messages.ts';
 import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
-import { minutesBetween, type Settings, type SettingsStore } from './settings.ts';
+import { minutesBetween, type Settings, type SettingsStore, type ThresholdState } from './settings.ts';
 import { newSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type ApplicationRow, type JobRow, type Store } from './store.ts';
 import { jobUrl, PROPOSALS_URL, roomUrl, type ProposalState } from './upwork/parse.ts';
 import { callsToday, hourWeights, jobPages, pacedShare, PAUSE_AFTER_REFUSAL_MS, type DailyCalls, type JobPages } from './upwork/quota.ts';
@@ -46,6 +46,8 @@ export interface ServiceState {
   calls_limit: DailyCalls;
   /** The other reads that the pace of the day allows by now; looks at proposals wait above it (DEC-081). */
   reads_pace: number;
+  /** The match threshold in force, also when Chris set it in Slack for some days (FR-052). */
+  threshold: ThresholdState;
 }
 
 /** What the service is doing right now. */
@@ -75,6 +77,7 @@ export async function serviceState(store: Store, claude: ClaudeGateway, settings
   }));
   return { paused, new_queued: queued.n, stack: queued.stack, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages, calls, calls_limit: settings.current.upwork.background_calls_per_day,
     reads_pace: Math.floor(pacedShare(settings.current.upwork.background_calls_per_day.read, hourWeights(settings.current))),
+    threshold: settings.threshold(),
   };
 }
 
@@ -87,6 +90,17 @@ export function pausedText(paused: readonly Pausable[]): string | null {
   const level = pauseLevel(paused);
   if (level === 'none') return null;
   return level === 'everything' ? 'everything' : paused.map((p) => PAUSE_NAMES[p]).join(', ');
+}
+
+/** A time as it is where Chris is, for text that Slack does not write in Chris's timezone itself. */
+export const localWhen = (d: Date, timezone: string): string => `${d.toLocaleString('en-US', { timeZone: timezone, dateStyle: 'medium', timeStyle: 'short' })} (${timezone})`;
+
+/** Where the match threshold stands, with `when` writing the time it goes back (FR-052). */
+export function thresholdText({ value, base, until, weekend_extra }: ThresholdState, when: (d: Date) => string): string {
+  const weekend = weekend_extra > 0 ? ` On weekends it is *${value + weekend_extra}*.` : '';
+  return until
+    ? `The match threshold is *${value}* until ${when(until)}, then *${base}* again, as the settings say.${weekend}`
+    : `The match threshold is *${value}*, as the settings say.${weekend}`;
 }
 
 /** For example "320 of 600 searches, 280 of 650 other reads (the pace of the day allows 300 by now)". */
@@ -111,6 +125,7 @@ export async function statusText(store: Store, claude: ClaudeGateway, settings: 
     `*Jobs:* ${s.stages.map(({ stage, n }) => `${stage.replaceAll('_', ' ')} ${n}`).join(', ') || 'none open'}`,
     `*Proposals followed:* ${s.proposals}   *Connects:* ${s.connects ?? 'unknown'}`,
     `*Claude:* ${s.spending === null ? 'no API key' : `$${s.spending.today.toFixed(2)} of $${s.spending.today_limit.toFixed(2)} today, $${s.spending.month.toFixed(2)} of $${s.spending.month_budget} this month`}   *Open AI issues:* ${s.open_issues}`,
+    `*Match threshold:* ${thresholdText(s.threshold, (d) => localWhen(d, settings.current.timezone))}`,
     `*Upwork calls since midnight UTC:* ${callsText(s)}. ${pagesText(s)}.`,
     `*Last read:* ${s.sources.map((x) => `${x.source} ${clock(x.last_success_at)}, every ${x.every_minutes} min${x.last_error ? ' :warning:' : ''}`).join('; ')}`,
   ].join('\n');

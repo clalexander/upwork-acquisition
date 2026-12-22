@@ -6,7 +6,7 @@ import { connect, errorText, getValue, log, migrate, setValue } from './db.ts';
 import { fingerprint, PolicyLibrary } from './policy/library.ts';
 import { pagesRefusedSince, refusalText } from './report.ts';
 import { forgetUpworkData } from './retention.ts';
-import { localTime, minutesBetween, SettingsStore } from './settings.ts';
+import { isQuiet, localTime, minutesBetween, SettingsStore } from './settings.ts';
 import { SlackInterface } from './slack/app.ts';
 import { Store } from './store.ts';
 import { SubmissionService } from './submission.ts';
@@ -153,6 +153,13 @@ let sweptAt = 0;
 async function sweep(): Promise<boolean> {
   if (Date.now() - sweptAt < SWEEP_MS) return false;
   sweptAt = Date.now();
+  // A threshold that Chris set for some days goes back by day, so that Chris hears of it (FR-052).
+  const back = isQuiet(settings.current) ? null : await settings.expireThreshold();
+  if (back) await slack.thresholdBack(back).catch((error) => log('threshold_back_failed', { error: errorText(error) }));
+  // New settings reach the jobs, whether they came from the file, from Slack, by running out, or while the service was stopped.
+  if ((await getValue<number>(sql, 'reevaluated_settings_version')) !== settings.version) {
+    await reevaluate().catch((error) => log('settings_reevaluate_failed', { error: errorText(error) }));
+  }
   await slack.sweep();
   // Fresh scores first, so that the review shows the best job (FR-051).
   await analysis.restack();
@@ -204,12 +211,12 @@ async function privateFiles(): Promise<boolean> {
   appliedFiles = files;
   try {
     policy.reload();
-    const changed = await settings.load(config.privateDir);
+    // The sweep takes new settings to the jobs within a minute.
+    await settings.load(config.privateDir);
     log('private_files_applied', { settings_version: settings.version, strategies: policy.strategies.length, strategy_problem: policy.strategyProblem });
     await slack.resolve('private_files');
     if (!policy.strategyProblem) await slack.resolve('strategies');
     else await slack.alert('strategies', `The strategy files have a problem, so the last good ones stay in use: ${policy.strategyProblem}`);
-    if (changed) await reevaluate();
   } catch (error) {
     log('private_files_failed', { error: errorText(error) });
     await slack.alert('private_files', `A change to a policy or settings file could not be applied, so I go on with the last good version. Nothing for you to do here; it gets fixed in a development session.\n${errorText(error).slice(0, 500)}`, { urgency: 'info' });
@@ -273,7 +280,4 @@ async function shutdown(): Promise<void> {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 log('started', { settings_version: settings.version, strategies: policy.strategies.length, strategy_problem: policy.strategyProblem, claude: claude.configured });
-// Settings changed while the service was stopped reach the jobs as well.
-if ((await getValue<number>(sql, 'reevaluated_settings_version')) !== settings.version) {
-  await reevaluate().catch((error) => log('settings_reevaluate_failed', { error: errorText(error) }));
-}
+

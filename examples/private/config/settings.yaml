@@ -35,6 +35,8 @@ policy:
     growth: { half_after_minutes: 20, steepness: 1, typical_proposals: 25, typical_weight: 0.5 }
   minimum_rating: 3
   apply_threshold: 70
+  # A threshold set in Slack (`/upwork threshold 74`, or on Home) goes back to the one above after so many days, unless other days are named.
+  apply_threshold_revert_days: 3
   full_assessment_from:
     score: 60
     ratings: { evidence: 2, commercial: 2, credibility: 2, arrangement: 2 }

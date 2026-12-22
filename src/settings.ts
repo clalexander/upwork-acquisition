@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import type { Sql } from './db.ts';
+import { getValue, log, setValue, type Sql } from './db.ts';
 import { AUTOMATIC_MODES } from './policy/client-replies.ts';
 import { readYaml } from './private-file.ts';
 
@@ -76,6 +76,8 @@ export const SettingsSchema = z.object({
     }),
     minimum_rating: z.number().min(0).max(5),
     apply_threshold: z.number(),
+    /** A threshold that Chris sets in Slack goes back to `apply_threshold` after so many days, unless Chris names others (FR-052). */
+    apply_threshold_revert_days: z.number().int().min(1).max(30).default(3),
     /** What the cheap first pass must find before the full assessment is worth its cost. */
     full_assessment_from: z.object({
       score: z.number(),
@@ -172,10 +174,51 @@ export const SettingsSchema = z.object({
 export type Settings = z.infer<typeof SettingsSchema>;
 
 /** Settings from the private repository. Each change becomes a version, so a result can be traced to the numbers behind it. */
+/** A threshold that Chris set in Slack, in force instead of the file's until `until` (FR-052). */
+export interface ThresholdOverride {
+  value: number;
+  /** The file's threshold when Chris set it. A new one in the file ends it, because it is the newer word. */
+  base: number;
+  until: string;
+  set_at: string;
+}
+
+/** The threshold in force, where it comes from, and what weekends add to it. */
+export interface ThresholdState {
+  value: number;
+  /** The file's threshold, which comes back at `until`. */
+  base: number;
+  /** When a threshold from Slack ends, or null when the file's is in force. */
+  until: Date | null;
+  weekend_extra: number;
+}
+
+const OVERRIDE = 'threshold_override';
+/** Longer changes belong in the settings file, where they can be read and taken back. */
+const MAX_DAYS = 30;
+const HOUR_MS = 3_600_000;
+
+/** Why a threshold from Slack cannot be used, or null. */
+export function thresholdProblem(value: number, days: number): string | null {
+  if (!Number.isInteger(value) || value < 1 || value > 100) return 'The threshold is a whole number from 1 to 100.';
+  if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) return `The days are a whole number from 1 to ${MAX_DAYS}. A lasting change goes into the settings file.`;
+  return null;
+}
+
+/** When a threshold set at `from` for `days` goes back: so many days later, or at the end of the quiet hours, so that Chris hears of it. */
+export function revertAt(s: Settings, from: Date, days: number): Date {
+  let at = from.getTime() + days * 86_400_000;
+  while (isQuiet(s, new Date(at))) at = Math.floor(at / HOUR_MS) * HOUR_MS + HOUR_MS;
+  return new Date(at);
+}
+
 export class SettingsStore {
   current!: Settings;
   version = 0;
   private readonly sql: Sql;
+  /** The settings as the file has them. */
+  private fromFile!: Settings;
+  private override: ThresholdOverride | null = null;
 
   constructor(sql: Sql) {
     this.sql = sql;
@@ -183,13 +226,59 @@ export class SettingsStore {
 
   /** Reads the file and returns whether it changed. A file with a mistake throws and leaves the current settings in use. */
   async load(privateDir: string): Promise<boolean> {
-    const values = readYaml(join(privateDir, 'config/settings.yaml'), SettingsSchema);
+    this.fromFile = readYaml(join(privateDir, 'config/settings.yaml'), SettingsSchema);
+    this.override = (await getValue<ThresholdOverride | null>(this.sql, OVERRIDE)) ?? null;
+    return this.apply('file', 'Read from config/settings.yaml');
+  }
+
+  threshold(): ThresholdState {
+    const { policy, weekend } = this.current;
+    return { value: policy.apply_threshold, base: this.fromFile.policy.apply_threshold, until: this.override && new Date(this.override.until), weekend_extra: weekend.extra_points };
+  }
+
+  /**
+   * Chris's threshold from Slack, for `days` or the days of the settings; null, or the file's own, goes back to the file's.
+   * Throws what is wrong with it.
+   */
+  async setThreshold(value: number | null, days: number | null = null, now = new Date()): Promise<ThresholdState> {
+    const { apply_threshold: base, apply_threshold_revert_days } = this.fromFile.policy;
+    if (value === null || value === base) {
+      await this.saveOverride(null);
+      await this.apply('slack', `Chris set the threshold back to ${base} in Slack`);
+      return this.threshold();
+    }
+    const problem = thresholdProblem(value, days ?? apply_threshold_revert_days);
+    if (problem) throw new Error(problem);
+    const until = revertAt(this.fromFile, now, days ?? apply_threshold_revert_days);
+    await this.saveOverride({ value, base, until: until.toISOString(), set_at: now.toISOString() });
+    await this.apply('slack', `Chris set the threshold to ${value} in Slack, until ${until.toISOString()}`);
+    return this.threshold();
+  }
+
+  /** Ends a threshold from Slack whose time is up, and returns what is in force then; null when nothing ended. */
+  async expireThreshold(now = Date.now()): Promise<ThresholdState | null> {
+    if (!this.override || Date.parse(this.override.until) > now) return null;
+    await this.saveOverride(null);
+    await this.apply('expiry', 'The threshold from Slack ran out');
+    return this.threshold();
+  }
+
+  private async saveOverride(override: ThresholdOverride | null): Promise<void> {
+    this.override = override;
+    await setValue(this.sql, OVERRIDE, override);
+  }
+
+  /** Makes the settings in force from the file and Chris's threshold, and records them when they changed. */
+  private async apply(by: 'file' | 'slack' | 'expiry', note: string): Promise<boolean> {
+    if (this.override && this.override.base !== this.fromFile.policy.apply_threshold) {
+      log('threshold_override_ended', { reason: 'the settings file has a new threshold', override: this.override });
+      await this.saveOverride(null);
+    }
+    const values: Settings = this.override ? { ...this.fromFile, policy: { ...this.fromFile.policy, apply_threshold: this.override.value } } : this.fromFile;
     const [last] = await this.sql`select id, values from settings_version order by id desc limit 1`;
     const changed = !last || !isDeepStrictEqual(last.values, values);
     if (changed) {
-      const [row] = await this.sql`
-        insert into settings_version (values, changed_by, note)
-        values (${this.sql.json(values as never)}, 'file', 'Read from config/settings.yaml') returning id`;
+      const [row] = await this.sql`insert into settings_version (values, changed_by, note) values (${this.sql.json(values as never)}, ${by}, ${note}) returning id`;
       this.version = row.id;
     } else this.version = last.id;
     this.current = values;
