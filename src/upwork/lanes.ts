@@ -1,6 +1,7 @@
 import { untilReset } from './quota.ts';
 
-export type Lane = 'interactive' | 'discovery' | 'detail' | 'account';
+/** `monitor`: looks at submitted proposals, which keep to the pace of the day (DEC-081). */
+export type Lane = 'interactive' | 'discovery' | 'detail' | 'account' | 'monitor';
 
 export interface LaneLimits {
   max_calls_per_minute: number;
@@ -19,6 +20,7 @@ const BACKOFF: Record<Lane, readonly number[]> = {
   interactive: [1, 2, 4, 8],
   discovery: [1, 2, 4, 8, 8, 60],
   account: [1, 2, 4, 8, 8, 60],
+  monitor: [1, 2, 4, 8, 8, 60],
   detail: [1, 2, 60, 120, 240],
 };
 

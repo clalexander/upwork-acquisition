@@ -31,6 +31,8 @@ export class Proposals {
   private readonly settings: SettingsStore;
   private readonly notifier: Notifier;
   private adviseAfter = 0;
+  /** Looks wait until then, because they were ahead of the pace of the day (DEC-081). */
+  private lookAfter = 0;
 
   constructor(store: Store, upwork: UpworkGateway, claude: ClaudeGateway, policy: PolicyLibrary, settings: SettingsStore, notifier: Notifier) {
     this.sql = store.sql;
@@ -81,17 +83,26 @@ export class Proposals {
     if (changed && job.slack_ts) await this.notifier.card(job.id);
   }
 
-  /** Looks at one proposal that is due and records what changed. */
+  /**
+   * Looks at one proposal that is due and records what changed. The newest go first, and all of them keep to the pace of
+   * the day, so that the reads of client messages and the account never run out (DEC-081).
+   */
   watch = async (): Promise<boolean> => {
+    if (Date.now() < this.lookAfter) return false;
     const { monitor } = this.settings.current;
     const [application] = await this.sql<ApplicationRow[]>`
       select * from application where status in ${this.sql(LIVE)} and submitted_at > now() - ${`${monitor.max_age_days} days`}::interval
         and (watch_at is null or watch_at <= now())
       order by submitted_at desc limit 1`;
     if (!application) return false;
+    const wait = await this.upwork.monitorWait();
+    if (wait > 0) {
+      this.lookAfter = Date.now() + wait;
+      return false;
+    }
     const { proposal_id } = application;
     try {
-      const response = await this.upwork.call('account', 'list_freelancer_proposals', 'get', { id: proposal_id });
+      const response = await this.upwork.call('monitor', 'list_freelancer_proposals', 'get', { id: proposal_id });
       if (response.data?.vendorProposal) await this.store.saveApplication(response.data.vendorProposal);
       const [last] = await this.store.proposalStates(proposal_id);
       let job = await this.store.ensureMonitored(application.job_id, application.job_title);
@@ -101,7 +112,7 @@ export class Proposals {
       const state = parseProposal(response, job.detail);
       const events = detectEvents(last?.state ?? null, state);
       await this.store.saveProposalState(proposal_id, state);
-      await this.setNextLook(proposal_id, nextLook(application.submitted_at, state.computed_at, monitor, await this.freshProposals()));
+      await this.setNextLook(proposal_id, nextLook(application.submitted_at, monitor, await this.freshProposals()));
       if (events.length === 0) return true;
       log('proposal_events', { proposal_id, events });
       const offered = clientIsActive(events) && (await this.offerPlannedBoost((await this.store.application(proposal_id))!, job, state, events.map((e) => e.detail)));

@@ -6,7 +6,7 @@ import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './polic
 import { minutesBetween, type Settings, type SettingsStore } from './settings.ts';
 import { newSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type ApplicationRow, type JobRow, type Store } from './store.ts';
 import { jobUrl, PROPOSALS_URL, roomUrl, type ProposalState } from './upwork/parse.ts';
-import { callsToday, jobPages, PAUSE_AFTER_REFUSAL_MS, type DailyCalls, type JobPages } from './upwork/quota.ts';
+import { callsToday, hourWeights, jobPages, pacedShare, PAUSE_AFTER_REFUSAL_MS, type DailyCalls, type JobPages } from './upwork/quota.ts';
 import { pausedNow, pauseLevel, SOURCES, type Pausable, type Source } from './workflows/runner.ts';
 
 const clock = (at: Date | null) => (at ? `<!date^${Math.floor(at.getTime() / 1000)}^{time}|${at.toISOString()}>` : 'never');
@@ -44,6 +44,8 @@ export interface ServiceState {
   /** Upwork calls since midnight UTC, and where background work stops. */
   calls: DailyCalls;
   calls_limit: DailyCalls;
+  /** The other reads that the pace of the day allows by now; looks at proposals wait above it (DEC-081). */
+  reads_pace: number;
 }
 
 /** What the service is doing right now. */
@@ -71,7 +73,9 @@ export async function serviceState(store: Store, claude: ClaudeGateway, settings
     last_run_at: null, last_success_at: null, last_error: null, ...rows.find((r) => r.source === source),
     source, every_minutes: minutesBetween(settings.current, source), jobs: found.find((f) => f.type === JOB_SOURCES[source])?.n ?? 0,
   }));
-  return { paused, new_queued: queued.n, stack: queued.stack, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages, calls, calls_limit: settings.current.upwork.background_calls_per_day };
+  return { paused, new_queued: queued.n, stack: queued.stack, stages, sources, connects, connects_reserve: boost.reserve_applications * boost.average_base_connects, proposals: live.n, spending: claude.configured ? spending : null, open_issues, job_pages, calls, calls_limit: settings.current.upwork.background_calls_per_day,
+    reads_pace: Math.floor(pacedShare(settings.current.upwork.background_calls_per_day.read, hourWeights(settings.current))),
+  };
 }
 
 const PAUSE_NAMES: Record<Pausable, string> = {
@@ -85,9 +89,9 @@ export function pausedText(paused: readonly Pausable[]): string | null {
   return level === 'everything' ? 'everything' : paused.map((p) => PAUSE_NAMES[p]).join(', ');
 }
 
-/** For example "320 of 600 searches". */
-export const callsText = ({ calls, calls_limit }: Pick<ServiceState, 'calls' | 'calls_limit'>): string =>
-  ([['search', 'searches'], ['read', 'other reads']] as const).map(([group, name]) => `${calls[group]} of ${calls_limit[group]} ${name}`).join(', ');
+/** For example "320 of 600 searches, 280 of 650 other reads (the pace of the day allows 300 by now)". */
+export const callsText = ({ calls, calls_limit, reads_pace }: Pick<ServiceState, 'calls' | 'calls_limit' | 'reads_pace'>): string =>
+  `${calls.search} of ${calls_limit.search} searches, ${calls.read} of ${calls_limit.read} other reads (the pace of the day allows ${reads_pace} by now)`;
 
 /** Since when Upwork refuses job pages, while it does: it refused one within the last day, and none opened since. */
 export const pagesRefusedSince = (p: JobPages, now = Date.now()): Date | null =>

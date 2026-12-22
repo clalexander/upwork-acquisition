@@ -82,15 +82,12 @@ test('the number of a job says when it was posted', () => {
   assert.equal(createdAt('sample'), null);
 });
 
-test('fresh proposals are read right after the hourly recalculation, older ones rarely (MON-004)', () => {
+test('fresh proposals are read hourly, less often when many share the looks, older ones rarely (MON-004, DEC-081)', () => {
   const monitor = { fresh_days: 7, fresh_minutes: 60, older_minutes: 720, max_age_days: 30, looks_per_day: 400 };
-  const minutes = (submitted: number, computed: number | null, fresh = 5) =>
-    Math.round((nextLook(new Date(NOW - submitted), computed === null ? null : new Date(NOW - computed).toISOString(), monitor, fresh, NOW).getTime() - NOW) / 60_000);
-  assert.equal(minutes(HOUR, 20 * 60_000), 41);
-  assert.equal(minutes(HOUR, 3 * HOUR), 10);
-  assert.equal(minutes(HOUR, null), 60);
-  assert.equal(minutes(8 * 24 * HOUR, 20 * 60_000), 720);
-  assert.equal(minutes(HOUR, 20 * 60_000, 25), 90);
+  const minutes = (submitted: number, fresh = 5) => Math.round((nextLook(new Date(NOW - submitted), monitor, fresh, NOW).getTime() - NOW) / 60_000);
+  assert.equal(minutes(HOUR), 60);
+  assert.equal(minutes(8 * 24 * HOUR), 720);
+  assert.equal(minutes(HOUR, 25), 90);
 });
 
 test("Chris's boost timing wins over the strategy, and an unscored job gets the lowest limit", () => {

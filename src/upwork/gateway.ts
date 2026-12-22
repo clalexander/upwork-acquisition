@@ -3,10 +3,11 @@ import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { errorText, log, type Sql } from '../db.ts';
+import type { Settings } from '../settings.ts';
 import { isAllowed } from './access.ts';
 import type { Lane, LaneGate } from './lanes.ts';
 import { FileOAuthProvider, UPWORK_MCP_URL } from './oauth.ts';
-import { callGroup, callsToday, jobPages, pagesLeft, untilReset, type DailyCalls } from './quota.ts';
+import { callGroup, callsToday, hourWeights, jobPages, paceWait, pagesLeft, untilReset } from './quota.ts';
 
 export type Json = Record<string, any>;
 /** `restricted`: Upwork limits the account itself, which only Chris can resolve there. */
@@ -31,16 +32,16 @@ export class UpworkGateway {
   readonly gate: LaneGate;
   private readonly sql: Sql;
   private readonly orgUid: string;
-  private readonly backgroundCallsPerDay: () => DailyCalls;
+  private readonly settings: () => Settings;
   private readonly provider: FileOAuthProvider;
   private client: Promise<Client> | undefined;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(sql: Sql, gate: LaneGate, orgUid: string, dataDir: string, backgroundCallsPerDay: () => DailyCalls) {
+  constructor(sql: Sql, gate: LaneGate, orgUid: string, dataDir: string, settings: () => Settings) {
     this.sql = sql;
     this.gate = gate;
     this.orgUid = orgUid;
-    this.backgroundCallsPerDay = backgroundCallsPerDay;
+    this.settings = settings;
     this.provider = new FileOAuthProvider(resolve(dataDir, 'upwork-auth.json'), () => {
       throw new UpworkError('auth', 'Upwork sign-in has expired. Run "pnpm auth:upwork" on the host.');
     });
@@ -48,25 +49,37 @@ export class UpworkGateway {
 
   async call(lane: Lane, tool: string, action: string, params: Json = {}): Promise<Json> {
     if (!isAllowed(lane, tool, action, params)) throw new Error(`${tool} ${action} is not allowed on the ${lane} lane`);
-    if (lane !== 'interactive') await this.leaveRoom(tool, action);
+    if (lane !== 'interactive') await this.leaveRoom(lane, tool, action);
     await this.gate.acquire(lane);
     const result = this.queue.then(() => this.send(lane, tool, action, params));
     this.queue = result.catch(() => {});
     return result;
   }
 
-  /** Background work stops below Upwork's daily limits, so that Chris's own actions always go through. */
-  private async leaveRoom(tool: string, action: string): Promise<void> {
+  /**
+   * Background work stops below Upwork's daily limits, so that Chris's own actions always go through. Looks at proposals
+   * also keep to the pace of the day, so that the reads last until the reset (DEC-081).
+   */
+  private async leaveRoom(lane: Lane, tool: string, action: string): Promise<void> {
     const group = callGroup(tool, action);
     if (!group) return;
-    const share = this.backgroundCallsPerDay()[group];
+    const share = this.settings().upwork.background_calls_per_day[group];
     if (group === 'job_page') {
       const full = pagesLeft(await jobPages(this.sql), share);
       if (full) throw new UpworkError('throttled', full.reason, full.wait_ms);
       return;
     }
-    if ((await callsToday(this.sql))[group] < share) return;
-    throw new UpworkError('throttled', `The share of background work in today's Upwork calls is used up (${share} of type "${group}"). It goes on after midnight UTC.`, untilReset());
+    if ((await callsToday(this.sql))[group] >= share) {
+      throw new UpworkError('throttled', `The share of background work in today's Upwork calls is used up (${share} of type "${group}"). It goes on after midnight UTC.`, untilReset());
+    }
+    const wait = lane === 'monitor' ? await this.monitorWait() : 0;
+    if (wait > 0) throw new UpworkError('throttled', `Looks at proposals are ahead of the pace that makes today's reads last until midnight UTC.`, wait);
+  }
+
+  /** Milliseconds until a look at a proposal fits the pace of the day; 0 means now (DEC-081). */
+  async monitorWait(now = Date.now()): Promise<number> {
+    const s = this.settings();
+    return paceWait(s.upwork.background_calls_per_day.read, hourWeights(s, now), (await callsToday(this.sql)).read, now);
   }
 
   /** Takes over how often Upwork refused job pages before a restart. */

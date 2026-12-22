@@ -106,6 +106,11 @@ export const SettingsSchema = z.object({
      * last 24 hours, as Upwork counts them, and background work opens none for a day after a refusal (DEC-072).
      */
     background_calls_per_day: z.object({ search: z.number().int().positive(), read: z.number().int().positive(), job_page: z.number().int().positive() }),
+    /**
+     * Looks at proposals keep to the pace of the day, so that the reads of a day last until Upwork's reset: each hour adds
+     * its part of the share, and a night hour counts this much of an hour by day (DEC-081).
+     */
+    night_pace: z.number().positive().max(1).default(0.33),
   }),
   /** Saturday and Sunday. Jobs that Chris asked for or is invited to are not affected. */
   weekend: z.object({
@@ -124,7 +129,7 @@ export const SettingsSchema = z.object({
     proposals_minutes: dayNight,
     messages_minutes: dayNight,
   }),
-  /** How often submitted proposals are looked at. Upwork refreshes its client-activity numbers hourly. */
+  /** How often submitted proposals are looked at. Upwork refreshes its client-activity numbers every half hour. */
   monitor: z.object({
     fresh_days: z.number().positive(),
     fresh_minutes: z.number().positive(),

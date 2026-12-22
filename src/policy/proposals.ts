@@ -133,19 +133,13 @@ export function boostState(p: BoostCase, state: ProposalState | null, limit: num
   };
 }
 
-const HOURLY = 60;
-const REFRESH_MS = (HOURLY + 1) * 60_000;
-const SOONEST_MS = 10 * 60_000;
-
 /**
- * When to look again. A fresh proposal that is due every hour is read just after Upwork's next hourly recalculation,
- * so client activity is seen as early as Upwork shows it. `fresh` is how many proposals share the looks of a day.
+ * When to look again. `fresh` is how many proposals share the looks of a day. Upwork recalculates its numbers every half
+ * hour and shows them about half an hour later, so waiting for a recalculation gains nothing: until revision 36 it halved
+ * the hour between looks (DEC-081).
  */
-export function nextLook(submittedAt: Date | null, computedAt: string | null, monitor: Settings['monitor'], fresh: number, now = Date.now()): Date {
+export function nextLook(submittedAt: Date | null, monitor: Settings['monitor'], fresh: number, now = Date.now()): Date {
   const age = submittedAt ? now - submittedAt.getTime() : Infinity;
   if (age > monitor.fresh_days * 86_400_000) return new Date(now + monitor.older_minutes * 60_000);
-  const minutes = Math.max(monitor.fresh_minutes, (fresh * 1440) / monitor.looks_per_day);
-  const regular = now + minutes * 60_000;
-  const refresh = computedAt && minutes <= HOURLY ? Date.parse(computedAt) + REFRESH_MS : regular;
-  return new Date(Math.max(now + SOONEST_MS, Math.min(regular, refresh)));
+  return new Date(now + Math.max(monitor.fresh_minutes, (fresh * 1440) / monitor.looks_per_day) * 60_000);
 }

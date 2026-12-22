@@ -117,7 +117,7 @@ function sourcesFold(state: ServiceState, titles: number): Block {
     [`${state.job_pages.opened} job pages in 24 h`, pagesRefusedSince(state.job_pages) ? 'red' : 'gray'],
   ], [
     table([['Source', 'State', 'Every', 'Last read', 'Next', 'Jobs in 24 h'], ...rows]),
-    context(`Calls to Upwork since midnight UTC: ${callsText(state)}. Background work stops there, so that your own actions always go through. ${pagesText(state)}.`),
+    context(`Calls to Upwork since midnight UTC: ${callsText(state)}. Background work stops there, so that your own actions always go through, and looks at proposals keep to the pace, so that the reads last until the reset. ${pagesText(state)}.`),
   ]);
 }
 

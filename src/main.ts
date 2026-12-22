@@ -48,7 +48,7 @@ const policy = new PolicyLibrary(config.privateDir);
 policy.reload();
 
 const store = new Store(sql);
-const upwork = new UpworkGateway(sql, new LaneGate(() => settings.current.upwork), config.orgUid, config.dataDir, () => settings.current.upwork.background_calls_per_day);
+const upwork = new UpworkGateway(sql, new LaneGate(() => settings.current.upwork), config.orgUid, config.dataDir, () => settings.current);
 await upwork.restore();
 const claude = new ClaudeGateway(sql, settings, new IssueLog(sql), config.anthropicKey);
 const slack = new SlackInterface(config.slack, sql);

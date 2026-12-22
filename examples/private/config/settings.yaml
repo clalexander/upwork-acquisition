@@ -59,6 +59,8 @@ upwork:
   background_calls_per_minute: 4
   detail_calls_per_minute: 1
   background_calls_per_day: { search: 500, read: 500, job_page: 20 }
+  # Looks at proposals keep to a pace that makes the reads last until midnight UTC; a night hour counts this much of an hour by day.
+  night_pace: 0.5
 # Saturday and Sunday: new jobs are looked for less often, and need more points.
 weekend: { slower: 2, extra_points: 5 }
 schedule:
