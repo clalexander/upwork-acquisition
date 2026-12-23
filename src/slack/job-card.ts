@@ -5,7 +5,7 @@ import { headlineOf, jobAsk, jobStep, jobUrgency, openQuestions, type Ask, type 
 import type { BoostState } from '../policy/proposals.ts';
 import { isNewClient } from '../policy/client.ts';
 import { proposalsOnArrival } from '../policy/competition.ts';
-import { changedRatings, countedRatings, FACTOR_NAMES, FACTORS, overrides, postingCost, scoreInput, weakRatings, type Factor } from '../policy/score.ts';
+import { changedRatings, countedRatings, FACTOR_NAMES, FACTORS, jobPolicy, overrides, postingCost, scoreInput, weakRatings, type Factor } from '../policy/score.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
 import { RETRY_AFTER_MS, termsOf } from '../submission.ts';
@@ -80,9 +80,9 @@ function matchTag(score: number | null, policy: Settings['policy']): Tag | null 
 }
 
 /** The labels with what tells a job apart at a glance: match, who leads, invitation, pay type, age and proposals. */
-export function jobFacts(job: JobRow, policy: Settings['policy'], assessment: AssessmentRow | undefined): Tag[] {
+export function jobFacts(job: JobRow, settings: Settings, assessment: AssessmentRow | undefined): Tag[] {
   const row: Tag[] = [];
-  const match = matchTag(job.score, policy);
+  const match = matchTag(job.score, jobPolicy(settings, job, assessment?.created_at));
   if (match) row.push(match);
   if (assessment?.output.delivery.lead_with === 'team') row.push(['Lead with the team', 'purple']);
   if (job.invitation_uid) row.push(['Invited', 'purple']);
@@ -96,7 +96,7 @@ export function jobFacts(job: JobRow, policy: Settings['policy'], assessment: As
   return row;
 }
 
-const facts = ({ job, settings, assessment }: CardData): Tag[] => jobFacts(job, settings.policy, assessment);
+const facts = ({ job, settings, assessment }: CardData): Tag[] => jobFacts(job, settings, assessment);
 
 /** Title and summary: enough to know again what the job is. */
 export function aboutJob(job: JobRow, assessment: AssessmentRow | undefined): Block {
@@ -270,7 +270,7 @@ function matchFold(data: Assessed): Block {
     const o = changed[f];
     return o ? `${o.why} Rated ${input.ratings[f]} without that: ${a.ratings[f].why}` : a.ratings[f].why;
   };
-  return fold('dart', 'Match', [matchTag(data.job.score, data.settings.policy) ?? ['Not scored', 'gray']], [
+  return fold('dart', 'Match', [matchTag(data.job.score, jobPolicy(data.settings, data.job, data.assessment?.created_at)) ?? ['Not scored', 'gray']], [
     table([['Factor', '0 to 5', 'Why'], ...FACTORS.map((f) => [FACTOR_NAMES[f], [String(counted[f]), ratingColor(counted[f])] as Tag, why(f)])]),
     // A thin posting costs points outside the ratings (DEC-078).
     ...(posting.points > 0 ? [context(`Posting: ${posting.points} points off the score: ${posting.why.join(', ')}`)] : []),

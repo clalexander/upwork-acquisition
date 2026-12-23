@@ -23,7 +23,7 @@ export const settings = {
     review_threshold: 80,
     max_age_hours: 36,
   },
-  weekend: { slower: 4, extra_points: 5 },
+  weekend: { slower: 4, apply_threshold: 75, full_assessment_from: { score: 50, sample_score: 44 } },
   timezone: 'America/New_York',
   schedule: { day_start_hour: 7, night_start_hour: 20, market_minutes: { day: 5, night: 30 }, proposals_minutes: { day: 60, night: 120 } },
   boost: {

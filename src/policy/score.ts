@@ -1,6 +1,6 @@
 import type { Assessment } from '../claude/schemas.ts';
-import type { Settings } from '../settings.ts';
-import type { JobRow } from '../store.ts';
+import { policyOn, weekPart, type Settings } from '../settings.ts';
+import { isRequested, type JobRow } from '../store.ts';
 import type { JobSummary } from '../upwork/parse.ts';
 import { usd, wordCount } from '../text.ts';
 import { clientCap, clientGate, type Client } from './client.ts';
@@ -234,6 +234,18 @@ export const scoreInput = (job: JobRow, output: Assessment): AssessmentInput => 
   },
   ratings: Object.fromEntries(Object.entries(output.ratings).map(([factor, { rating }]) => [factor, rating])) as Record<Factor, number>,
 });
+
+/**
+ * The bounds a job meets: those of the part of the week in which it is assessed. A job that Chris has a card for, asked
+ * for or is invited to is not held back by the weekend: it meets the bounds of a weekday, or those of the weekend where
+ * they are lower and the job was assessed or suggested then (DEC-063, DEC-083).
+ */
+export function jobPolicy(s: Settings, job: Pick<JobRow, 'priority' | 'invitation_uid' | 'notified_at'>, assessed = new Date()): Settings['policy'] {
+  if (!isRequested(job) && !job.invitation_uid && !job.notified_at) return policyOn(s, weekPart(s, assessed));
+  const ofWeekend = [assessed, job.notified_at].some((at) => at && weekPart(s, at) === 'weekend');
+  const [weekday, weekend] = [policyOn(s, 'weekday'), policyOn(s, 'weekend')];
+  return ofWeekend && weekend.apply_threshold < weekday.apply_threshold ? weekend : weekday;
+}
 
 export interface ScoredVerdict extends Verdict {
   score: number;

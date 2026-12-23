@@ -75,8 +75,9 @@ export const SettingsSchema = z.object({
       }),
     }),
     minimum_rating: z.number().min(0).max(5),
+    /** What a job needs to be suggested, from Monday to Friday. The weekend has its own (`weekend.apply_threshold`). */
     apply_threshold: z.number(),
-    /** A threshold that Chris sets in Slack goes back to `apply_threshold` after so many days, unless Chris names others (FR-052). */
+    /** A threshold that Chris sets in Slack goes back to the one in this file after so many days, unless Chris names others (FR-052). */
     apply_threshold_revert_days: z.number().int().min(1).max(30).default(3),
     /** What the cheap first pass must find before the full assessment is worth its cost. */
     full_assessment_from: z.object({
@@ -114,12 +115,14 @@ export const SettingsSchema = z.object({
      */
     night_pace: z.number().positive().max(1).default(0.33),
   }),
-  /** Saturday and Sunday. Jobs that Chris asked for or is invited to are not affected. */
+  /** Saturday and Sunday, with bounds of their own that no change for weekdays moves (DEC-083). Who they do not hold back: `jobPolicy`. */
   weekend: z.object({
     /** New jobs are looked for so many times less often. */
     slower: z.number().min(1),
-    /** So many points more are needed for a full assessment and for a suggestion. */
-    extra_points: z.number().min(0),
+    /** In place of `policy.apply_threshold`. */
+    apply_threshold: z.number(),
+    /** In place of the two scores of `policy.full_assessment_from`. Its bounds for single ratings hold on every day. */
+    full_assessment_from: z.object({ score: z.number(), sample_score: z.number() }),
   }),
   schedule: z.object({
     day_start_hour: z.number().int().min(0).max(23),
@@ -173,9 +176,12 @@ export const SettingsSchema = z.object({
 
 export type Settings = z.infer<typeof SettingsSchema>;
 
-/** Settings from the private repository. Each change becomes a version, so a result can be traced to the numbers behind it. */
+/** The two parts of the week, each with its own match threshold (DEC-083). */
+export const WEEK_PARTS = ['weekday', 'weekend'] as const;
+export type WeekPart = (typeof WEEK_PARTS)[number];
+
 /** A threshold that Chris set in Slack, in force instead of the file's until `until` (FR-052). */
-export interface ThresholdOverride {
+interface ThresholdOverride {
   value: number;
   /** The file's threshold when Chris set it. A new one in the file ends it, because it is the newer word. */
   base: number;
@@ -183,17 +189,17 @@ export interface ThresholdOverride {
   set_at: string;
 }
 
-/** The threshold in force, where it comes from, and what weekends add to it. */
-export interface ThresholdState {
+/** The threshold of one part of the week, and where it comes from. */
+export interface Threshold {
   value: number;
   /** The file's threshold, which comes back at `until`. */
   base: number;
   /** When a threshold from Slack ends, or null when the file's is in force. */
   until: Date | null;
-  weekend_extra: number;
 }
+export type Thresholds = Record<WeekPart, Threshold>;
 
-const OVERRIDE = 'threshold_override';
+const OVERRIDES = 'threshold_overrides';
 /** Longer changes belong in the settings file, where they can be read and taken back. */
 const MAX_DAYS = 30;
 const HOUR_MS = 3_600_000;
@@ -205,20 +211,36 @@ export function thresholdProblem(value: number, days: number): string | null {
   return null;
 }
 
-/** When a threshold set at `from` for `days` goes back: so many days later, or at the end of the quiet hours, so that Chris hears of it. */
-export function revertAt(s: Settings, from: Date, days: number): Date {
-  let at = from.getTime() + days * 86_400_000;
-  while (isQuiet(s, new Date(at))) at = Math.floor(at / HOUR_MS) * HOUR_MS + HOUR_MS;
-  return new Date(at);
+/** The first full hour from `from` on for which `holds`, or `from` itself when it does. */
+function firstHour(from: number, holds: (at: Date) => boolean): number {
+  let at = from;
+  while (!holds(new Date(at))) at = Math.floor(at / HOUR_MS) * HOUR_MS + HOUR_MS;
+  return at;
 }
 
+/**
+ * When a threshold set at `from` for `days` goes back. The days count from when it first applies, so that one for the
+ * weekend that is set on a Tuesday still covers the weekend. At night it waits for the end of the quiet hours, so that
+ * Chris hears of it.
+ */
+export function revertAt(s: Settings, part: WeekPart, from: Date, days: number): Date {
+  const start = firstHour(from.getTime(), (at) => weekPart(s, at) === part);
+  return new Date(firstHour(start + days * 86_400_000, (at) => !isQuiet(s, at)));
+}
+
+const thresholdOf = (s: Settings, part: WeekPart): number => (part === 'weekend' ? s.weekend : s.policy).apply_threshold;
+const withThreshold = (s: Settings, part: WeekPart, apply_threshold: number): Settings =>
+  part === 'weekend' ? { ...s, weekend: { ...s.weekend, apply_threshold } } : { ...s, policy: { ...s.policy, apply_threshold } };
+
+/** Settings from the private repository. Each change becomes a version, so a result can be traced to the numbers behind it. */
 export class SettingsStore {
   current!: Settings;
   version = 0;
   private readonly sql: Sql;
   /** The settings as the file has them. */
   private fromFile!: Settings;
-  private override: ThresholdOverride | null = null;
+  /** What Chris set in Slack. */
+  private overrides: Partial<Record<WeekPart, ThresholdOverride>> = {};
 
   constructor(sql: Sql) {
     this.sql = sql;
@@ -227,54 +249,71 @@ export class SettingsStore {
   /** Reads the file and returns whether it changed. A file with a mistake throws and leaves the current settings in use. */
   async load(privateDir: string): Promise<boolean> {
     this.fromFile = readYaml(join(privateDir, 'config/settings.yaml'), SettingsSchema);
-    this.override = (await getValue<ThresholdOverride | null>(this.sql, OVERRIDE)) ?? null;
+    this.overrides = (await getValue<typeof this.overrides>(this.sql, OVERRIDES)) ?? {};
     return this.apply('file', 'Read from config/settings.yaml');
   }
 
-  threshold(): ThresholdState {
-    const { policy, weekend } = this.current;
-    return { value: policy.apply_threshold, base: this.fromFile.policy.apply_threshold, until: this.override && new Date(this.override.until), weekend_extra: weekend.extra_points };
+  thresholds(): Thresholds {
+    const of = (part: WeekPart): Threshold => {
+      const override = this.overrides[part];
+      return { value: thresholdOf(this.current, part), base: thresholdOf(this.fromFile, part), until: override ? new Date(override.until) : null };
+    };
+    return { weekday: of('weekday'), weekend: of('weekend') };
   }
 
   /**
-   * Chris's threshold from Slack, for `days` or the days of the settings; null, or the file's own, goes back to the file's.
-   * Throws what is wrong with it.
+   * Chris's threshold from Slack for these parts of the week, for `days` or the days of the settings; null, or the file's
+   * own, goes back to the file's. The other part stays as it is. Throws what is wrong with it.
    */
-  async setThreshold(value: number | null, days: number | null = null, now = new Date()): Promise<ThresholdState> {
-    const { apply_threshold: base, apply_threshold_revert_days } = this.fromFile.policy;
-    if (value === null || value === base) {
-      await this.saveOverride(null);
-      await this.apply('slack', `Chris set the threshold back to ${base} in Slack`);
-      return this.threshold();
+  async setThreshold(parts: readonly WeekPart[], value: number | null, days: number | null = null, now = new Date()): Promise<Thresholds> {
+    const held = days ?? this.fromFile.policy.apply_threshold_revert_days;
+    const overrides = { ...this.overrides };
+    for (const part of parts) {
+      const base = thresholdOf(this.fromFile, part);
+      delete overrides[part];
+      if (value === null || value === base) continue;
+      const problem = thresholdProblem(value, held);
+      if (problem) throw new Error(problem);
+      overrides[part] = { value, base, until: revertAt(this.fromFile, part, now, held).toISOString(), set_at: now.toISOString() };
     }
-    const problem = thresholdProblem(value, days ?? apply_threshold_revert_days);
-    if (problem) throw new Error(problem);
-    const until = revertAt(this.fromFile, now, days ?? apply_threshold_revert_days);
-    await this.saveOverride({ value, base, until: until.toISOString(), set_at: now.toISOString() });
-    await this.apply('slack', `Chris set the threshold to ${value} in Slack, until ${until.toISOString()}`);
-    return this.threshold();
+    await this.saveOverrides(overrides);
+    await this.apply('slack', value === null ? `Chris set the ${parts.join(' and ')} threshold back in Slack` : `Chris set the ${parts.join(' and ')} threshold to ${value} in Slack, for ${held} days`);
+    return this.thresholds();
   }
 
-  /** Ends a threshold from Slack whose time is up, and returns what is in force then; null when nothing ended. */
-  async expireThreshold(now = Date.now()): Promise<ThresholdState | null> {
-    if (!this.override || Date.parse(this.override.until) > now) return null;
-    await this.saveOverride(null);
-    await this.apply('expiry', 'The threshold from Slack ran out');
-    return this.threshold();
+  /** Ends the thresholds from Slack whose time is up, and returns the parts of the week they were for. */
+  async expireThresholds(now = Date.now()): Promise<WeekPart[]> {
+    const ended = this.endOverrides(({ until }) => Date.parse(until) <= now);
+    if (ended.length === 0) return ended;
+    await this.saveOverrides(this.overrides);
+    await this.apply('expiry', `The ${ended.join(' and ')} threshold from Slack ran out`);
+    return ended;
   }
 
-  private async saveOverride(override: ThresholdOverride | null): Promise<void> {
-    this.override = override;
-    await setValue(this.sql, OVERRIDE, override);
+  /** Drops what Chris set in Slack where `ends`, and returns for which parts of the week. The caller saves the rest. */
+  private endOverrides(ends: (override: ThresholdOverride, part: WeekPart) => boolean): WeekPart[] {
+    const ended = WEEK_PARTS.filter((part) => this.overrides[part] && ends(this.overrides[part], part));
+    this.overrides = Object.fromEntries(Object.entries(this.overrides).filter(([part]) => !ended.includes(part as WeekPart)));
+    return ended;
   }
 
-  /** Makes the settings in force from the file and Chris's threshold, and records them when they changed. */
+  private async saveOverrides(overrides: typeof this.overrides): Promise<void> {
+    this.overrides = overrides;
+    await setValue(this.sql, OVERRIDES, overrides);
+  }
+
+  /** Makes the settings in force from the file and Chris's thresholds, and records them when they changed. */
   private async apply(by: 'file' | 'slack' | 'expiry', note: string): Promise<boolean> {
-    if (this.override && this.override.base !== this.fromFile.policy.apply_threshold) {
-      log('threshold_override_ended', { reason: 'the settings file has a new threshold', override: this.override });
-      await this.saveOverride(null);
+    const outdated = this.endOverrides(({ base }, part) => base !== thresholdOf(this.fromFile, part));
+    if (outdated.length > 0) {
+      log('threshold_override_ended', { reason: 'the settings file has a new threshold', parts: outdated });
+      await this.saveOverrides(this.overrides);
     }
-    const values: Settings = this.override ? { ...this.fromFile, policy: { ...this.fromFile.policy, apply_threshold: this.override.value } } : this.fromFile;
+    let values = this.fromFile;
+    for (const part of WEEK_PARTS) {
+      const override = this.overrides[part];
+      if (override) values = withThreshold(values, part, override.value);
+    }
     const [last] = await this.sql`select id, values from settings_version order by id desc limit 1`;
     const changed = !last || !isDeepStrictEqual(last.values, values);
     if (changed) {
@@ -324,16 +363,14 @@ export function isWeekend(s: Settings, at = new Date()): boolean {
   return ['Sat', 'Sun'].includes(localTime(s.timezone, at).weekday);
 }
 
-/** The policy for jobs that nobody asked for. Its bar is higher on a weekend, when Chris answers later. */
-export function policyAt(s: Settings, at = new Date()): Settings['policy'] {
-  if (!isWeekend(s, at)) return s.policy;
-  const { policy, weekend: { extra_points: extra } } = s;
-  const from = policy.full_assessment_from;
-  return {
-    ...policy,
-    apply_threshold: policy.apply_threshold + extra,
-    full_assessment_from: { ...from, score: from.score + extra, sample: { ...from.sample, score: from.sample.score + extra } },
-  };
+export const weekPart = (s: Settings, at = new Date()): WeekPart => (isWeekend(s, at) ? 'weekend' : 'weekday');
+
+/** The policy with the bounds of that part of the week. `jobPolicy` says which ones a job meets. */
+export function policyOn(s: Settings, part: WeekPart): Settings['policy'] {
+  if (part === 'weekday') return s.policy;
+  const { apply_threshold, full_assessment_from: { score, sample_score } } = s.weekend;
+  const from = s.policy.full_assessment_from;
+  return { ...s.policy, apply_threshold, full_assessment_from: { ...from, score, sample: { ...from.sample, score: sample_score } } };
 }
 
 /** The regular reads of Upwork that look for new jobs. */

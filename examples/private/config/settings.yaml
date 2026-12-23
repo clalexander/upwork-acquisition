@@ -34,8 +34,9 @@ policy:
     reply_minutes: 30
     growth: { half_after_minutes: 20, steepness: 1, typical_proposals: 25, typical_weight: 0.5 }
   minimum_rating: 3
+  # From Monday to Friday; the weekend has its own below.
   apply_threshold: 70
-  # A threshold set in Slack (`/upwork threshold 74`, or on Home) goes back to the one above after so many days, unless other days are named.
+  # A threshold set in Slack (`/upwork threshold weekday 74`, or on Home) goes back to the one in this file after so many days, unless other days are named.
   apply_threshold_revert_days: 3
   full_assessment_from:
     score: 60
@@ -63,8 +64,11 @@ upwork:
   background_calls_per_day: { search: 500, read: 500, job_page: 20 }
   # Looks at proposals keep to a pace that makes the reads last until midnight UTC; a night hour counts this much of an hour by day.
   night_pace: 0.5
-# Saturday and Sunday: new jobs are looked for less often, and need more points.
-weekend: { slower: 2, extra_points: 5 }
+# Saturday and Sunday: new jobs are looked for less often, and meet bounds of their own, which do not follow those of the weekdays above.
+weekend:
+  slower: 2
+  apply_threshold: 75
+  full_assessment_from: { score: 65, sample_score: 60 }
 schedule:
   day_start_hour: 7
   night_start_hour: 23

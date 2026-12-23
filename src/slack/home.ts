@@ -7,9 +7,9 @@ import { pauseLevel, SOURCES, type PauseLevel, type Source } from '../workflows/
 import { OUTSTANDING_HEADER, outstandingRow } from './summary.ts';
 import { competition, proposalUrl, range, VERDICTS } from './job-card.ts';
 import { PAUSE_BUTTONS } from './pause.ts';
-import { thresholdTag } from './threshold.ts';
+import { thresholdAlerts, thresholdButtons, thresholdTags } from './threshold.ts';
 import {
-  actions, ago, alert, barChart, beside, button, buttonCell, context, escape, fold, heading, linkCell, numberCell, plain, section, slackDay, slackTime, sortableTable, table, tags, tiles,
+  actions, ago, alert, barChart, beside, button, buttonCell, context, escape, fold, heading, linkCell, numberCell, plain, section, slackTime, sortableTable, table, tags, tiles,
   timeCell, words, type Block, type Cell, type Color, type Tag,
 } from './kit.ts';
 
@@ -79,10 +79,9 @@ const PAUSE_TAGS: Record<PauseLevel, Tag> = {
 function problems(state: ServiceState): Block[] {
   const { sources, spending, job_pages } = state;
   const refused = pagesRefusedSince(job_pages);
-  const { threshold } = state;
   return [
     ...pauseAlert(state),
-    ...(threshold.until ? [alert('info', `The match threshold is ${threshold.value} instead of ${threshold.base} until ${slackDay(threshold.until)}, then it goes back by itself.`)] : []),
+    ...thresholdAlerts(state.thresholds),
     ...sources.filter((s) => s.last_error).map((s) => alert('error', `${SOURCE_NAMES[s.source]}: the last read failed. ${escape(s.last_error!)}`)),
     ...(refused ? [alert('warning', refusalText(refused, job_pages))] : []),
     ...(spending === null ? [alert('error', 'There is no Anthropic API key, so jobs are collected but not judged.')] : []),
@@ -215,7 +214,7 @@ export function homeBlocks(data: HomeData): Block[] {
     tags([
       PAUSE_TAGS[level],
       waiting.length === 0 ? ['Nothing waits for you', 'gray'] : urgent > 0 ? [`${urgent} urgent`, 'red'] : [`${waiting.length} waiting for you`, 'orange'],
-      thresholdTag(state.threshold, data.timezone),
+      ...thresholdTags(state.thresholds, data.timezone),
     ]),
     ...(waiting.length > 0 ? [heading(`${urgent > 0 ? '🚨' : '👉'} Waiting for you: ${waiting.length}`), waitingTable(waiting)] : []),
     context(`As of ${slackTime(at)}. The page is written anew every five minutes and when you open it, so an old time here means that the service has stopped.`),
@@ -224,9 +223,8 @@ export function homeBlocks(data: HomeData): Block[] {
       button('home_refresh', 'Refresh', 'refresh'),
       button('home_check', 'Look for jobs now', 'check'),
       ...PAUSE_BUTTONS[level],
-      button('home_threshold', 'Change the threshold', 'threshold'),
-      ...(state.threshold.until ? [button('home_threshold_reset', `Back to ${state.threshold.base}`, 'reset')] : []),
     ]),
+    thresholdButtons(state.thresholds),
     tiles('Numbers', [
       [
         ['Being worked on', String(working), working > 0 ? 'blue' : 'gray'],

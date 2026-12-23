@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { draftProblems } from '../src/policy/draft-checks.ts';
 import { isNewClient, type Client } from '../src/policy/client.ts';
-import { decide, isSampled, overrides, postingCost, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
-import { minutesBetween, policyAt } from '../src/settings.ts';
+import { decide, isSampled, jobPolicy, overrides, postingCost, prefilter, totalScore, underpaid, worthFullAssessment, type AssessmentInput } from '../src/policy/score.ts';
+import { minutesBetween, type Settings } from '../src/settings.ts';
 import { settings } from './fixtures.ts';
 
 const { policy } = settings;
@@ -177,11 +177,24 @@ test('a short, generic or small posting costs points, the shorter or smaller the
   assert.ok(!worthFullAssessment(posting({ generic_posting: true }, { description_words: 10 }), { ...policy, full_assessment_from: { ...policy.full_assessment_from, score: 70 } }), 'the first pass too');
 });
 
-test('on a weekend new jobs are looked for less often and have to be better (DEC-063)', () => {
+test('on a weekend new jobs are looked for less often and meet bounds of their own (DEC-063, DEC-083)', () => {
   // Friday 23:30 and Saturday 00:30 in New York.
   const [friday, saturday] = [new Date('2026-01-10T04:30:00Z'), new Date('2026-01-10T05:30:00Z')];
-  assert.equal(policyAt(settings, friday).apply_threshold, 70);
-  assert.deepEqual([policyAt(settings, saturday).apply_threshold, policyAt(settings, saturday).full_assessment_from.score], [75, 50]);
+  const job = { priority: 0, invitation_uid: null, notified_at: null };
+  const bounds = ({ apply_threshold, full_assessment_from: { score, sample } }: Settings['policy']) => [apply_threshold, score, sample.score];
+  assert.deepEqual(bounds(jobPolicy(settings, job, friday)), [70, 45, 40]);
+  assert.deepEqual(bounds(jobPolicy(settings, job, saturday)), [75, 50, 44]);
+  const raised = { ...settings, policy: { ...settings.policy, apply_threshold: 85 } };
+  assert.equal(jobPolicy(raised, job, friday).apply_threshold, 85);
+  assert.equal(jobPolicy(raised, job, saturday).apply_threshold, 75, 'the weekend does not follow the weekdays');
+
+  // A job with a card, one that Chris asked for and an invitation are not held back by the weekend, whichever threshold is higher.
+  for (const known of [{ ...job, notified_at: friday }, { ...job, priority: 100 }, { ...job, invitation_uid: 'i' }]) {
+    assert.equal(jobPolicy(settings, known, saturday).apply_threshold, 70);
+    assert.equal(jobPolicy(raised, known, saturday).apply_threshold, 75);
+    assert.equal(jobPolicy(raised, known, friday).apply_threshold, 85);
+  }
+  assert.equal(jobPolicy(raised, { ...job, notified_at: saturday }, new Date('2026-01-12T15:00:00Z')).apply_threshold, 75, 'suggested on a weekend, assessed again on Monday');
   assert.deepEqual([minutesBetween(settings, 'market', friday), minutesBetween(settings, 'market', saturday)], [30, 120]);
   assert.equal(minutesBetween(settings, 'proposals', saturday), 120);
 });

@@ -25,9 +25,11 @@ export const WORK_STAGES = ['detail_queued', 'assess_queued', 'draft_queued', 'r
 
 /** Jobs Chris asked for, or was invited to, skip the age limit and go first. */
 export const REQUESTED_PRIORITY = 100;
+/** Chris asked for this job or answered something about it, or a client invited them. */
+export const isRequested = (job: Pick<JobRow, 'priority'>): boolean => job.priority >= REQUESTED_PRIORITY;
 
 /** A job that would be news to Chris: nobody asked for it, no client invited them, and no card shows it yet. */
-export const isNewSuggestion = (job: Pick<JobRow, 'priority' | 'notified_at'>): boolean => job.priority < REQUESTED_PRIORITY && !job.notified_at;
+export const isNewSuggestion = (job: Pick<JobRow, 'priority' | 'notified_at'>): boolean => !isRequested(job) && !job.notified_at;
 /** `isNewSuggestion` in SQL. */
 export const newSuggestion = (sql: Sql) => sql`(priority < ${REQUESTED_PRIORITY} and notified_at is null)`;
 

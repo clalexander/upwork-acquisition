@@ -7,7 +7,7 @@ import { jobUrgency, placeNews, PURPOSE_ASKS, type Urgency } from '../policy/att
 import { missingParts } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { funnel, listJobs, newestProposals, outstanding, periods, serviceState, statusText, summary, type JobList, type Outstanding } from '../report.ts';
-import { isQuiet, thresholdProblem, type Settings, type SettingsStore, type ThresholdState } from '../settings.ts';
+import { isQuiet, thresholdProblem, weekPart, type Settings, type SettingsStore, type WeekPart } from '../settings.ts';
 import type { DraftRow, JobRow, PreviewRow, Store } from '../store.ts';
 import type { SubmissionService } from '../submission.ts';
 import { cut } from '../text.ts';
@@ -35,7 +35,7 @@ const HELP = [
   'Write to me in plain words, for example: "analyze <job link>", "how are my proposals doing?", "skip the Shopify job, too small", "boost the AWS one with 40".',
   'Reply in the thread of any message to ask about that job or proposal, or to change a draft.',
   'Tell me when a result is wrong, and I keep it with everything needed to fix it.',
-  '`/upwork` status, summary, review, threshold [score] [days] or reset, analyze <job link>, proposals, exclude <keyword>, pause or resume [suggestions, discovery, analysis, proposals, messages]',
+  '`/upwork` status, summary, review, threshold [weekday or weekend] [score] [days] or reset, analyze <job link>, proposals, exclude <keyword>, pause or resume [suggestions, discovery, analysis, proposals, messages]',
 ].join('\n');
 
 /** Raise it when the buttons or the layout of cards change, so that no card keeps old ones. */
@@ -183,9 +183,9 @@ export class SlackInterface implements Notifier {
     await this.outbox.reply(thread ?? null, text);
   }
 
-  /** The threshold that Chris set for some days has run out (FR-052). */
-  async thresholdBack(state: ThresholdState): Promise<void> {
-    await this.say(`⏮️ The threshold you set for some days has run out. ${thresholdMessage(state)}`);
+  /** The threshold that Chris set for some days has run out, for these parts of the week (FR-052). */
+  async thresholdBack(parts: readonly WeekPart[]): Promise<void> {
+    await this.say(`⏮️ The threshold you set for ${parts.map((part) => `${part}s`).join(' and ')} has run out. ${thresholdMessage(this.services.settings.thresholds())}`);
     await this.publishHome();
   }
 
@@ -823,16 +823,17 @@ export class SlackInterface implements Notifier {
     onPause('resume_suggestions', () => setPaused(this.sql, 'suggestions', false));
     onPause('resume_all_but_suggestions', () => setPauses(this.sql, ['suggestions']));
 
-    // The match threshold for some days (FR-052).
-    on('home_threshold', async ({ trigger }) => open(trigger, thresholdModal(settings.threshold(), settings.current)), { opens: true });
-    onHome('home_threshold_reset', async () => this.say(thresholdChanged(await settings.setThreshold(null))));
+    // The match threshold of weekdays or weekends for some days (FR-052). The buttons and the window carry which.
+    on(rowAction('home_threshold'), async ({ value, trigger }) => open(trigger, thresholdModal(value as WeekPart, settings.thresholds()[value as WeekPart], settings.current)), { opens: true });
+    onHome(rowAction('home_threshold_reset'), async (part) => this.say(thresholdChanged(await settings.setThreshold([part as WeekPart], null))));
     this.app.view('threshold', async ({ ack, view }) => {
+      const part = view.private_metadata as WeekPart;
       const { value, days } = readThreshold(view.state.values as unknown as FormState);
-      const problem = value === settings.threshold().base ? null : thresholdProblem(value, days);
+      const problem = value === settings.thresholds()[part].base ? null : thresholdProblem(value, days);
       if (problem) return void (await ack({ response_action: 'errors', errors: { [Number.isInteger(value) && value >= 1 && value <= 100 ? 'days' : 'value']: problem } }));
       await ack();
       try {
-        await this.say(thresholdChanged(await settings.setThreshold(value, days)));
+        await this.say(thresholdChanged(await settings.setThreshold([part], value, days)));
         await this.publishHome();
       } catch (error) {
         log('slack_modal_failed', { modal: 'threshold', error: errorText(error) });
@@ -979,11 +980,12 @@ export class SlackInterface implements Notifier {
       case 'review':
         return (await this.services.review.start()) ?? 'The review is under way: the card is in our conversation.';
       case 'threshold': {
-        const change = parseThreshold(argument);
-        if (!change) return thresholdMessage(this.services.settings.threshold());
-        const state = await this.services.settings.setThreshold(change.value, change.days);
+        const { settings } = this.services;
+        const change = parseThreshold(argument, weekPart(settings.current));
+        if (!change) return thresholdMessage(settings.thresholds());
+        const thresholds = await settings.setThreshold(change.parts, change.value, change.days);
         await this.publishHome();
-        return thresholdChanged(state);
+        return thresholdChanged(thresholds);
       }
       case 'analyze':
         return jobs.analyze(argument);

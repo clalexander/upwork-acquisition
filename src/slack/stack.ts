@@ -43,7 +43,8 @@ export interface StackMessage {
  * The message about the stack of suggested jobs (FR-051): how many there are, how well they match, the first one, and
  * the buttons to start the review or to pause. While a review runs it only keeps count.
  */
-export function stackMessage({ session: s, jobs, first, paused }: StackView, { policy, slack }: Settings): StackMessage {
+export function stackMessage({ session: s, jobs, first, paused }: StackView, settings: Settings): StackMessage {
+  const { policy, slack } = settings;
   const level = pauseLevel(paused);
   const n = jobs.length;
   const counted = n === 1 ? '1 job' : `${n} jobs`;
@@ -89,7 +90,7 @@ export function stackMessage({ session: s, jobs, first, paused }: StackView, { p
       ...ended,
       section('*First up*'),
       aboutJob(jobs[0], first),
-      tags(jobFacts(jobs[0], policy, first)),
+      tags(jobFacts(jobs[0], settings, first)),
       actions('stack_controls', [button('review_start', again ? 'Start again' : 'Start the review', 'start', 'primary'), ...PAUSE_BUTTONS[level]]),
       context(how),
     ],

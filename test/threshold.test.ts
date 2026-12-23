@@ -1,8 +1,8 @@
-// FR-052: Chris sets the match threshold in Slack for some days, and it goes back by itself.
+// FR-052: Chris sets the match threshold of weekdays or weekends in Slack for some days, and it goes back by itself.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { policyAt, SettingsStore } from '../src/settings.ts';
+import { SettingsStore, type WeekPart } from '../src/settings.ts';
 import { parseThreshold } from '../src/slack/threshold.ts';
 
 /** The example settings, with stored values and settings versions as the database keeps them. */
@@ -31,46 +31,56 @@ async function store() {
 // Tuesday, 10 am in New York.
 const TUESDAY = new Date('2026-12-22T15:00:00Z');
 const DAY = 86_400_000;
+const WEEKDAY = { value: 70, base: 70, until: null };
+const WEEKEND = { value: 75, base: 75, until: null };
 
-test('a threshold from Slack holds for its days and then goes back to the one in the settings (FR-052)', async () => {
+test('a threshold from Slack holds for its days and then goes back, and the other one stays as it is (FR-052, DEC-083)', async () => {
   const { settings, versions } = await store();
-  assert.deepEqual(settings.threshold(), { value: 70, base: 70, until: null, weekend_extra: 5 });
+  assert.deepEqual(settings.thresholds(), { weekday: WEEKDAY, weekend: WEEKEND });
 
-  const set = await settings.setThreshold(74, 2, TUESDAY);
-  assert.deepEqual(set, { value: 74, base: 70, until: new Date(TUESDAY.getTime() + 2 * DAY), weekend_extra: 5 });
-  assert.equal(settings.current.policy.apply_threshold, 74, 'every step reads it from the settings in force');
-  assert.equal(policyAt(settings.current, new Date('2026-12-26T15:00:00Z')).apply_threshold, 79, 'weekends add their points to it');
+  const until = new Date(TUESDAY.getTime() + 2 * DAY);
+  assert.deepEqual(await settings.setThreshold(['weekday'], 85, 2, TUESDAY), { weekday: { value: 85, base: 70, until }, weekend: WEEKEND });
+  assert.deepEqual([settings.current.policy.apply_threshold, settings.current.weekend.apply_threshold], [85, 75], 'every step reads them from the settings in force');
   assert.equal(versions.at(-1)?.changed_by, 'slack');
+  await settings.setThreshold(['weekend'], 60, 14, TUESDAY);
+  assert.deepEqual([settings.current.policy.apply_threshold, settings.current.weekend.apply_threshold], [85, 60]);
 
-  assert.equal(await settings.expireThreshold(TUESDAY.getTime() + DAY), null);
-  assert.deepEqual(await settings.expireThreshold(TUESDAY.getTime() + 2 * DAY), { value: 70, base: 70, until: null, weekend_extra: 5 });
-  assert.equal(settings.current.policy.apply_threshold, 70);
+  assert.deepEqual(await settings.expireThresholds(TUESDAY.getTime() + DAY), []);
+  assert.deepEqual(await settings.expireThresholds(until.getTime()), ['weekday']);
+  assert.deepEqual([settings.current.policy.apply_threshold, settings.current.weekend.apply_threshold], [70, 60]);
   assert.equal(versions.at(-1)?.changed_by, 'expiry');
 });
 
-test('without days it holds for the days of the settings, and at night it goes back in the morning (FR-052)', async () => {
+test('the days count from when a threshold first applies, and at night it goes back in the morning (FR-052)', async () => {
   const { settings } = await store();
-  assert.equal((await settings.setThreshold(66, null, TUESDAY)).until?.getTime(), TUESDAY.getTime() + 3 * DAY);
+  const until = async (part: WeekPart, days: number | null, from: Date) => (await settings.setThreshold([part], 66, days, from))[part].until;
+  assert.deepEqual(await until('weekday', null, TUESDAY), new Date(TUESDAY.getTime() + 3 * DAY), 'the days of the settings');
   // 11 pm in New York, in the quiet hours: it goes back at 7 am, when they end.
-  const late = new Date('2026-12-23T04:00:00Z');
-  assert.deepEqual((await settings.setThreshold(66, 1, late)).until, new Date('2026-12-24T12:00:00Z'));
+  assert.deepEqual(await until('weekday', 1, new Date('2026-12-23T04:00:00Z')), new Date('2026-12-24T12:00:00Z'));
+  // Set on a Tuesday, three days for the weekend start on Saturday and end on Tuesday morning.
+  assert.deepEqual(await until('weekend', 3, TUESDAY), new Date('2026-12-29T12:00:00Z'));
+  assert.deepEqual(await until('weekend', 1, new Date('2026-12-26T15:00:00Z')), new Date('2026-12-27T15:00:00Z'), 'on a Saturday they start at once');
+  assert.deepEqual(await until('weekday', 1, new Date('2026-12-26T15:00:00Z')), new Date('2026-12-29T12:00:00Z'), 'and those for weekdays on Monday');
 });
 
 test('the threshold of the settings, or reset, ends it at once, and a wrong number changes nothing (FR-052)', async () => {
   const { settings } = await store();
-  await settings.setThreshold(74, 2, TUESDAY);
-  await assert.rejects(settings.setThreshold(101, 2, TUESDAY), /1 to 100/);
-  await assert.rejects(settings.setThreshold(74, 31, TUESDAY), /1 to 30/);
-  assert.equal(settings.threshold().value, 74);
-  assert.equal((await settings.setThreshold(70, 99, TUESDAY)).until, null);
-  await settings.setThreshold(74, 2, TUESDAY);
-  assert.deepEqual(await settings.setThreshold(null), { value: 70, base: 70, until: null, weekend_extra: 5 });
+  await settings.setThreshold(['weekday', 'weekend'], 80, 2, TUESDAY);
+  await assert.rejects(settings.setThreshold(['weekday'], 101, 2, TUESDAY), /1 to 100/);
+  await assert.rejects(settings.setThreshold(['weekend'], 74, 31, TUESDAY), /1 to 30/);
+  assert.deepEqual([settings.thresholds().weekday.value, settings.thresholds().weekend.value], [80, 80]);
+  const { weekday, weekend } = await settings.setThreshold(['weekday'], 70, 99, TUESDAY);
+  assert.deepEqual([weekday, weekend.value], [WEEKDAY, 80]);
+  assert.deepEqual(await settings.setThreshold(['weekday', 'weekend'], null), { weekday: WEEKDAY, weekend: WEEKEND });
 });
 
-test('/upwork threshold reads the threshold first, then the days', () => {
-  assert.equal(parseThreshold(''), null);
-  assert.deepEqual(parseThreshold('72'), { value: 72, days: null });
-  assert.deepEqual(parseThreshold('72 for 5 days'), { value: 72, days: 5 });
-  assert.deepEqual(parseThreshold('reset'), { value: null, days: null });
-  assert.throws(() => parseThreshold('higher'), /number/);
+test('/upwork threshold reads which threshold, its number and its days', () => {
+  assert.equal(parseThreshold('', 'weekday'), null);
+  assert.deepEqual(parseThreshold('72', 'weekday'), { parts: ['weekday'], value: 72, days: null });
+  assert.deepEqual(parseThreshold('72 5', 'weekend'), { parts: ['weekend'], value: 72, days: 5 }, 'the one of today');
+  assert.deepEqual(parseThreshold('weekend 78 for 5 days', 'weekday'), { parts: ['weekend'], value: 78, days: 5 });
+  assert.deepEqual(parseThreshold('78 on weekends', 'weekday'), { parts: ['weekend'], value: 78, days: null });
+  assert.deepEqual(parseThreshold('weekday reset', 'weekend'), { parts: ['weekday'], value: null, days: null });
+  assert.deepEqual(parseThreshold('reset', 'weekend'), { parts: ['weekday', 'weekend'], value: null, days: null });
+  for (const unclear of ['higher', 'wekend 80', 'weekend', '72 5 3', 'reset 72']) assert.throws(() => parseThreshold(unclear, 'weekday'), /Write for example/);
 });

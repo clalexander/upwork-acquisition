@@ -8,10 +8,10 @@ import { heldRating, proposalsOnArrival, rateCompetition, type CompetitionRating
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { boostPlan, termProblems } from '../policy/money.ts';
-import { decide, isSampled, prefilter, scoreInput, underpaid, worthFullAssessment, type AssessmentInput, type ScoredVerdict } from '../policy/score.ts';
+import { decide, isSampled, jobPolicy, prefilter, scoreInput, underpaid, worthFullAssessment, type AssessmentInput, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
-import { isQuiet, policyAt, type Settings, type SettingsStore } from '../settings.ts';
-import { hasFullText, isNewSuggestion, newSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
+import { isQuiet, type Settings, type SettingsStore } from '../settings.ts';
+import { hasFullText, isNewSuggestion, isRequested, newSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type AssessmentRow, type AssessmentStep, type DraftRow, type JobRow, type Move, type Stage, type Store, type WORK_STAGES } from '../store.ts';
 import { termsOf } from '../submission.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
 import { tierOf, withoutText } from '../upwork/parse.ts';
@@ -35,9 +35,6 @@ const AI_STEPS: Partial<Record<Stage, StepName>> = { triage_queued: 'triage', as
 
 /** Raised when no job can proceed for now; the worker waits instead of counting a failed attempt. */
 class WaitError extends Error {}
-
-/** Chris asked for this job or answered something about it, or a client invited them. */
-const isRequested = (job: JobRow): boolean => job.priority >= REQUESTED_PRIORITY;
 
 /**
  * Takes jobs from "new" to a card in Slack. It only reads its own queue in the database, so it does not
@@ -207,9 +204,9 @@ export class Analysis implements DraftEditor {
   assess = (forChris = false): Promise<boolean> =>
     this.next('assess_queued', forChris, async (job) => {
       const rated = (await this.store.assessment(job.id)) !== undefined;
-      const certain = rated || job.priority >= REQUESTED_PRIORITY || job.invitation_uid !== null;
+      const certain = rated || isRequested(job) || job.invitation_uid !== null;
       let { input, verdict } = await this.rate(job, certain ? 'assess' : 'quick_assess');
-      const policy = this.policyFor(job);
+      const policy = jobPolicy(this.settings.current, job);
       if (!certain && (worthFullAssessment(input, policy) || isSampled(job.id, input, policy))) {
         if (!hasFullText(job)) return void (await this.store.advance(job.id, 'assess_queued', 'detail_queued'));
         ({ verdict } = await this.rate(job, 'assess'));
@@ -252,15 +249,10 @@ export class Analysis implements DraftEditor {
     const { value: judged } = await this.ask(step, job, AssessmentSchema, this.policy.assess, content);
     const output: Assessment = { ...judged, ratings: { ...judged.ratings, timing_competition: await this.competition(job) } };
     const input = scoreInput(job, output);
-    const policy = this.policyFor(job);
+    const policy = jobPolicy(this.settings.current, job);
     const verdict = decide(input, policy);
     await this.store.saveAssessment(job.id, step, output, verdict, this.settings.version);
     return { input, verdict };
-  }
-
-  /** The bar for a job at the time of its assessment. A job that Chris knows, asked for or is invited to never meets the higher one of a weekend. */
-  private policyFor(job: JobRow, at = new Date()): Settings['policy'] {
-    return isRequested(job) || job.invitation_uid || job.notified_at ? this.settings.current.policy : policyAt(this.settings.current, at);
   }
 
   /** Keeps the long instructions of the assessment in Claude's cache while no job comes in, but not while hardly any can. */
@@ -383,7 +375,7 @@ export class Analysis implements DraftEditor {
   private async rescore(job: JobRow): Promise<{ input: AssessmentInput; verdict: ScoredVerdict; policy: Settings['policy']; step: AssessmentStep }> {
     const { output, step, created_at } = (await this.store.assessment(job.id))!;
     const input = scoreInput(job, { ...output, ratings: { ...output.ratings, timing_competition: await this.competition(job) } });
-    const policy = this.policyFor(job, created_at);
+    const policy = jobPolicy(this.settings.current, job, created_at);
     return { input, verdict: decide(input, policy), policy, step };
   }
 
