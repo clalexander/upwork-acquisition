@@ -39,7 +39,7 @@ const HELP = [
 ].join('\n');
 
 /** Raise it when the buttons or the layout of cards change, so that no card keeps old ones. */
-const CARD_LOOK = 6;
+const CARD_LOOK = 7;
 
 export interface SlackConfig {
   botToken: string;

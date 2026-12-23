@@ -92,6 +92,6 @@ test('a review ends without an answer from Chris or with a pause, and only new j
 });
 
 test('the spread of matches comes in bands of five, gaps included', () => {
-  assert.deepEqual(scoreBands([86, 71, 72.6, 84]), [{ from: 85, n: 1 }, { from: 80, n: 1 }, { from: 75, n: 0 }, { from: 70, n: 2 }]);
+  assert.deepEqual(scoreBands([86, 71, 72, 84]), [{ from: 85, n: 1 }, { from: 80, n: 1 }, { from: 75, n: 0 }, { from: 70, n: 2 }]);
   assert.deepEqual(scoreBands([]), []);
 });

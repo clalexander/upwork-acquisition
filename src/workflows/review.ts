@@ -229,7 +229,7 @@ export class Review {
   /** What the card of a job shows of the stack, as a key that changes when that does. */
   private async peekKey(jobId: string): Promise<string> {
     const peek = await this.peek(jobId);
-    return peek ? `${jobId}:${peek.next?.id}:${Math.round(peek.next?.score ?? 0)}:${peek.after}` : '';
+    return peek ? `${jobId}:${peek.next?.id}:${peek.next?.score ?? 0}:${peek.after}` : '';
   }
 
   /** A card without its part about the stack is only a label, so a failure must not stop the review. */

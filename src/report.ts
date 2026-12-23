@@ -190,7 +190,7 @@ async function unanswered(store: Store): Promise<Outstanding[]> {
 export async function outstanding(store: Store, { policy }: Settings): Promise<Outstanding[]> {
   const [clients, jobs, messages] = await Promise.all([
     unanswered(store),
-    store.sql<JobRow[]>`select * from job where stage in ('awaiting_user', 'preview_ready') order by score desc nulls last limit 15`,
+    store.sql<JobRow[]>`select * from job where stage in ('awaiting_user', 'preview_ready') order by score desc nulls last, published_at desc nulls last limit 15`,
     store.messages.waiting(),
   ]);
   const items = await Promise.all(jobs.map(async (job): Promise<Outstanding | null> => {

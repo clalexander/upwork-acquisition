@@ -166,7 +166,7 @@ test('a short, generic or small posting costs points, the shorter or smaller the
     ...good, facts: { ...good.facts, ...facts }, listing: { ...good.listing, ...listing },
   });
   assert.equal(decide(posting({}, { description_words: 40 }), policy).score, 74);
-  assert.equal(decide(posting({}, { description_words: 8 }), policy).score, 69.2);
+  assert.equal(decide(posting({}, { description_words: 8 }), policy).score, 69, '69.2 rounded down');
   assert.equal(decide(posting({ generic_posting: true }, {}), policy).score, 74);
   const small = posting({ contract_type: 'fixed', generic_posting: true }, { budget_max: 1000, description_words: 60 });
   assert.deepEqual(postingCost(small, policy), { points: 12, why: ['short posting (60 words)', 'generic posting', 'small job (about $1,000)'] });
@@ -175,6 +175,13 @@ test('a short, generic or small posting costs points, the shorter or smaller the
   assert.deepEqual(postingCost(posting({}, { description_words: null }), policy), { points: 0, why: [] }, 'length unknown');
   assert.equal(postingCost(posting({ generic_posting: undefined }, {}), policy).points, 0, 'assessed before the fact existed');
   assert.ok(!worthFullAssessment(posting({ generic_posting: true }, { description_words: 10 }), { ...policy, full_assessment_from: { ...policy.full_assessment_from, score: 70 } }), 'the first pass too');
+});
+
+test('a score is rounded down to a whole number, and a job at the threshold passes (DISP-007, DEC-085)', () => {
+  // 80 points less 10.2 for a posting of 12 words: 69.8.
+  const at = (apply_threshold: number) => decide({ ...good, listing: { ...good.listing, description_words: 12 } }, { ...policy, apply_threshold });
+  assert.deepEqual([at(69).disposition, at(69).score], ['apply', 69]);
+  assert.deepEqual([at(70).disposition, at(70).score], ['skip', 69]);
 });
 
 test('on a weekend new jobs are looked for less often and meet bounds of their own (DEC-063, DEC-083)', () => {

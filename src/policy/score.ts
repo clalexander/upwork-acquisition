@@ -148,9 +148,14 @@ export function postingCost(a: Pick<AssessmentInput, 'facts' | 'listing'>, polic
   return { points: Math.round(parts.reduce((sum, [points]) => sum + points, 0) * 10) / 10, why: parts.map(([, why]) => why) };
 }
 
-/** The score that code goes by: the weighted total of the counted ratings, less what the posting costs. */
+/**
+ * The score that code goes by: the weighted total of the counted ratings, less what the posting costs, rounded down to a
+ * whole number. Decisions, order and messages all use this one number, so what Chris reads is what counted (DEC-085).
+ */
 export function scoreOf(a: Pick<AssessmentInput, 'facts' | 'listing' | 'ratings'>, policy: Settings['policy']): number {
-  return Math.max(0, Math.round((totalScore(countedRatings(a, policy), policy) - postingCost(a, policy).points) * 10) / 10);
+  const points = totalScore(countedRatings(a, policy), policy) - postingCost(a, policy).points;
+  // Both have one decimal, but their difference can be a hair below it, such as 84.99999999999999 for 85.
+  return Math.max(0, Math.floor(Math.round(points * 10) / 10));
 }
 
 /** The first failed hard gate, or null (DISP-005). */

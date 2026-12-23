@@ -389,7 +389,7 @@ export class Analysis implements DraftEditor {
         const { verdict } = await this.rescore(job);
         const patch = { disposition: verdict.disposition, score: verdict.score };
         if (verdict.disposition === 'skip') await this.skip(job, patch, verdict.reason);
-        else if (verdict.disposition !== job.disposition || Math.round(verdict.score) !== Math.round(job.score ?? -1)) await this.store.patch(job.id, patch);
+        else if (verdict.disposition !== job.disposition || verdict.score !== job.score) await this.store.patch(job.id, patch);
       } catch (error) {
         // The job keeps its score from before, which is only less fresh.
         log('restack_failed', { job_id: job.id, error: errorText(error) });

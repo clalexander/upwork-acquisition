@@ -76,7 +76,7 @@ export function competition({ summary: s }: JobRow): { text: string; color: Colo
 
 function matchTag(score: number | null, policy: Settings['policy']): Tag | null {
   if (score === null) return null;
-  return [`Match ${Math.round(score)}`, score >= policy.boost_threshold ? 'green' : score >= policy.apply_threshold ? 'yellow' : 'orange'];
+  return [`Match ${score}`, score >= policy.boost_threshold ? 'green' : score >= policy.apply_threshold ? 'yellow' : 'orange'];
 }
 
 /** The labels with what tells a job apart at a glance: match, who leads, invitation, pay type, age and proposals. */
@@ -113,7 +113,7 @@ function reviewPart({ job, review }: CardData): Block[] {
   if (!next) return [context('⏹️ This is the last job of the review. Jobs that come later start a new one.')];
   const more = after === 0 ? 'the last one after this' : `then ${after} more`;
   return [
-    context(`⏭️ *Next:* <${next.url}|${escape(next.title)}>, match ${Math.round(next.score ?? 0)}, ${more}`),
+    context(`⏭️ *Next:* <${next.url}|${escape(next.title)}>, match ${next.score ?? 0}, ${more}`),
     actions(`review:${job.id}`, [checkbox('review_advance', 'Show it when I decide on this one', advance), button('review_next', 'Next job now', job.id)]),
   ];
 }
@@ -468,7 +468,7 @@ function submittedCard(data: CardData, ask: Ask): Pages {
 export function matchText(assessment: AssessmentRow, previous: AssessmentRow | undefined): string {
   const changes = previous ? changedRatings(previous.output.ratings, assessment.output.ratings) : [];
   const weak = assessment.disposition === 'skip' ? weakRatings(assessment.output.ratings) : [];
-  const was = previous && Math.round(previous.score) !== Math.round(assessment.score) ? `, it was ${Math.round(previous.score)}` : '';
+  const was = previous && previous.score !== assessment.score ? `, it was ${previous.score}` : '';
   const lines = changes.length > 0 ? changes.map((c) => `${FACTOR_NAMES[c.factor]} ${c.before} to ${c.after}: ${c.why}`) : weak.map((r) => `${FACTOR_NAMES[r.factor]} ${r.rating}: ${r.why}`);
   const [then, now] = [previous?.output.ratings.timing_competition.proposals, assessment.output.ratings.timing_competition.proposals];
   if (typeof then === 'number' && typeof now === 'number' && now > then) lines.push(`Proposals went from ${then} to ${now} meanwhile. That alone changes nothing in what I suggest.`);
@@ -476,7 +476,7 @@ export function matchText(assessment: AssessmentRow, previous: AssessmentRow | u
   const why = !assessment.reason ? '' : assessment.disposition === 'skip' && !/below the threshold/.test(assessment.reason)
     ? `, but ${escape(assessment.reason)}, and that skips a job whatever its score`
     : ` (${escape(assessment.reason)})`;
-  return `The match is ${Math.round(assessment.score)}${was}${why}.${lines.length > 0 ? `\n${bullets(lines)}` : ''}`;
+  return `The match is ${assessment.score}${was}${why}.${lines.length > 0 ? `\n${bullets(lines)}` : ''}`;
 }
 
 /** One question and one row of buttons for each step. Filling in happens in a window that a button opens. */
@@ -597,7 +597,7 @@ export function jobCard(data: CardData): Pages {
 /** The line Slack shows in a notification. */
 export function cardTitle(data: CardData): string {
   const { job, draft } = data;
-  return [headlineOf(cardAsk(data).ask), job.title, job.score === null ? '' : `match ${Math.round(job.score)}`, draft ? price(draft) : ''].filter(Boolean).join(' | ');
+  return [headlineOf(cardAsk(data).ask), job.title, job.score === null ? '' : `match ${job.score}`, draft ? price(draft) : ''].filter(Boolean).join(' | ');
 }
 
 /** An earlier draft, folded, for the thread. */

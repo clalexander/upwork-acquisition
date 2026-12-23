@@ -15,7 +15,7 @@ const LONGEST_BAR = 30;
 /** How many jobs score in each band of five points, from the band of the best one down to that of the lowest, empty bands included. */
 export function scoreBands(scores: number[]): { from: number; n: number }[] {
   if (scores.length === 0) return [];
-  const band = (score: number) => Math.floor(Math.round(score) / BAND) * BAND;
+  const band = (score: number) => Math.floor(score / BAND) * BAND;
   const bands = scores.map(band);
   const result: { from: number; n: number }[] = [];
   for (let from = Math.max(...bands); from >= Math.min(...bands); from -= BAND) result.push({ from, n: bands.filter((b) => b === from).length });
@@ -51,9 +51,9 @@ export function stackMessage({ session: s, jobs, first, paused }: StackView, set
   const scores = jobs.map((job) => job.score ?? 0);
   const urgent = jobs.filter((job) => jobUrgency(job, policy) === 'now').length;
   const how = `One card at a time, best match first, and each card shows the next job. A review ends after ${slack.review_timeout_minutes} minutes without an answer from you; jobs that come later then start a new one.`;
-  const labels: Tag[] = [...(n > 0 ? [[`Best match ${Math.round(scores[0])}`, 'green'] satisfies Tag] : []), ...(urgent > 0 ? [[`${urgent} cannot wait`, 'red'] satisfies Tag] : [])];
+  const labels: Tag[] = [...(n > 0 ? [[`Best match ${scores[0]}`, 'green'] satisfies Tag] : []), ...(urgent > 0 ? [[`${urgent} cannot wait`, 'red'] satisfies Tag] : [])];
   const message = (ask: Ask, body: Block[], open = false, text = ask.title): StackMessage => ({
-    title: `${headlineOf(ask)}${open ? `: best match ${Math.round(scores[0])}, ${jobs[0].title}` : ''}`.slice(0, 300),
+    title: `${headlineOf(ask)}${open ? `: best match ${scores[0]}, ${jobs[0].title}` : ''}`.slice(0, 300),
     text, blocks: [...opening(ask, labels), ...body], urgency: open ? ask.urgency : 'info', open,
   });
   const spread = n > 0 ? [distribution(scores)] : [];
@@ -95,6 +95,6 @@ export function stackMessage({ session: s, jobs, first, paused }: StackView, set
       context(how),
     ],
     true,
-    `${counted} to review, best match ${Math.round(scores[0])}`,
+    `${counted} to review, best match ${scores[0]}`,
   );
 }
