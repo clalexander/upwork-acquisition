@@ -1,83 +1,116 @@
 import { thresholdText } from '../report.ts';
-import { WEEK_PARTS, type Settings, type Threshold, type Thresholds, type WeekPart } from '../settings.ts';
-import { actions, alert, button, context, modal, numberInput, readOne, ROW_VALUE, section, slackDay, type Block, type FormState, type Tag } from './kit.ts';
+import { daysProblem, thresholdProblem, WEEK_PARTS, type Settings, type Thresholds, type WeekPart } from '../settings.ts';
+import { actions, alert, button, chooseMany, context, heading, modal, numberInput, readMany, readOne, section, slackDay, table, type Block, type Cell, type FormState } from './kit.ts';
 
 /** Where the match thresholds stand, for a message (FR-052). */
 export const thresholdMessage = (thresholds: Thresholds): string => thresholdText(thresholds, slackDay);
 
-/** What a change of a threshold did, for the reply to it. */
-export const thresholdChanged = (thresholds: Thresholds): string =>
-  `✅ ${thresholdMessage(thresholds)} Open cards, the jobs waiting for your review and recently skipped jobs are scored again within a minute.`;
+/** The reply to a change. `at_once` says whether it changed what is in force now. */
+export const thresholdChanged = (thresholds: Thresholds, at_once: boolean): string =>
+  `✅ ${thresholdMessage(thresholds)}${at_once ? ' Open cards, the jobs waiting for your review and recently skipped jobs are scored again within a minute.' : ''}`;
 
-const title = (part: WeekPart): string => (part === 'weekend' ? 'Weekend threshold' : 'Weekday threshold');
+/** A line at the top of Home while a temporary threshold holds. */
+export const temporaryAlert = ({ standard, temporary }: Thresholds): Block[] =>
+  temporary ? [alert('info', `The match threshold is ${temporary.value} every day until ${slackDay(temporary.until)}, then ${standard.weekday} on weekdays and ${standard.weekend} on weekends.`)] : [];
 
-/** The labels on Home, which cannot hold a time that Slack writes in your timezone. */
-export const thresholdTags = (thresholds: Thresholds, timezone: string): Tag[] =>
-  WEEK_PARTS.map((part) => {
-    const { value, until } = thresholds[part];
-    const end = until?.toLocaleString('en-US', { timeZone: timezone, month: 'short', day: 'numeric', hour: 'numeric' });
-    return [`${title(part)} ${value}${end ? ` until ${end}` : ''}`, end ? 'yellow' : 'gray'];
-  });
+/** Among the main buttons of Home, because it is for passing reasons such as a holiday. */
+export const temporaryButton = ({ temporary }: Thresholds): Block =>
+  button('home_temporary_threshold', temporary ? `Temporary threshold: ${temporary.value}` : 'Temporary threshold', 'temporary');
 
-/** A line for each threshold from Slack while it holds. */
-export const thresholdAlerts = (thresholds: Thresholds): Block[] =>
-  WEEK_PARTS.flatMap((part) => {
-    const { value, base, until } = thresholds[part];
-    return until ? [alert('info', `The match threshold on ${part}s is ${value} instead of ${base} until ${slackDay(until)}, then it goes back by itself.`)] : [];
-  });
+const PARTS: Record<WeekPart, { name: string; days: string }> = {
+  weekday: { name: 'Weekday match threshold', days: 'Monday to Friday' },
+  weekend: { name: 'Weekend match threshold', days: 'Saturday and Sunday' },
+};
 
-/** A button to change each threshold, and one to go back while it is from Slack. */
-export const thresholdButtons = (thresholds: Thresholds): Block =>
-  actions('home_thresholds', [
-    ...WEEK_PARTS.map((part) => button(`home_threshold${ROW_VALUE}${part}`, `${title(part)}: ${thresholds[part].value}`, part)),
-    ...WEEK_PARTS.filter((part) => thresholds[part].until).map((part) => button(`home_threshold_reset${ROW_VALUE}${part}`, `Back to ${thresholds[part].base} on ${part}s`, part)),
-  ]);
+/** The settings on Home that Chris can change there, with one button for all of them. A new one gets a row here and an input in `settingsModal`. */
+export function settingsSection({ standard, temporary }: Thresholds, timezone: string): Block[] {
+  // A table cannot hold a time that Slack writes in Chris's timezone.
+  const end = temporary?.until.toLocaleString('en-US', { timeZone: timezone, month: 'short', day: 'numeric', hour: 'numeric' });
+  return [
+    heading('Settings'),
+    table([
+      ['Setting', 'Applies on', 'Value', 'In force now'],
+      ...WEEK_PARTS.map((part): Cell[] => [
+        PARTS[part].name,
+        PARTS[part].days,
+        [String(standard[part]), 'blue'],
+        temporary ? [`${temporary.value} until ${end}`, 'yellow'] : [String(standard[part]), 'green'],
+      ]),
+    ]),
+    actions('home_settings', [button('home_settings', 'Change settings', 'settings')]),
+  ];
+}
 
-/** The window for a threshold for some days. It carries the part of the week it is for. */
-export function thresholdModal(part: WeekPart, { value, base }: Threshold, { policy, weekend }: Settings): Block {
-  const { score } = part === 'weekend' ? weekend.full_assessment_from : policy.full_assessment_from;
-  return modal('threshold', title(part), part, [
-    section(part === 'weekend' ? 'For jobs that are assessed on Saturday and Sunday. The weekday threshold stays as it is.' : 'For jobs that are assessed from Monday to Friday. The weekend threshold stays as it is.'),
+/** The window for a threshold for some days, and to end it early. */
+export function temporaryModal({ standard, temporary }: Thresholds, { policy, weekend }: Settings): Block {
+  return modal('temporary_threshold', 'Temporary threshold', '', [
+    section(`For a holiday, a busy week or anything else that passes. It holds on every day of the week. Then the standard thresholds come back by themselves: *${standard.weekday}* on weekdays and *${standard.weekend}* on weekends.`),
     context(
-      `A new job is suggested when its match reaches the threshold. On ${part}s, jobs under ${score} get only the cheap first rating, so a threshold below that lets few more through. A lasting change goes into the settings file.`,
+      `A new job is suggested when its match reaches the threshold. Jobs under ${policy.full_assessment_from.score} on weekdays and ${weekend.full_assessment_from.score} on weekends get only the cheap first rating, so a threshold below that lets few more through.`,
     ),
-    numberInput('value', 'Threshold', value, { hint: `${base}, the one in the settings, goes back to it now.` }),
-    numberInput('days', `Back to ${base} after so many days`, policy.apply_threshold_revert_days, { hint: `Whole days, 1 to 30, counted from the next ${part === 'weekend' ? 'weekend day' : 'weekday'}, which can be today. When that falls at night, it waits for the morning.` }),
+    numberInput('value', 'Threshold for now', temporary?.value ?? null),
+    numberInput('days', 'For how many days', policy.apply_threshold_revert_days, { hint: 'Whole days, 1 to 30, counted from now. When it would end at night, it waits for the morning.' }),
+    ...(temporary ? [chooseMany('end', 'Or end it', [{ value: 'now', text: `Go back to ${standard.weekday} and ${standard.weekend} now` }], [])] : []),
   ], 'Set');
 }
 
-/** The threshold and days from the window. */
-export function readThreshold(state: FormState): { value: number; days: number } {
-  return { value: Number(readOne(state, 'value')), days: Number(readOne(state, 'days')) };
+/** The window for the settings that stay until Chris changes them again. */
+export function settingsModal({ standard, temporary }: Thresholds): Block {
+  return modal('settings', 'Settings', '', [
+    section('These stay until you change them again. A new job is suggested when its match reaches the threshold of the day on which it is assessed.'),
+    ...(temporary ? [context(`The temporary threshold of ${temporary.value} holds until ${slackDay(temporary.until)}. What you change here counts from then on.`)] : []),
+    ...WEEK_PARTS.map((part) => numberInput(part, PARTS[part].name, standard[part], { hint: `${PARTS[part].days}, 1 to 100.` })),
+  ]);
 }
 
-const partOf = (word: string): WeekPart | undefined => WEEK_PARTS.find((part) => word === part || word === `${part}s`);
+/** What a window asks for, or what is wrong with it by input. */
+export type FormResult<T> = { type: 'valid'; input: T } | { type: 'invalid'; errors: Record<string, string> };
+
+function checked<T>(input: T, problems: Record<string, string | null>): FormResult<T> {
+  const errors = Object.fromEntries(Object.entries(problems).filter((entry): entry is [string, string] => entry[1] !== null));
+  return Object.keys(errors).length > 0 ? { type: 'invalid', errors } : { type: 'valid', input };
+}
+
+export interface TemporaryChange {
+  /** Null ends it. */
+  value: number | null;
+  /** Null for the days of the settings. */
+  days: number | null;
+}
+
+export function readTemporary(state: FormState): FormResult<TemporaryChange> {
+  if (readMany(state, 'end')?.includes('now')) return checked({ value: null, days: null }, {});
+  const [value, days] = [Number(readOne(state, 'value')), Number(readOne(state, 'days'))];
+  return checked({ value, days }, { value: thresholdProblem(value), days: daysProblem(days) });
+}
+
+export function readSettings(state: FormState): FormResult<Record<WeekPart, number>> {
+  const [weekday, weekend] = [Number(readOne(state, 'weekday')), Number(readOne(state, 'weekend'))];
+  return checked({ weekday, weekend }, { weekday: thresholdProblem(weekday), weekend: thresholdProblem(weekend) });
+}
+
 const NUMBER = /^\d+(\.\d+)?$/;
 const RESET_WORDS = ['reset', 'back', 'off', 'default'];
 const FILLERS = ['for', 'on', 'to', 'day', 'days'];
 
-export interface ThresholdChange {
-  parts: readonly WeekPart[];
-  /** Null goes back to the settings. */
-  value: number | null;
-  days: number | null;
-}
+export type ThresholdCommand = { type: 'show' } | ({ type: 'temporary' } & TemporaryChange) | { type: 'standard'; values: Partial<Record<WeekPart, number>> };
 
 /**
- * `/upwork threshold` with nothing shows both. A number sets one, and a second number its days: "72", "weekend 78 for 5
- * days". "reset" goes back to the settings. Without a part of the week, a number is for the one of `today` and a reset
- * for both. A word it does not know throws, because the wrong threshold could change otherwise.
+ * `/upwork threshold` with nothing shows them. A number is a temporary threshold and a second one its days: "80", "80 for
+ * 5 days"; "reset" ends it. A part of the week with a number is a standard one, which stays: "weekend 78". Anything else
+ * throws, because the wrong one could change otherwise.
  */
-export function parseThreshold(argument: string, today: WeekPart): ThresholdChange | null {
+export function parseThreshold(argument: string): ThresholdCommand {
   const words = argument.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return null;
-  const parts = [...new Set(words.flatMap((word) => partOf(word) ?? []))];
+  if (words.length === 0) return { type: 'show' };
+  const parts = WEEK_PARTS.filter((part) => words.some((word) => word === part || word === `${part}s`));
   const numbers = words.filter((word) => NUMBER.test(word)).map(Number);
   const reset = words.some((word) => RESET_WORDS.includes(word));
-  const known = words.every((word) => partOf(word) || NUMBER.test(word) || RESET_WORDS.includes(word) || FILLERS.includes(word));
-  if (!known || (reset ? numbers.length > 0 : numbers.length === 0 || numbers.length > 2)) {
-    throw new Error('Write for example `/upwork threshold weekday 72`, `/upwork threshold weekend 78 for 5 days`, or `/upwork threshold weekend reset`.');
+  const known = words.every((word) => parts.some((part) => word === part || word === `${part}s`) || NUMBER.test(word) || RESET_WORDS.includes(word) || FILLERS.includes(word));
+  if (known && parts.length === 0) {
+    if (reset && numbers.length === 0) return { type: 'temporary', value: null, days: null };
+    if (!reset && (numbers.length === 1 || numbers.length === 2)) return { type: 'temporary', value: numbers[0], days: numbers[1] ?? null };
   }
-  if (reset) return { parts: parts.length > 0 ? parts : WEEK_PARTS, value: null, days: null };
-  return { parts: parts.length > 0 ? parts : [today], value: numbers[0], days: numbers[1] ?? null };
+  if (known && parts.length === 1 && !reset && numbers.length === 1) return { type: 'standard', values: { [parts[0]]: numbers[0] } };
+  throw new Error('Write `/upwork threshold 80 for 5 days` for a temporary threshold on every day, `/upwork threshold reset` to end it, or `/upwork threshold weekend 78` or `weekday 72` to change a standard one, which stays.');
 }

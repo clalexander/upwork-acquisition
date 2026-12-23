@@ -3,7 +3,7 @@ import type { ClaudeGateway } from './claude/gateway.ts';
 import type { Sql } from './db.ts';
 import { roomKey } from './messages.ts';
 import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
-import { minutesBetween, type Settings, type SettingsStore, type Threshold, type Thresholds } from './settings.ts';
+import { minutesBetween, type Settings, type SettingsStore, type Thresholds } from './settings.ts';
 import { newSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type ApplicationRow, type JobRow, type Store } from './store.ts';
 import { jobUrl, PROPOSALS_URL, roomUrl, type ProposalState } from './upwork/parse.ts';
 import { callsToday, hourWeights, jobPages, pacedShare, PAUSE_AFTER_REFUSAL_MS, type DailyCalls, type JobPages } from './upwork/quota.ts';
@@ -46,7 +46,7 @@ export interface ServiceState {
   calls_limit: DailyCalls;
   /** The other reads that the pace of the day allows by now; looks at proposals wait above it (DEC-081). */
   reads_pace: number;
-  /** The match thresholds in force, also when Chris set one in Slack for some days (FR-052). */
+  /** The standard match thresholds, and the temporary one while it holds (FR-052). */
   thresholds: Thresholds;
 }
 
@@ -95,10 +95,10 @@ export function pausedText(paused: readonly Pausable[]): string | null {
 /** A time as it is where Chris is, for text that Slack does not write in Chris's timezone itself. */
 export const localWhen = (d: Date, timezone: string): string => `${d.toLocaleString('en-US', { timeZone: timezone, dateStyle: 'medium', timeStyle: 'short' })} (${timezone})`;
 
-/** Where the match thresholds stand, with `when` writing the time one goes back (FR-052). */
-export function thresholdText({ weekday, weekend }: Thresholds, when: (d: Date) => string): string {
-  const on = (days: string, { value, base, until }: Threshold) => `*${value}* on ${days}${until ? ` until ${when(until)}, then *${base}* again` : ''}`;
-  return `The match threshold is ${on('weekdays', weekday)}${weekday.until ? ',' : ''} and ${on('weekends', weekend)}.`;
+/** Where the match thresholds stand, with `when` writing the time the temporary one ends (FR-052). */
+export function thresholdText({ standard, temporary }: Thresholds, when: (d: Date) => string): string {
+  const usual = `*${standard.weekday}* on weekdays and *${standard.weekend}* on weekends`;
+  return temporary ? `The match threshold is *${temporary.value}* every day until ${when(temporary.until)}. After that it is ${usual}.` : `The match threshold is ${usual}.`;
 }
 
 /** For example "320 of 600 searches, 280 of 650 other reads (the pace of the day allows 300 by now)". */

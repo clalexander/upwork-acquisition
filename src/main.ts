@@ -153,9 +153,9 @@ let sweptAt = 0;
 async function sweep(): Promise<boolean> {
   if (Date.now() - sweptAt < SWEEP_MS) return false;
   sweptAt = Date.now();
-  // A threshold that Chris set for some days goes back by day, so that Chris hears of it (FR-052).
-  const back = isQuiet(settings.current) ? [] : await settings.expireThresholds();
-  if (back.length > 0) await slack.thresholdBack(back).catch((error) => log('threshold_back_failed', { error: errorText(error) }));
+  // A temporary threshold ends by day, so that Chris hears of it (FR-052).
+  const ended = !isQuiet(settings.current) && (await settings.expireTemporaryThreshold());
+  if (ended) await slack.temporaryThresholdEnded().catch((error) => log('threshold_ended_failed', { error: errorText(error) }));
   // New settings reach the jobs, whether they came from the file, from Slack, by running out, or while the service was stopped.
   if ((await getValue<number>(sql, 'reevaluated_settings_version')) !== settings.version) {
     await reevaluate().catch((error) => log('settings_reevaluate_failed', { error: errorText(error) }));

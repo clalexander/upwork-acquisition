@@ -34,9 +34,9 @@ policy:
     reply_minutes: 30
     growth: { half_after_minutes: 20, steepness: 1, typical_proposals: 25, typical_weight: 0.5 }
   minimum_rating: 3
-  # From Monday to Friday; the weekend has its own below.
+  # From Monday to Friday; the weekend has its own below. Both can also be changed in Slack, which counts until the number here changes.
   apply_threshold: 70
-  # A threshold set in Slack (`/upwork threshold weekday 74`, or on Home) goes back to the one in this file after so many days, unless other days are named.
+  # A temporary threshold from Slack (`/upwork threshold 80`, or on Home) holds on every day and ends after so many days, unless other days are named.
   apply_threshold_revert_days: 3
   full_assessment_from:
     score: 60

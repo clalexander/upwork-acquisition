@@ -75,9 +75,9 @@ export const SettingsSchema = z.object({
       }),
     }),
     minimum_rating: z.number().min(0).max(5),
-    /** What a job needs to be suggested, from Monday to Friday. The weekend has its own (`weekend.apply_threshold`). */
+    /** What a job needs to be suggested, from Monday to Friday. The weekend has its own (`weekend.apply_threshold`). Chris may change both in Slack (DEC-084). */
     apply_threshold: z.number(),
-    /** A threshold that Chris sets in Slack goes back to the one in this file after so many days, unless Chris names others (FR-052). */
+    /** A temporary threshold from Slack ends after so many days, unless Chris names others (FR-052). */
     apply_threshold_revert_days: z.number().int().min(1).max(30).default(3),
     /** What the cheap first pass must find before the full assessment is worth its cost. */
     full_assessment_from: z.object({
@@ -176,71 +176,60 @@ export const SettingsSchema = z.object({
 
 export type Settings = z.infer<typeof SettingsSchema>;
 
-/** The two parts of the week, each with its own match threshold (DEC-083). */
+/** The two parts of the week, each with a standard match threshold of its own (DEC-083). */
 export const WEEK_PARTS = ['weekday', 'weekend'] as const;
 export type WeekPart = (typeof WEEK_PARTS)[number];
 
-/** A threshold that Chris set in Slack, in force instead of the file's until `until` (FR-052). */
-interface ThresholdOverride {
-  value: number;
-  /** The file's threshold when Chris set it. A new one in the file ends it, because it is the newer word. */
-  base: number;
-  until: string;
-  set_at: string;
+/** The match thresholds as Chris sees them (FR-052). */
+export interface Thresholds {
+  /** What holds until Chris changes it, for each part of the week. */
+  standard: Record<WeekPart, number>;
+  /** One for some days, in force on every day of the week instead of the standard ones. */
+  temporary: { value: number; until: Date } | null;
 }
 
-/** The threshold of one part of the week, and where it comes from. */
-export interface Threshold {
-  value: number;
-  /** The file's threshold, which comes back at `until`. */
-  base: number;
-  /** When a threshold from Slack ends, or null when the file's is in force. */
-  until: Date | null;
+/** What Chris changed in Slack, as it is stored on top of the file (DEC-084). */
+interface ThresholdChanges {
+  /** `base` is the file's threshold when Chris changed it. A new one in the file ends the change, because it is the newer word. */
+  standard: Partial<Record<WeekPart, { value: number; base: number; set_at: string }>>;
+  temporary: { value: number; until: string; set_at: string } | null;
 }
-export type Thresholds = Record<WeekPart, Threshold>;
 
-const OVERRIDES = 'threshold_overrides';
-/** Longer changes belong in the settings file, where they can be read and taken back. */
+const CHANGES = 'threshold_changes';
+/** What should hold for longer is a standard threshold. */
 const MAX_DAYS = 30;
 const HOUR_MS = 3_600_000;
 
-/** Why a threshold from Slack cannot be used, or null. */
-export function thresholdProblem(value: number, days: number): string | null {
-  if (!Number.isInteger(value) || value < 1 || value > 100) return 'The threshold is a whole number from 1 to 100.';
-  if (!Number.isInteger(days) || days < 1 || days > MAX_DAYS) return `The days are a whole number from 1 to ${MAX_DAYS}. A lasting change goes into the settings file.`;
-  return null;
+const wholeUpTo = (value: number, max: number): boolean => Number.isInteger(value) && value >= 1 && value <= max;
+
+/** Why a match threshold cannot be used, or null. */
+export const thresholdProblem = (value: number): string | null => (wholeUpTo(value, 100) ? null : 'The threshold is a whole number from 1 to 100.');
+
+/** Why a temporary threshold cannot hold for so many days, or null. */
+export const daysProblem = (days: number): string | null =>
+  wholeUpTo(days, MAX_DAYS) ? null : `The days are a whole number from 1 to ${MAX_DAYS}. For longer, change the standard thresholds.`;
+
+function refuse(problem: string | null): void {
+  if (problem) throw new Error(problem);
 }
 
-/** The first full hour from `from` on for which `holds`, or `from` itself when it does. */
-function firstHour(from: number, holds: (at: Date) => boolean): number {
-  let at = from;
-  while (!holds(new Date(at))) at = Math.floor(at / HOUR_MS) * HOUR_MS + HOUR_MS;
-  return at;
-}
-
-/**
- * When a threshold set at `from` for `days` goes back. The days count from when it first applies, so that one for the
- * weekend that is set on a Tuesday still covers the weekend. At night it waits for the end of the quiet hours, so that
- * Chris hears of it.
- */
-export function revertAt(s: Settings, part: WeekPart, from: Date, days: number): Date {
-  const start = firstHour(from.getTime(), (at) => weekPart(s, at) === part);
-  return new Date(firstHour(start + days * 86_400_000, (at) => !isQuiet(s, at)));
+/** When a temporary threshold set at `from` ends. At night it waits for the end of the quiet hours, so that Chris hears of it. */
+export function revertAt(s: Settings, from: Date, days: number): Date {
+  let at = from.getTime() + days * 24 * HOUR_MS;
+  while (isQuiet(s, new Date(at))) at = Math.floor(at / HOUR_MS) * HOUR_MS + HOUR_MS;
+  return new Date(at);
 }
 
 const thresholdOf = (s: Settings, part: WeekPart): number => (part === 'weekend' ? s.weekend : s.policy).apply_threshold;
-const withThreshold = (s: Settings, part: WeekPart, apply_threshold: number): Settings =>
-  part === 'weekend' ? { ...s, weekend: { ...s.weekend, apply_threshold } } : { ...s, policy: { ...s.policy, apply_threshold } };
 
 /** Settings from the private repository. Each change becomes a version, so a result can be traced to the numbers behind it. */
 export class SettingsStore {
+  /** The settings in force: the file's, with the match thresholds as Chris changed them in Slack. */
   current!: Settings;
   version = 0;
   private readonly sql: Sql;
-  /** The settings as the file has them. */
   private fromFile!: Settings;
-  /** What Chris set in Slack. */
-  private overrides: Partial<Record<WeekPart, ThresholdOverride>> = {};
+  private changes: ThresholdChanges = { standard: {}, temporary: null };
 
   constructor(sql: Sql) {
     this.sql = sql;
@@ -249,71 +238,75 @@ export class SettingsStore {
   /** Reads the file and returns whether it changed. A file with a mistake throws and leaves the current settings in use. */
   async load(privateDir: string): Promise<boolean> {
     this.fromFile = readYaml(join(privateDir, 'config/settings.yaml'), SettingsSchema);
-    this.overrides = (await getValue<typeof this.overrides>(this.sql, OVERRIDES)) ?? {};
+    this.changes = (await getValue<ThresholdChanges>(this.sql, CHANGES)) ?? this.changes;
+    const standard = { ...this.changes.standard };
+    const outdated = WEEK_PARTS.filter((part) => standard[part] && standard[part].base !== thresholdOf(this.fromFile, part));
+    if (outdated.length > 0) {
+      for (const part of outdated) delete standard[part];
+      log('threshold_change_ended', { reason: 'the settings file has a new threshold', parts: outdated });
+      await this.saveChanges({ standard });
+    }
     return this.apply('file', 'Read from config/settings.yaml');
   }
 
   thresholds(): Thresholds {
-    const of = (part: WeekPart): Threshold => {
-      const override = this.overrides[part];
-      return { value: thresholdOf(this.current, part), base: thresholdOf(this.fromFile, part), until: override ? new Date(override.until) : null };
-    };
-    return { weekday: of('weekday'), weekend: of('weekend') };
+    const { standard, temporary } = this.changes;
+    const of = (part: WeekPart): number => standard[part]?.value ?? thresholdOf(this.fromFile, part);
+    return { standard: { weekday: of('weekday'), weekend: of('weekend') }, temporary: temporary && { value: temporary.value, until: new Date(temporary.until) } };
   }
 
-  /**
-   * Chris's threshold from Slack for these parts of the week, for `days` or the days of the settings; null, or the file's
-   * own, goes back to the file's. The other part stays as it is. Throws what is wrong with it.
-   */
-  async setThreshold(parts: readonly WeekPart[], value: number | null, days: number | null = null, now = new Date()): Promise<Thresholds> {
+  /** Chris's threshold for every day of the week, for `days` or the days of the settings; null ends it. Throws what is wrong with it. */
+  async setTemporaryThreshold(value: number | null, days: number | null = null, now = new Date()): Promise<Thresholds> {
     const held = days ?? this.fromFile.policy.apply_threshold_revert_days;
-    const overrides = { ...this.overrides };
-    for (const part of parts) {
-      const base = thresholdOf(this.fromFile, part);
-      delete overrides[part];
-      if (value === null || value === base) continue;
-      const problem = thresholdProblem(value, held);
-      if (problem) throw new Error(problem);
-      overrides[part] = { value, base, until: revertAt(this.fromFile, part, now, held).toISOString(), set_at: now.toISOString() };
+    if (value === null) await this.saveChanges({ temporary: null });
+    else {
+      refuse(thresholdProblem(value) ?? daysProblem(held));
+      await this.saveChanges({ temporary: { value, until: revertAt(this.fromFile, now, held).toISOString(), set_at: now.toISOString() } });
     }
-    await this.saveOverrides(overrides);
-    await this.apply('slack', value === null ? `Chris set the ${parts.join(' and ')} threshold back in Slack` : `Chris set the ${parts.join(' and ')} threshold to ${value} in Slack, for ${held} days`);
+    await this.apply('slack', value === null ? 'Chris ended the temporary threshold in Slack' : `Chris set a temporary threshold of ${value} in Slack, for ${held} days`);
     return this.thresholds();
   }
 
-  /** Ends the thresholds from Slack whose time is up, and returns the parts of the week they were for. */
-  async expireThresholds(now = Date.now()): Promise<WeekPart[]> {
-    const ended = this.endOverrides(({ until }) => Date.parse(until) <= now);
-    if (ended.length === 0) return ended;
-    await this.saveOverrides(this.overrides);
-    await this.apply('expiry', `The ${ended.join(' and ')} threshold from Slack ran out`);
-    return ended;
+  /** Chris's standard thresholds from Slack, until Chris or the file changes them. A part that is missing or null stays as it is. Throws what is wrong with one. */
+  async setStandardThresholds(values: Partial<Record<WeekPart, number | null>>, now = new Date()): Promise<Thresholds> {
+    const standard = { ...this.changes.standard };
+    for (const part of WEEK_PARTS) {
+      const value = values[part] ?? null;
+      if (value === null) continue;
+      refuse(thresholdProblem(value));
+      const base = thresholdOf(this.fromFile, part);
+      if (value === base) delete standard[part];
+      else standard[part] = { value, base, set_at: now.toISOString() };
+    }
+    await this.saveChanges({ standard });
+    await this.apply('slack', 'Chris changed the standard thresholds in Slack');
+    return this.thresholds();
   }
 
-  /** Drops what Chris set in Slack where `ends`, and returns for which parts of the week. The caller saves the rest. */
-  private endOverrides(ends: (override: ThresholdOverride, part: WeekPart) => boolean): WeekPart[] {
-    const ended = WEEK_PARTS.filter((part) => this.overrides[part] && ends(this.overrides[part], part));
-    this.overrides = Object.fromEntries(Object.entries(this.overrides).filter(([part]) => !ended.includes(part as WeekPart)));
-    return ended;
+  /** Ends the temporary threshold when its time is up, and returns whether it did. */
+  async expireTemporaryThreshold(now = Date.now()): Promise<boolean> {
+    const { temporary } = this.changes;
+    if (!temporary || Date.parse(temporary.until) > now) return false;
+    await this.saveChanges({ temporary: null });
+    await this.apply('expiry', 'The temporary threshold ran out');
+    return true;
   }
 
-  private async saveOverrides(overrides: typeof this.overrides): Promise<void> {
-    this.overrides = overrides;
-    await setValue(this.sql, OVERRIDES, overrides);
+  private async saveChanges(changed: Partial<ThresholdChanges>): Promise<void> {
+    const changes = { ...this.changes, ...changed };
+    await setValue(this.sql, CHANGES, changes);
+    this.changes = changes;
   }
 
   /** Makes the settings in force from the file and Chris's thresholds, and records them when they changed. */
   private async apply(by: 'file' | 'slack' | 'expiry', note: string): Promise<boolean> {
-    const outdated = this.endOverrides(({ base }, part) => base !== thresholdOf(this.fromFile, part));
-    if (outdated.length > 0) {
-      log('threshold_override_ended', { reason: 'the settings file has a new threshold', parts: outdated });
-      await this.saveOverrides(this.overrides);
-    }
-    let values = this.fromFile;
-    for (const part of WEEK_PARTS) {
-      const override = this.overrides[part];
-      if (override) values = withThreshold(values, part, override.value);
-    }
+    const { standard, temporary } = this.thresholds();
+    const { policy, weekend } = this.fromFile;
+    const values: Settings = {
+      ...this.fromFile,
+      policy: { ...policy, apply_threshold: temporary?.value ?? standard.weekday },
+      weekend: { ...weekend, apply_threshold: temporary?.value ?? standard.weekend },
+    };
     const [last] = await this.sql`select id, values from settings_version order by id desc limit 1`;
     const changed = !last || !isDeepStrictEqual(last.values, values);
     if (changed) {
