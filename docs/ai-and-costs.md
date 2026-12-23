@@ -49,7 +49,7 @@ The monthly budget is a setting. These are the measures that make it last, most 
 6. **Reuse the instructions.** Every rating needs the same long instructions. Claude can keep them ready for an hour, and reading them from there costs a fraction of sending them again. Each use starts the hour anew, so the service sends a tiny request before it runs out. That costs about a fortieth of storing the instructions again.
 7. **Short answers where nobody reads them.** What AI writes costs more than what it reads. For a job that fails, it leaves out the sections that only matter for a good one.
 8. **Stop work that is no longer wanted.** When the freelancer says something new, the running request is cancelled.
-9. **Less on weekends.** Fewer searches and a higher bar, because the freelancer answers later.
+9. **Less on weekends.** Fewer searches and a bar of its own, usually a higher one, because the freelancer answers later.
 
 ### The budget is enforced by code
 

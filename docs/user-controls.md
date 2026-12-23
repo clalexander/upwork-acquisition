@@ -36,7 +36,7 @@ These happen without asking: finding and rating jobs, skipping jobs that nobody 
 
 The service turns that into one of its allowed actions and says what it did.
 
-**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, with a *View* button to each message and a *Skip* button for each job there, how many job pages Upwork opened or refused in the last 24 hours, the jobs with their results and a button to assess a skipped one again, the last 24 hours as a chart, the newest proposals, and today's costs. Buttons there look for jobs right away, change the match threshold for some days, or pause and resume either new job suggestions alone or everything; the message about the stack has the same pause buttons.
+**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, with a *View* button to each message and a *Skip* button for each job there, how many job pages Upwork opened or refused in the last 24 hours, the jobs with their results and a button to assess a skipped one again, the last 24 hours as a chart, the newest proposals, and today's costs. Buttons there look for jobs right away, change the match threshold of weekdays or weekends for some days, or pause and resume either new job suggestions alone or everything; the message about the stack has the same pause buttons.
 
 **Summaries** come at set hours of the day, the later ones only when there is something to say.
 
@@ -66,7 +66,7 @@ The folder [`examples/private/`](../examples/private) has an invented version of
 | Stop automatic messages to clients | `messages.automatic_reply: none` in the settings |
 | Stop one automatic message | Tap any button on the message in Slack, or reply under it. The time when it would go out is shown there |
 | Let the service answer clients itself where it is safe | `messages.automatic_reply: answer`. An answer then needs proof from the register or from what the freelancer already said, and may not decide anything. With `away`, the service shows in Slack what it would have answered |
-| See more or fewer suggestions for a while | *Change the threshold* on the Home tab, `/upwork threshold 74 for 5 days`, or in plain words. It goes back to the one in the settings by itself after `policy.apply_threshold_revert_days`, or the days named, at most 30; *Back to* on Home or `/upwork threshold reset` ends it at once. A lasting change goes into the settings |
+| See more or fewer suggestions for a while | *Weekday threshold* or *Weekend threshold* on the Home tab, `/upwork threshold weekday 74 for 5 days`, `/upwork threshold weekend 80`, or in plain words. Each leaves the other as it is, and without either word the one of today changes. It goes back to the one in the settings by itself after `policy.apply_threshold_revert_days`, or the days named, at most 30, counted from the first day it applies to; *Back to* on Home or `/upwork threshold reset` ends it at once. A lasting change goes into the settings: `policy.apply_threshold` and `weekend.apply_threshold` |
 | Spend less on AI | Lower the monthly budget, or give a step a cheaper model |
 | Never see a client or a kind of job again | Exclude it when skipping, or `/upwork exclude` and a word |
 | Be left alone at night | Set the quiet hours. Clients who write then still get an away message, where that is switched on |

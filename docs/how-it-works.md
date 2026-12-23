@@ -86,7 +86,7 @@ The service looks at the clock, not at a counter, so it catches up by itself aft
 | A closer look at each recent proposal | about every hour | about every hour, less often when many are live |
 | Summary in Slack | at set hours | none |
 
-On weekends new jobs are looked for less often and need a higher score, because the freelancer answers later then.
+On weekends new jobs are looked for less often, because the freelancer answers later then. The score that a job needs is set separately for weekdays and weekends, and a job meets the one of the day it is rated on.
 
 Upwork allows a fixed number of reads a day, counted from midnight UTC. Looks at proposals grow with every proposal sent, so they keep to a pace: by any hour they may only have used the part of the day's reads that the hours so far are worth, and a night hour is worth less than an hour by day. Above the pace they wait, the newest proposals first, while client messages and the account go on. So the reads last until the reset, and the freelancer's afternoon has them too.
 
