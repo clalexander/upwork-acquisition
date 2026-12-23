@@ -42,7 +42,7 @@ The service turns that into one of its allowed actions and says what it did.
 
 ## Rules in files
 
-Everything that expresses how the freelancer wants to work is in files and not in the code. A change takes effect within half a minute, without a restart. A file with a mistake is reported, and the last good version stays in use.
+Everything that expresses how the freelancer wants to work is in files and not in the code. A change takes effect within half a minute, without a restart. A file with a mistake, such as a misspelled setting, is reported, and the last good version stays in use.
 
 | File | What it controls |
 | --- | --- |

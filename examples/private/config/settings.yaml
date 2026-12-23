@@ -40,7 +40,7 @@ policy:
   apply_threshold_revert_days: 3
   full_assessment_from:
     score: 60
-    ratings: { evidence: 2, commercial: 2, credibility: 2, arrangement: 2 }
+    ratings: { evidence: 2, commercial: 2, arrangement: 2 }
     sample: { one_in: 20, score: 55 }
   boost_threshold: 80
   review_threshold: 80

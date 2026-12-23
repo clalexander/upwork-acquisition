@@ -6,12 +6,13 @@ import { AUTOMATIC_MODES } from './policy/client-replies.ts';
 import { readYaml } from './private-file.ts';
 import { HOUR_MS } from './time.ts';
 
-const dayNight = z.object({ day: z.number().positive(), night: z.number().positive() });
-const step = z.object({ model: z.string(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']) });
+const dayNight = z.strictObject({ day: z.number().positive(), night: z.number().positive() });
+const step = z.strictObject({ model: z.string(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']) });
 
-export const SettingsSchema = z.object({
+/** Strict at every level, so that a misspelled setting is reported instead of ignored. */
+export const SettingsSchema = z.strictObject({
   timezone: z.string(),
-  policy: z.object({
+  policy: z.strictObject({
     rate_floor: z.number().positive(),
     /**
      * The hours behind a fixed price are a guess, so its effective rate counts against a job only below this share of the
@@ -24,7 +25,7 @@ export const SettingsSchema = z.object({
      * `new_max_jobs` jobs posted and outside `lower_rate_countries`. Such a country holds the rating at 3 unless the budget
      * pays the floor, and with payment not verified it skips the job.
      */
-    client: z.object({
+    client: z.strictObject({
       spend_multiple: z.number().positive(),
       /** Above 1, a client who has spent more may ask for a larger multiple of it. */
       history_exponent: z.number().positive(),
@@ -37,7 +38,7 @@ export const SettingsSchema = z.object({
      * to `short_points`, and a job worth less than `small_below` dollars up to `small_points`, the more the further below;
      * a posting that Claude finds generic costs `generic_points`.
      */
-    posting: z.object({
+    posting: z.strictObject({
       short_below_words: z.number().int().positive(),
       short_points: z.number().min(0),
       generic_points: z.number().min(0),
@@ -50,7 +51,7 @@ export const SettingsSchema = z.object({
     public_rate: z.number().positive(),
     minimum_hours: z.number().positive(),
     minimum_hours_at_public_rate: z.number().positive(),
-    weights: z.object({
+    weights: z.strictObject({
       evidence: z.number(),
       commercial: z.number(),
       credibility: z.number(),
@@ -59,7 +60,7 @@ export const SettingsSchema = z.object({
       arrangement: z.number(),
     }),
     /** The inverted logistic curve that rates competition and timing (`src/policy/competition.ts`). */
-    competition: z.object({
+    competition: z.strictObject({
       /** So many expected proposals alone, or so much age alone, halve the rating. */
       half_at_proposals: z.number().positive(),
       half_at_hours: z.number().positive(),
@@ -67,7 +68,7 @@ export const SettingsSchema = z.object({
       /** How long Chris usually needs from the message to a submitted proposal. */
       reply_minutes: z.number().min(0),
       /** How the number of proposals of an ordinary job grows, measured on the collected jobs. */
-      growth: z.object({
+      growth: z.strictObject({
         half_after_minutes: z.number().positive(),
         steepness: z.number().positive(),
         typical_proposals: z.number().positive(),
@@ -81,27 +82,27 @@ export const SettingsSchema = z.object({
     /** A temporary threshold from Slack ends after so many days, unless Chris names others (FR-052). */
     apply_threshold_revert_days: z.number().int().min(1).max(30).default(3),
     /** What the cheap first pass must find before the full assessment is worth its cost. */
-    full_assessment_from: z.object({
+    full_assessment_from: z.strictObject({
       score: z.number(),
-      ratings: z.object({ evidence: z.number(), commercial: z.number(), arrangement: z.number() }),
+      ratings: z.strictObject({ evidence: z.number(), commercial: z.number(), arrangement: z.number() }),
       /** One of so many jobs that just miss this, down to `score`, is assessed all the same, to see whether good ones get lost. */
-      sample: z.object({ one_in: z.number().int().positive(), score: z.number() }),
+      sample: z.strictObject({ one_in: z.number().int().positive(), score: z.number() }),
     }),
     boost_threshold: z.number(),
     review_threshold: z.number(),
     max_age_hours: z.number().positive(),
   }),
-  boost: z.object({
-    bands: z.array(z.object({ min_score: z.number(), multiplier: z.number(), cap: z.number() })).min(1),
+  boost: z.strictObject({
+    bands: z.array(z.strictObject({ min_score: z.number(), multiplier: z.number(), cap: z.number() })).min(1),
     interest_multipliers: z.array(z.number()).length(5),
-    budget: z.object({ remaining_connects: z.number(), planned_applications: z.number().positive() }).nullable(),
+    budget: z.strictObject({ remaining_connects: z.number(), planned_applications: z.number().positive() }).nullable(),
     reserve_applications: z.number().min(0),
     average_base_connects: z.number().positive(),
     /** A boost is only possible while the client was seen opening or answering proposals this recently. */
     client_active_within_hours: z.number().positive(),
     usd_per_connect: z.number().positive(),
   }),
-  upwork: z.object({
+  upwork: z.strictObject({
     max_calls_per_minute: z.number().int().positive(),
     background_calls_per_minute: z.number().int().positive(),
     detail_calls_per_minute: z.number().int().positive(),
@@ -109,7 +110,7 @@ export const SettingsSchema = z.object({
      * Where background work stops for the day, so that Upwork's own daily limits are never reached. Job pages count over the
      * last 24 hours, as Upwork counts them, and background work opens none for a day after a refusal (DEC-072).
      */
-    background_calls_per_day: z.object({ search: z.number().int().positive(), read: z.number().int().positive(), job_page: z.number().int().positive() }),
+    background_calls_per_day: z.strictObject({ search: z.number().int().positive(), read: z.number().int().positive(), job_page: z.number().int().positive() }),
     /**
      * Looks at proposals keep to the pace of the day, so that the reads of a day last until Upwork's reset: each hour adds
      * its part of the share, and a night hour counts this much of an hour by day (DEC-081).
@@ -117,15 +118,15 @@ export const SettingsSchema = z.object({
     night_pace: z.number().positive().max(1).default(0.33),
   }),
   /** Saturday and Sunday, with bounds of their own that no change for weekdays moves (DEC-083). Who they do not hold back: `jobPolicy`. */
-  weekend: z.object({
+  weekend: z.strictObject({
     /** New jobs are looked for so many times less often. */
     slower: z.number().min(1),
     /** In place of `policy.apply_threshold`. */
     apply_threshold: z.number(),
     /** In place of the two scores of `policy.full_assessment_from`. Its bounds for single ratings hold on every day. */
-    full_assessment_from: z.object({ score: z.number(), sample_score: z.number() }),
+    full_assessment_from: z.strictObject({ score: z.number(), sample_score: z.number() }),
   }),
-  schedule: z.object({
+  schedule: z.strictObject({
     day_start_hour: z.number().int().min(0).max(23),
     night_start_hour: z.number().int().min(0).max(23),
     feed_minutes: dayNight,
@@ -136,7 +137,7 @@ export const SettingsSchema = z.object({
     messages_minutes: dayNight,
   }),
   /** How often submitted proposals are looked at. Upwork refreshes its client-activity numbers every half hour. */
-  monitor: z.object({
+  monitor: z.strictObject({
     fresh_days: z.number().positive(),
     fresh_minutes: z.number().positive(),
     older_minutes: z.number().positive(),
@@ -145,7 +146,7 @@ export const SettingsSchema = z.object({
     looks_per_day: z.number().positive(),
   }),
   /** Messages of clients on Upwork. */
-  messages: z.object({
+  messages: z.strictObject({
     /** Chris first gets this long to answer on Upwork, before an urgent message is brought to Slack. */
     unanswered_minutes: z.number().min(0),
     /** An older message is left alone, for example after the service was off for days. */
@@ -155,10 +156,10 @@ export const SettingsSchema = z.object({
     automatic_after_minutes: z.number().positive(),
   }),
   /** Searches of the whole marketplace, newest first. `params` go to Upwork as they are. A quiet category can be read less often than every turn. */
-  market_searches: z.array(z.object({ name: z.string().min(1), every_minutes: z.number().positive().optional(), params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) })),
+  market_searches: z.array(z.strictObject({ name: z.string().min(1), every_minutes: z.number().positive().optional(), params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) })),
   /** One title per turn, in rotation. */
   search_titles: z.array(z.string().min(1)).min(1),
-  slack: z.object({
+  slack: z.strictObject({
     quiet_start_hour: z.number().int().min(0).max(23),
     quiet_end_hour: z.number().int().min(0).max(23),
     /** When the summary of what waits for Chris is sent. The last one of a day is left out when there is nothing to say. */
@@ -166,12 +167,12 @@ export const SettingsSchema = z.object({
     /** A review of the suggested jobs ends after so long without a reaction from Chris; new jobs then start a new one (FR-051). */
     review_timeout_minutes: z.number().positive().default(30),
   }),
-  claude: z.object({
+  claude: z.strictObject({
     /** For a calendar month. How much of it one day may use is worked out from what is left. */
     monthly_budget_usd: z.number().positive(),
     /** A date such as 2026-12-15 on which work may use all that is left of the month. */
     no_daily_limit_on: z.iso.date().optional(),
-    steps: z.object({ triage: step, quick_assess: step, assess: step, draft: step, review: step, revise: step, advise: step, reply: step, command: step }),
+    steps: z.strictObject({ triage: step, quick_assess: step, assess: step, draft: step, review: step, revise: step, advise: step, reply: step, command: step }),
   }),
 });
 
