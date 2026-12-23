@@ -6,7 +6,7 @@
 | --- | --- |
 | **Workflow** | A part of the work that runs on its own. There are four, and each can be paused without stopping the others |
 | **Step** | One small piece of a workflow, such as "rate this job". It takes one waiting item, does its work, and saves the result before the next step starts |
-| **Match score** | A number from 0 to 100 for how well a job fits. AI rates the areas, code does the math |
+| **Match score** | A whole number from 0 to 100, rounded down, for how well a job fits. AI rates the areas, code does the math |
 | **Evidence register** | The list of what the freelancer has really done, with what may and may not be claimed about each entry |
 | **Strategy** | A written way to approach a kind of job: when it applies, how to open, how to price. The service chooses among them and never makes up its own |
 | **Card** | The one Slack message that belongs to a job. It always shows the current state and asks one question at a time |
