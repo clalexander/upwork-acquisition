@@ -3,8 +3,9 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { BetaRunnableTool } from '@anthropic-ai/sdk/lib/tools/BetaRunnableTool';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import type { z } from 'zod';
-import { errorText, log, type Sql } from '../db.ts';
+import { log, type Sql } from '../db.ts';
 import { localTime, type SettingsStore } from '../settings.ts';
+import { errorText } from '../text.ts';
 import { daysLeftInMonth, todaysLimit, type Spending } from './budget.ts';
 import { LoggedError, type CallTrace, type IssueLog } from './issues.ts';
 

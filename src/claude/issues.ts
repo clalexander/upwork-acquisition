@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { errorText, log, type Sql } from '../db.ts';
+import { log, type Sql } from '../db.ts';
+import { errorText } from '../text.ts';
 import type { StepName } from './gateway.ts';
 
 export type IssueType =

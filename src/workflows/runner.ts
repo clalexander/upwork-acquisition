@@ -1,4 +1,5 @@
-import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
+import { getValue, log, setValue, type Sql } from '../db.ts';
+import { errorText } from '../text.ts';
 
 /** Independent workflows. They share the database, never call each other, and can be paused one by one. */
 export const WORKFLOWS = ['discovery', 'analysis', 'proposals', 'messages'] as const;

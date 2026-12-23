@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { nearLimit } from './claude/budget.ts';
 import { ClaudeGateway } from './claude/gateway.ts';
 import { IssueLog } from './claude/issues.ts';
-import { connect, errorText, getValue, log, migrate, setValue } from './db.ts';
+import { connect, getValue, log, migrate, setValue } from './db.ts';
 import { fingerprint, PolicyLibrary } from './policy/library.ts';
 import { pagesRefusedSince, refusalText } from './report.ts';
 import { forgetUpworkData } from './retention.ts';
@@ -10,6 +10,7 @@ import { isQuiet, localTime, minutesBetween, SettingsStore } from './settings.ts
 import { SlackInterface } from './slack/app.ts';
 import { Store } from './store.ts';
 import { SubmissionService } from './submission.ts';
+import { errorText } from './text.ts';
 import { UpworkError, UpworkGateway } from './upwork/gateway.ts';
 import { LaneGate } from './upwork/lanes.ts';
 import { jobPages } from './upwork/quota.ts';

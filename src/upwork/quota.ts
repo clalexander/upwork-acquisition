@@ -1,5 +1,6 @@
 import type { Sql } from '../db.ts';
 import { isDay, type Settings } from '../settings.ts';
+import { DAY_MS, HOUR_MS } from '../time.ts';
 
 /**
  * What Upwork counts for each user, from midnight UTC on: 750 searches and 750 other reads a day (help center article
@@ -10,8 +11,6 @@ export const CALL_GROUPS = ['search', 'read', 'job_page'] as const;
 export type CallGroup = (typeof CALL_GROUPS)[number];
 export type DailyCalls = Record<CallGroup, number>;
 
-const DAY_MS = 86_400_000;
-const HOUR_MS = 3_600_000;
 
 export function callGroup(tool: string, action: string): CallGroup | null {
   if (tool === 'find_jobs') return action === 'get' ? 'job_page' : 'search';

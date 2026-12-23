@@ -10,6 +10,7 @@ import type { Settings } from '../settings.ts';
 import type { ApplicationRow, AssessmentRow, DraftRow, JobRow, PreviewRow, Stage } from '../store.ts';
 import { RETRY_AFTER_MS, termsOf } from '../submission.ts';
 import { usd } from '../text.ts';
+import { HOUR_MS } from '../time.ts';
 import { PROPOSALS_URL, stripTags, TIER_FLOORS, type ProposalState } from '../upwork/parse.ts';
 import type { ReviewPeek } from '../workflows/review.ts';
 import { TIMING_LABELS } from './card-form.ts';
@@ -88,7 +89,7 @@ export function jobFacts(job: JobRow, settings: Settings, assessment: Assessment
   if (job.invitation_uid) row.push(['Invited', 'purple']);
   if (job.contract_type) row.push([job.contract_type === 'hourly' ? 'Hourly' : 'Fixed price', 'blue']);
   if (job.published_at) {
-    const hours = (Date.now() - job.published_at.getTime()) / 3_600_000;
+    const hours = (Date.now() - job.published_at.getTime()) / HOUR_MS;
     row.push([`Posted ${ago(job.published_at)}`, hours < 3 ? 'green' : hours < 24 ? 'yellow' : 'gray']);
   }
   const { text, color } = competition(job);

@@ -1,7 +1,9 @@
-import { errorText, log } from '../db.ts';
+import { log } from '../db.ts';
 import type { BoostTiming } from '../policy/strategy.ts';
 import type { Draft } from '../claude/schemas.ts';
-import { REQUESTED_PRIORITY, type JobRow, type Move, type Stage, type Store } from '../store.ts';
+import { REQUESTED_PRIORITY } from '../policy/attention.ts';
+import type { JobRow, Move, Stage, Store } from '../store.ts';
+import { errorText } from '../text.ts';
 import { parseRow } from '../upwork/parse.ts';
 import type { JobWork } from './job-work.ts';
 import type { Notifier } from './notifier.ts';

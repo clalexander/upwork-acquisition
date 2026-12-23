@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { auth } from '@modelcontextprotocol/sdk/client/auth.js';
+import { errorText } from '../text.ts';
 import { FileOAuthProvider, REDIRECT_PORT, UPWORK_MCP_URL } from './oauth.ts';
 
 const file = resolve(process.env.DATA_DIR ?? 'data', 'upwork-auth.json');
@@ -37,7 +38,7 @@ try {
   const t = provider.read().tokens;
   console.log('Token expires_in:', t?.expires_in, '| refresh token:', Boolean(t?.refresh_token), '| scope:', t?.scope);
 } catch (error) {
-  console.error('Sign-in failed:', error instanceof Error ? error.message : error);
+  console.error('Sign-in failed:', errorText(error));
   process.exitCode = 1;
 } finally {
   server.close();

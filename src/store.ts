@@ -4,7 +4,7 @@ import type { Assessment, Draft, Review } from './claude/schemas.ts';
 import { getValue, setValue, type Sql } from './db.ts';
 import { ClientMessages } from './client-messages.ts';
 import { MessageLog, newsKey } from './messages.ts';
-import { jobStep, type NewsPlace, type Purpose } from './policy/attention.ts';
+import { isRequested, jobStep, REQUESTED_PRIORITY, type NewsPlace, type Purpose } from './policy/attention.ts';
 import { activeSince, boostState, type BoostCase, type BoostRefusal, type BoostState, type ProposalEvent, type ProposalEventType } from './policy/proposals.ts';
 import type { BoostTiming, Strategy } from './policy/strategy.ts';
 import { lateBoostLimit, type LiveBoost } from './policy/money.ts';
@@ -22,11 +22,6 @@ export const QUEUED_STAGES = ['triage_queued', 'detail_queued', 'assess_queued',
 
 /** Stages in which a step of the analysis works on a job, or is about to. */
 export const WORK_STAGES = ['detail_queued', 'assess_queued', 'draft_queued', 'revise_queued'] as const satisfies Stage[];
-
-/** Jobs Chris asked for, or was invited to, skip the age limit and go first. */
-export const REQUESTED_PRIORITY = 100;
-/** Chris asked for this job or answered something about it, or a client invited them. */
-export const isRequested = (job: Pick<JobRow, 'priority'>): boolean => job.priority >= REQUESTED_PRIORITY;
 
 /** A job that would be news to Chris: nobody asked for it, no client invited them, and no card shows it yet. */
 export const isNewSuggestion = (job: Pick<JobRow, 'priority' | 'notified_at'>): boolean => !isRequested(job) && !job.notified_at;

@@ -1,11 +1,12 @@
 import type { Settings } from '../settings.ts';
 import type { AssessmentRow, DraftRow, JobRow } from '../store.ts';
+import { HOUR_MS } from '../time.ts';
 import type { CardData } from './job-card.ts';
 
 const SAMPLE_ID = 'sample';
 export const isSample = (value: unknown): boolean => value === SAMPLE_ID;
 
-const hoursAgo = (n: number) => new Date(Date.now() - n * 3_600_000);
+const hoursAgo = (n: number) => new Date(Date.now() - n * HOUR_MS);
 
 /** An invented job that fills every part of the card. None of it comes from Upwork, and nothing can be sent with it. */
 export function sampleCard(settings: Settings): CardData & { assessment: AssessmentRow; draft: DraftRow } {

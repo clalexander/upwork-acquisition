@@ -1,5 +1,5 @@
 import { nearLimit, type Spending } from '../claude/budget.ts';
-import { callsText, JOB_LISTS, pagesRefusedSince, pagesText, pausedText, refusalText, type Funnel, type JobList, type Outstanding, type Period, type ServiceState, type SourceState } from '../report.ts';
+import { callsText, JOB_LISTS, pagesRefusedSince, pagesText, pausedText, refusalText, type Funnel, type JobList, type Outstanding, type Period, type ServiceState } from '../report.ts';
 import { isNewSuggestion, type ApplicationRow, type JobRow, type Stage } from '../store.ts';
 import type { ProposalState } from '../upwork/parse.ts';
 import { usd } from '../text.ts';

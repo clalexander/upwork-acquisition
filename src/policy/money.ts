@@ -54,7 +54,6 @@ export function lateBoostLimit(
 /** The auction as an official preview shows it. */
 export interface LiveBoost {
   available: boolean;
-  recommendation?: string;
   recommended_connects?: number;
   max_boost_connects?: number;
 }

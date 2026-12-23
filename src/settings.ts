@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { getValue, log, setValue, type Sql } from './db.ts';
 import { AUTOMATIC_MODES } from './policy/client-replies.ts';
 import { readYaml } from './private-file.ts';
+import { HOUR_MS } from './time.ts';
 
 const dayNight = z.object({ day: z.number().positive(), night: z.number().positive() });
 const step = z.object({ model: z.string(), effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']) });
@@ -198,7 +199,6 @@ interface ThresholdChanges {
 const CHANGES = 'threshold_changes';
 /** What should hold for longer is a standard threshold. */
 const MAX_DAYS = 30;
-const HOUR_MS = 3_600_000;
 
 const wholeUpTo = (value: number, max: number): boolean => Number.isInteger(value) && value >= 1 && value <= max;
 

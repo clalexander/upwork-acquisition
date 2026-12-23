@@ -3,11 +3,13 @@ import { LoggedError } from '../claude/issues.ts';
 import { trusted, untrusted } from '../claude/prompt.ts';
 import { ClientReplySchema, type ClientReply } from '../claude/schemas.ts';
 import { isAutomatic, type ClientMessageRow, type ClientMessageStatus, type ReplyType } from '../client-messages.ts';
-import { errorText, getValue, log, setValue } from '../db.ts';
+import { getValue, log, setValue } from '../db.ts';
 import { automaticPlan, automaticReplies, automaticText, isDisclosed } from '../policy/client-replies.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import { isQuiet, localTime, type SettingsStore } from '../settings.ts';
 import type { Store } from '../store.ts';
+import { errorText } from '../text.ts';
+import { HOUR_MS } from '../time.ts';
 import { UpworkError, type UpworkGateway } from '../upwork/gateway.ts';
 import { parseRoomMessages, parseRooms, type Room, type RoomMessage } from '../upwork/parse.ts';
 import type { Notifier } from './notifier.ts';
@@ -48,7 +50,7 @@ export class Conversations {
     const { sql } = this.store;
     const rooms = parseRooms(await this.upwork.call('account', 'get_messages', 'list_rooms', { limit: ROOMS }));
     const before = (await getValue<Record<string, string>>(sql, 'rooms_seen')) ?? {};
-    const oldest = Date.now() - this.settings.current.messages.max_age_hours * 3_600_000;
+    const oldest = Date.now() - this.settings.current.messages.max_age_hours * HOUR_MS;
     const seen = Object.fromEntries(rooms.filter((r) => before[r.id]).map((r) => [r.id, before[r.id]]));
     for (const room of rooms) {
       if (seen[room.id] === room.mark) continue;

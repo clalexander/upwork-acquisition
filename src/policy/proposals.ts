@@ -1,4 +1,5 @@
 import type { Settings } from '../settings.ts';
+import { DAY_MS, HOUR_MS } from '../time.ts';
 import type { ProposalState } from '../upwork/parse.ts';
 
 /** Statuses as Upwork labels them. Live proposals can still lead to work; only submitted ones can be boosted. */
@@ -59,7 +60,7 @@ export function activeSince(looks: { state: ProposalState; observed_at: Date }[]
 }
 
 /** Upwork closes the auction seven days after the job is posted, or at the first hire. */
-const AUCTION_MS = 7 * 86_400_000;
+const AUCTION_MS = 7 * DAY_MS;
 export const auctionEnd = (postedAt: Date): Date => new Date(postedAt.getTime() + AUCTION_MS);
 
 /** Why Upwork refused a boost. The bids are the only place where the price of a top slot shows. */
@@ -118,7 +119,7 @@ export function boostClosed(p: BoostCase, state: ProposalState, now = Date.now()
  */
 export function boostWaits(p: Pick<BoostCase, 'active_since'>, activeHours: number, now = Date.now()): string | null {
   if (!p.active_since) return 'I have not seen this client open or answer a proposal since you applied';
-  return now - p.active_since.getTime() > activeHours * 3_600_000 ? `the client has not opened or answered a proposal in the last ${activeHours} hours` : null;
+  return now - p.active_since.getTime() > activeHours * HOUR_MS ? `the client has not opened or answered a proposal in the last ${activeHours} hours` : null;
 }
 
 /** Bids rarely fall, so the last price Upwork named counts until Chris looks again. */
@@ -140,6 +141,6 @@ export function boostState(p: BoostCase, state: ProposalState | null, limit: num
  */
 export function nextLook(submittedAt: Date | null, monitor: Settings['monitor'], fresh: number, now = Date.now()): Date {
   const age = submittedAt ? now - submittedAt.getTime() : Infinity;
-  if (age > monitor.fresh_days * 86_400_000) return new Date(now + monitor.older_minutes * 60_000);
+  if (age > monitor.fresh_days * DAY_MS) return new Date(now + monitor.older_minutes * 60_000);
   return new Date(now + Math.max(monitor.fresh_minutes, (fresh * 1440) / monitor.looks_per_day) * 60_000);
 }

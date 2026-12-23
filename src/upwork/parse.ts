@@ -1,3 +1,5 @@
+import type { Json } from './gateway.ts';
+
 // Turns Upwork's loosely formatted job rows into one shape. Unknown values stay null.
 
 export const PROPOSALS_TIERS = ['fewer_than_5', '5_to_10', '10_to_15', '15_to_20', '20_to_50', '50_plus'] as const;
@@ -31,7 +33,6 @@ export interface JobSummary {
   };
 }
 
-type Json = Record<string, any>;
 
 export function stripTags(text: unknown): string {
   return String(text ?? '')

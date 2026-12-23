@@ -2,9 +2,10 @@ import type { Spending } from './claude/budget.ts';
 import type { ClaudeGateway } from './claude/gateway.ts';
 import type { Sql } from './db.ts';
 import { roomKey } from './messages.ts';
-import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, type Urgency } from './policy/attention.ts';
+import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, REQUESTED_PRIORITY, type Urgency } from './policy/attention.ts';
 import { minutesBetween, type Settings, type SettingsStore, type Thresholds } from './settings.ts';
-import { newSuggestion, QUEUED_STAGES, REQUESTED_PRIORITY, type ApplicationRow, type JobRow, type Store } from './store.ts';
+import { newSuggestion, QUEUED_STAGES, type ApplicationRow, type JobRow, type Store } from './store.ts';
+import { HOUR_MS } from './time.ts';
 import { jobUrl, PROPOSALS_URL, roomUrl, type ProposalState } from './upwork/parse.ts';
 import { callsToday, hourWeights, jobPages, pacedShare, PAUSE_AFTER_REFUSAL_MS, type DailyCalls, type JobPages } from './upwork/quota.ts';
 import { pausedNow, pauseLevel, SOURCES, type Pausable, type Source } from './workflows/runner.ts';
@@ -238,8 +239,7 @@ export interface Period {
 
 /** The last 24 hours in steps of two, oldest first, each with what became of the jobs found in it. */
 export async function periods(sql: Sql): Promise<Period[]> {
-  const HOUR = 3_600_000;
-  const start = (Math.floor(Date.now() / HOUR) - 23) * HOUR;
+  const start = (Math.floor(Date.now() / HOUR_MS) - 23) * HOUR_MS;
   const rows = await sql`
     select floor(extract(epoch from first_seen_at - ${new Date(start)}::timestamptz) / 7200)::int as step, count(*)::int as found,
       count(*) filter (where exists (select 1 from assessment a where a.job_id = job.id))::int as assessed,
@@ -247,7 +247,7 @@ export async function periods(sql: Sql): Promise<Period[]> {
     from job where first_seen_at >= ${new Date(start)} and sources <> '{proposal}' group by 1`;
   return Array.from({ length: 12 }, (_, step) => {
     const row = rows.find((r) => r.step === step);
-    return { start: new Date(start + 2 * step * HOUR), found: row?.found ?? 0, assessed: row?.assessed ?? 0, sent: row?.sent ?? 0 };
+    return { start: new Date(start + 2 * step * HOUR_MS), found: row?.found ?? 0, assessed: row?.assessed ?? 0, sent: row?.sent ?? 0 };
   });
 }
 

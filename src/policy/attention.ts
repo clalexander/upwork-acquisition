@@ -1,5 +1,6 @@
 import type { Settings } from '../settings.ts';
 import type { AssessmentRow, DraftRow, JobRow } from '../store.ts';
+import { HOUR_MS } from '../time.ts';
 
 /** `now`: worth less with every hour. `decide`: needs Chris, in their own time. `info`: nothing to do. */
 export type Urgency = 'now' | 'decide' | 'info';
@@ -26,6 +27,11 @@ export const PURPOSE_ASKS: Record<Purpose, Ask> = {
   stop_following: { title: 'This one is over', urgency: 'info', icon: '🏁' },
   wait: { title: 'News, nothing to do', urgency: 'info', icon: '👀' },
 };
+
+/** Jobs Chris asked for, or was invited to, skip the age limit and go first. */
+export const REQUESTED_PRIORITY = 100;
+/** Chris asked for this job or answered something about it, or a client invited them. */
+export const isRequested = (job: Pick<JobRow, 'priority'>): boolean => job.priority >= REQUESTED_PRIORITY;
 
 /** The step a job is at for Chris: first decide whether to apply, then check what Upwork would send. */
 export type JobAsk = 'apply' | 'answer' | 'write' | 'skip' | 'submit' | 'send_by_hand' | 'set_aside' | 'reply';
@@ -62,9 +68,8 @@ export function jobStep(
 
 export const jobAsk = (step: JobAsk, urgency: Urgency): Ask => ({ title: JOB_TITLES[step], urgency: step === 'skip' || step === 'set_aside' ? 'decide' : step === 'submit' || step === 'send_by_hand' ? 'now' : urgency });
 
-const HOUR = 3_600_000;
-const FRESH_MS = HOUR;
-const STRONG_FRESH_MS = 3 * HOUR;
+const FRESH_MS = HOUR_MS;
+const STRONG_FRESH_MS = 3 * HOUR_MS;
 const FEW_PROPOSALS = 10;
 
 /**

@@ -3,9 +3,7 @@ import type { Lane } from './lanes.ts';
 const READS: Record<string, readonly string[]> = {
   find_jobs: ['search', 'get', 'smart_search'],
   get_freelancer_dashboard: ['check'],
-  list_freelancer_proposals: ['list', 'invitations', 'get', 'list_highlights'],
-  get_profile: ['get', 'list_highlights'],
-  get_rate_insights: ['get'],
+  list_freelancer_proposals: ['list', 'invitations', 'get'],
   get_messages: ['list_rooms', 'list_messages'],
   search_help_center: ['search'],
 };

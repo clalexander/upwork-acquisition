@@ -2,23 +2,24 @@ import { AdviceSchema } from '../claude/schemas.ts';
 import { ClaudeUnavailableError, type ClaudeGateway } from '../claude/gateway.ts';
 import { LoggedError } from '../claude/issues.ts';
 import { trusted, untrusted } from '../claude/prompt.ts';
-import { errorText, getValue, log, setValue, type Sql } from '../db.ts';
+import { getValue, log, setValue, type Sql } from '../db.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import type { Purpose } from '../policy/attention.ts';
 import { boostPlan, lateBoostLimit } from '../policy/money.ts';
 import { boostState, clientIsActive, detectEvents, LIVE, nextLook } from '../policy/proposals.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
 import type { ApplicationRow, JobRow, ProposalEventRow, Store } from '../store.ts';
-import { capitalized, cut } from '../text.ts';
+import { capitalized, cut, errorText } from '../text.ts';
+import { DAY_MS, HOUR_MS } from '../time.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
 import { parseDetail, parseProposal, type ProposalState } from '../upwork/parse.ts';
 import type { Notifier, ProposalNews } from './notifier.ts';
 
 const LISTED_STATUSES = ['Accepted', 'Activated', 'Offered', 'Hired', 'Declined'];
 const PAGE = 25;
-const DETAIL_FRESH_MS = 6 * 3_600_000;
+const DETAIL_FRESH_MS = 6 * HOUR_MS;
 /** Upwork asks not to open a refused job again and again, and each refusal also holds up the other job pages. */
-const REFUSED_MS = 12 * 3_600_000;
+const REFUSED_MS = 12 * HOUR_MS;
 const ADVICE_BATCH = 8;
 
 /** Follows submitted proposals, spots client activity, and suggests what to do about them. It never changes a proposal. */
@@ -106,7 +107,7 @@ export class Proposals {
       if (response.data?.vendorProposal) await this.store.saveApplication(response.data.vendorProposal);
       const [last] = await this.store.proposalStates(proposal_id);
       let job = await this.store.ensureMonitored(application.job_id, application.job_title);
-      const fresh = application.submitted_at !== null && Date.now() - application.submitted_at.getTime() < monitor.fresh_days * 86_400_000;
+      const fresh = application.submitted_at !== null && Date.now() - application.submitted_at.getTime() < monitor.fresh_days * DAY_MS;
       const active = clientIsActive(detectEvents(last?.state ?? null, parseProposal(response, job.detail)));
       if (fresh && (active || !job.detail)) job = await this.refreshed(job);
       const state = parseProposal(response, job.detail);

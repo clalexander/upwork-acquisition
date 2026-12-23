@@ -1,6 +1,7 @@
 import type { ClientReply } from '../claude/schemas.ts';
 import type { ClientMessageRow } from '../client-messages.ts';
 import type { Settings } from '../settings.ts';
+import { DAY_MS } from '../time.ts';
 import { missingParts, unknownLinks } from './draft-checks.ts';
 
 /** What may go out without Chris: an answer when it is safe, and an away message always. */
@@ -65,7 +66,7 @@ export function automaticReplies({ automatic }: Pick<ClientReply, 'automatic'>, 
 }
 
 /** A client gets one automatic message in this time at most. */
-const ONCE_PER_MS = 24 * 3_600_000;
+const ONCE_PER_MS = DAY_MS;
 
 /**
  * When something goes out without Chris, or why nothing does. At night Chris is not told, so the client waits as long as if

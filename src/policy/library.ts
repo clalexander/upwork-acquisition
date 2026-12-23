@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { readYaml } from '../private-file.ts';
+import { errorText } from '../text.ts';
 import { loadStrategies, type Strategy } from './strategy.ts';
 import { UPWORK_RULES } from './upwork-rules.ts';
 
@@ -91,7 +92,7 @@ export class PolicyLibrary {
       this.strategies = loadStrategies(this.dir);
       this.strategyProblem = null;
     } catch (error) {
-      this.strategyProblem = error instanceof Error ? error.message : String(error);
+      this.strategyProblem = errorText(error);
     }
   }
 

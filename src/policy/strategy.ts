@@ -3,13 +3,13 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { z } from 'zod';
+import { errorText } from '../text.ts';
 import { PROPOSALS_TIERS, type ProposalsTier } from '../upwork/parse.ts';
 
 export const CATEGORIES = [
   'aws', 'terraform', 'architecture', 'fractional_cto', 'saas_engineering', 'modernization', 'assessment', 'code_review',
   'security', 'identity', 'payments', 'integrations', 'ai_engineering', 'ai_stabilization', 'other',
 ] as const;
-export type Category = (typeof CATEGORIES)[number];
 
 /**
  * When Connects may be spent on a boost: not at all, or once the client is seen working through the proposals.
@@ -65,7 +65,7 @@ export function loadStrategies(privateDir: string): Strategy[] {
       if (`${strategy.id}.md` !== file) throw new Error(`id "${strategy.id}" does not match the file name`);
       strategies.push(strategy);
     } catch (error) {
-      problems.push(`${file}: ${error instanceof Error ? error.message : error}`);
+      problems.push(`${file}: ${errorText(error)}`);
     }
   }
   const active = strategies.filter((s) => s.status === 'active');

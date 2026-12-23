@@ -1,5 +1,6 @@
 import { headlineOf, type Ask, type Urgency } from '../policy/attention.ts';
 import { cut } from '../text.ts';
+import { HOUR_MS } from '../time.ts';
 
 /** Small builders for Slack's Block Kit, so cards read like an outline. */
 export type Block = Record<string, any>;
@@ -21,7 +22,7 @@ export function ago(d: Date, now = Date.now()): string {
 
 /** How long until then, for a label. */
 export function left(until: Date, now = Date.now()): string {
-  const hours = Math.max(0, (until.getTime() - now) / 3_600_000);
+  const hours = Math.max(0, (until.getTime() - now) / HOUR_MS);
   return hours < 1 ? 'less than an hour' : hours < 48 ? `${Math.floor(hours)} h` : `${Math.floor(hours / 24)} days`;
 }
 

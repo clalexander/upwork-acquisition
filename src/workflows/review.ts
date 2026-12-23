@@ -1,6 +1,7 @@
-import { errorText, getValue, log, setValue } from '../db.ts';
+import { getValue, log, setValue } from '../db.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
 import type { AssessmentRow, JobRow, Store } from '../store.ts';
+import { errorText } from '../text.ts';
 import type { Notifier } from './notifier.ts';
 import { pausedNow, type Pausable } from './runner.ts';
 

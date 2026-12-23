@@ -1,13 +1,14 @@
 import type bolt from '@slack/bolt';
 import type { MessageLog, MessageRow } from '../messages.ts';
 import { headlineOf, type Urgency } from '../policy/attention.ts';
+import { HOUR_MS } from '../time.ts';
 import { actions, button, context, escape, opening, section, type Block } from './kit.ts';
 
 type Client = InstanceType<typeof bolt.App>['client'];
 export type Sent = Pick<MessageRow, 'channel' | 'ts'>;
 
 /** A problem that was last seen longer ago than this counts as a new one. */
-const PROBLEM_OVER_MS = 6 * 3_600_000;
+const PROBLEM_OVER_MS = 6 * HOUR_MS;
 /** How often the log notes that a problem is still there. */
 const STILL_THERE_MS = 10 * 60_000;
 

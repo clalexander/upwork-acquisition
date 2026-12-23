@@ -5,10 +5,10 @@ import { boostPlan, lateBoostLimit, termProblems, type LiveBoost, type Terms } f
 import { boostRefusal, boostState, type BoostCase, type BoostRefusal } from './policy/proposals.ts';
 import type { Settings } from './settings.ts';
 import type { ApplicationRow, DraftRow, JobRow, Move, PreviewDetails, PreviewRow, PreviewStatus, Stage, SubmitFailure } from './store.ts';
-import { UpworkError } from './upwork/gateway.ts';
+import { errorText } from './text.ts';
+import { UpworkError, type Json } from './upwork/gateway.ts';
 import { stripTags, type JobDetail, type ProposalState } from './upwork/parse.ts';
 
-type Json = Record<string, any>;
 
 /** For a proposal that was submitted so recently that nobody has looked at it yet. */
 const NOT_LOOKED_AT: Omit<ProposalState, 'status'> = {
@@ -105,7 +105,7 @@ export class SubmissionService {
   }
 
   async prepare(actorId: string, jobId: string): Promise<PrepareResult> {
-    const { store, upwork } = this.deps;
+    const { store } = this.deps;
     if (actorId !== this.deps.userId) return { type: 'blocked', reason: 'Only Chris can do this.' };
     await store.recordAction(actorId, 'prepare_preview', jobId);
     // Read before the draft, so that a change of the draft after this shows in the turn.
@@ -160,7 +160,7 @@ export class SubmissionService {
     try {
       return await upwork.gate.interactive(() => this.createPreview(jobId, draft, turn));
     } catch (error) {
-      if (!UNREADABLE.test(message(error))) return { type: 'blocked', reason: `Upwork refused: ${message(error)}` };
+      if (!UNREADABLE.test(errorText(error))) return { type: 'blocked', reason: `Upwork refused: ${errorText(error)}` };
       await store.patch(jobId, { is_private: true });
       return { type: 'blocked', reason: 'Upwork cannot read this job any more. The client has probably made it private, so that only invited freelancers can apply. Nothing was sent.' };
     }
@@ -294,8 +294,8 @@ export class SubmissionService {
         return this.ready(preview, { proposal_id: proposalId, boost_connects: bid }, about, { balance, boost, notes: [] });
       });
     } catch (error) {
-      const refusal = boostRefusal(message(error), this.now());
-      return refusal ? refused(refusal) : { type: 'blocked', reason: `Upwork refused the boost: ${message(error)}` };
+      const refusal = boostRefusal(errorText(error), this.now());
+      return refusal ? refused(refusal) : { type: 'blocked', reason: `Upwork refused the boost: ${errorText(error)}` };
     }
   }
 
@@ -332,7 +332,7 @@ export class SubmissionService {
           failure = pick(result, 'message') ?? 'the boost no longer takes a top slot. Start again for the current bids';
         }
       } catch (error) {
-        failure = message(error);
+        failure = errorText(error);
         trace = error instanceof UpworkError ? (error.body?.trace_id ?? null) : null;
         broken = true;
       }
@@ -408,7 +408,6 @@ export function hashTerms(params: Json): string {
 }
 
 const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Finds a key at any depth, because preview responses are nested differently per action. */
 export function pick(value: unknown, key: string): any {

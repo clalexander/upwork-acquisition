@@ -1,5 +1,6 @@
 import type { Settings } from '../settings.ts';
 import type { JobRow } from '../store.ts';
+import { HOUR_MS } from '../time.ts';
 import { TIER_FLOORS, type JobSummary } from '../upwork/parse.ts';
 
 type Rules = Settings['policy']['competition'];
@@ -12,7 +13,6 @@ export interface CompetitionRating {
   proposals: number | null;
 }
 
-const HOUR = 3_600_000;
 
 /** The share of its final number of proposals that an ordinary job has after this time. */
 function share(hours: number, { half_after_minutes, steepness }: Rules['growth']): number {
@@ -27,7 +27,7 @@ export function proposalsSeen({ proposals_count: count, proposals_tier: tier }: 
   return (floor + next) / 2;
 }
 
-const ageHours = ({ published_at }: Seen, at: number): number | null => (published_at ? Math.max(0, at - published_at.getTime()) / HOUR : null);
+const ageHours = ({ published_at }: Seen, at: number): number | null => (published_at ? Math.max(0, at - published_at.getTime()) / HOUR_MS : null);
 
 /**
  * How many proposals a job will have by the time Chris's could arrive. A count from the first minutes says little, so it is

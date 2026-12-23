@@ -2,8 +2,10 @@ import { resolve } from 'node:path';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { errorText, log, type Sql } from '../db.ts';
+import { log, type Sql } from '../db.ts';
 import type { Settings } from '../settings.ts';
+import { errorText } from '../text.ts';
+import { HOUR_MS } from '../time.ts';
 import { isAllowed } from './access.ts';
 import type { Lane, LaneGate } from './lanes.ts';
 import { FileOAuthProvider, UPWORK_MCP_URL } from './oauth.ts';
@@ -152,7 +154,6 @@ export class UpworkGateway {
 const THROTTLE = /JOB_BROWSE_COOLDOWN|rate.?limit|throttl|too many requests|\b429\b/i;
 /** Such as "your access to search is restricted". Upwork says that this comes from the account and not from its MCP server. */
 const RESTRICTED = /\b(?:access|account|search)\b[^.]{0,60}\brestricted\b|\brestricted\b[^.]{0,40}\b(?:access|account|search)\b/i;
-const HOUR_MS = 3_600_000;
 
 /**
  * Returns the body of a tool result or throws. For job pages, Upwork answers PERMISSION both to a private job and to an

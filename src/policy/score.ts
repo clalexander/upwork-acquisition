@@ -1,8 +1,10 @@
 import type { Assessment } from '../claude/schemas.ts';
 import { policyOn, weekPart, type Settings } from '../settings.ts';
-import { isRequested, type JobRow } from '../store.ts';
+import type { JobRow } from '../store.ts';
 import type { JobSummary } from '../upwork/parse.ts';
 import { usd, wordCount } from '../text.ts';
+import { HOUR_MS } from '../time.ts';
+import { isRequested } from './attention.ts';
 import { clientCap, clientGate, type Client } from './client.ts';
 
 export const FACTORS = ['evidence', 'commercial', 'credibility', 'timing_competition', 'value_stability', 'arrangement'] as const;
@@ -47,7 +49,7 @@ export function prefilter(job: PrefilterInput, policy: Settings['policy'], now =
   if (job.applied || job.has_application) return { disposition: 'already_applied', reason: 'already applied' };
   if (job.excluded) return { disposition: 'skip', reason: `excluded: ${job.excluded}` };
   const age = job.published_at ? now - Date.parse(job.published_at) : 0;
-  if (!job.invited && age > policy.max_age_hours * 3_600_000) return { disposition: 'expired', reason: 'older than the recency window' };
+  if (!job.invited && age > policy.max_age_hours * HOUR_MS) return { disposition: 'expired', reason: 'older than the recency window' };
   // Always, invitations included (Chris, DEC-077).
   const client = clientGate(job.client, policy);
   if (client) return { disposition: 'skip', reason: client };

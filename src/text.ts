@@ -8,3 +8,5 @@ export const usd = (n: number): string => {
   return `$${n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 };
 export const capitalized = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+
+export const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));

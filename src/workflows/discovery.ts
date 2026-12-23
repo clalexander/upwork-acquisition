@@ -1,6 +1,8 @@
 import { getValue, setValue, type Sql } from '../db.ts';
+import { REQUESTED_PRIORITY } from '../policy/attention.ts';
 import { minutesBetween, type SettingsStore } from '../settings.ts';
-import { REQUESTED_PRIORITY, type Store } from '../store.ts';
+import type { Store } from '../store.ts';
+import { HOUR_MS } from '../time.ts';
 import type { Json, UpworkGateway } from '../upwork/gateway.ts';
 import { parseRow } from '../upwork/parse.ts';
 
@@ -71,7 +73,7 @@ export class Discovery {
 
   /** Reads pages, newest first, until one shows jobs that are already known or too old. */
   private async pages(max: number, source: string, fetch: (cursor: Json) => Promise<Json>): Promise<number> {
-    const oldest = Date.now() - this.settings.current.policy.max_age_hours * 3_600_000;
+    const oldest = Date.now() - this.settings.current.policy.max_age_hours * HOUR_MS;
     let cursor: Json = {};
     let found = 0;
     for (let page = 0; page < max; page++) {
