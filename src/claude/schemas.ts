@@ -154,7 +154,7 @@ export const AdviceSchema = z.object({
   proposals: z.array(
     z.object({
       proposal_id: z.string(),
-      action: z.enum(PURPOSES),
+      action: z.enum(PURPOSES).describe('`answer_offer` only while `offer_open` is true. Messages from clients are followed elsewhere, so never say that one waits or may wait for an answer'),
       headline: z.string().describe('What happened, as a headline of at most 70 characters, with the number that matters'),
       about: z.string().describe('A reminder of what this job is, at most 140 characters: who the client is and what they want done. Chris has many proposals out and does not remember titles'),
       reason: z.string().describe('One or two sentences for Chris: what it means, and why to do what you suggest'),

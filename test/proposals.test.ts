@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { boostPlan } from '../src/policy/money.ts';
-import { activeSince, boostClosed, boostRefusal, boostState, boostWaits, clientIsActive, detectEvents, nextLook } from '../src/policy/proposals.ts';
+import { activeSince, boostClosed, boostRefusal, boostState, boostWaits, clientIsActive, detectEvents, nextLook, taskEnded } from '../src/policy/proposals.ts';
 import { createdAt, type ProposalState } from '../src/upwork/parse.ts';
 import { placeNews } from '../src/policy/attention.ts';
 import { jobIdIn } from '../src/workflows/job-actions.ts';
@@ -71,8 +71,20 @@ test('the same news never comes twice, and an answered boost is not suggested ag
   assert.equal(placeNews(now('boost', 'done'), 'boost'), 'none');
   assert.equal(placeNews({ ...now('boost', 'done'), content: { lapsed: true } }, 'boost'), 'new');
   assert.equal(placeNews(now('boost', 'open'), 'wait'), 'reply');
-  assert.equal(placeNews(now('boost', 'open'), 'answer_client'), 'new');
+  assert.equal(placeNews(now('boost', 'open'), 'answer_offer'), 'new');
   assert.equal(placeNews(now('stop_following', 'done'), 'stop_following'), 'none');
+});
+
+test('a task about a proposal ends when Upwork shows nothing to act on (MON-011)', () => {
+  const at = (label: string, status: string) => ({ status: label, payload: { status: { status, status_label: label } } });
+  const [inContact, offer, declined] = [at('Invitation accepted', 'Activated'), at('Some label', 'Offered'), at('Declined by client', 'Declined')];
+  assert.ok(taskEnded('answer_offer', inContact), 'a client who only wrote is followed in the conversation');
+  assert.equal(taskEnded('answer_offer', offer), null);
+  assert.ok(taskEnded('answer_offer', declined));
+  for (const purpose of ['prepare_for_call', 'consider_withdrawing'] as const) {
+    assert.deepEqual([inContact, offer, declined].map((a) => taskEnded(purpose, a) !== null), [false, false, true]);
+  }
+  for (const purpose of ['boost', 'wait', 'stop_following'] as const) assert.equal(taskEnded(purpose, declined), null);
 });
 
 test('the number of a job says when it was posted', () => {

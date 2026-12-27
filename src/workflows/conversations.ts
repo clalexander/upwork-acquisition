@@ -233,6 +233,11 @@ export class Conversations {
     await this.messages.change(id, ['waiting'], { status: 'chris_answers', held: true, result: null });
   }
 
+  /** Chris says that this needs no answer. Nothing is sent, now or later. False when it was not open any more. */
+  close(id: number): Promise<boolean> {
+    return this.messages.change(id, ['new', 'waiting', 'later', 'chris_answers'], { status: 'no_reply_needed', held: true, result: null });
+  }
+
   async bringBack(id: number): Promise<void> {
     await this.messages.change(id, ['chris_answers'], { status: 'waiting', result: null });
   }

@@ -2,6 +2,7 @@ import type { ClientReply } from '../claude/schemas.ts';
 import { isAutomatic, type ClientMessageRow } from '../client-messages.ts';
 import { headlineOf, type Ask } from '../policy/attention.ts';
 import { automaticPlan, automaticText } from '../policy/client-replies.ts';
+import { NO_ANSWER } from '../report.ts';
 import type { Settings } from '../settings.ts';
 import { cut } from '../text.ts';
 import { roomUrl } from '../upwork/parse.ts';
@@ -13,7 +14,7 @@ type Option = ClientReply['options'][number];
 const ENDED: Partial<Record<ClientMessageRow['status'], Ask>> = {
   chris_answers: { title: 'You answer this client on Upwork', urgency: 'decide' },
   replaced: { title: 'The client wrote again', urgency: 'info', icon: '↘️' },
-  no_reply_needed: { title: 'No answer needed', urgency: 'info', icon: '☑️' },
+  no_reply_needed: { title: NO_ANSWER, urgency: 'info', icon: '☑️' },
 };
 const ANSWERED: Record<NonNullable<ClientMessageRow['reply_type']>, string> = {
   chris: 'Answered',
@@ -61,8 +62,9 @@ function automaticPart(m: ClientMessageRow, rules: Rules): Block[] {
 
 function buttons(m: ClientMessageRow): Block[] {
   const page = link('Open on Upwork', roomUrl(m.room_id));
+  const done = button('client_done', NO_ANSWER, String(m.id));
   if (m.status === 'sending') return [busyLine('Sending the answer…')];
-  if (m.status === 'chris_answers') return [actions(`client:${m.id}`, [{ ...page, style: 'primary' }, button('client_back', 'Show the answers again', String(m.id))])];
+  if (m.status === 'chris_answers') return [actions(`client:${m.id}`, [{ ...page, style: 'primary' }, button('client_back', 'Show the answers again', String(m.id)), done])];
   if (m.status !== 'waiting') return [actions(`client:${m.id}`, [page])];
   const options = m.analysis?.options.slice(0, MAX_OPTIONS) ?? [];
   return [
@@ -70,6 +72,7 @@ function buttons(m: ClientMessageRow): Block[] {
       ...options.map((o, i) => button(REPLY_ACTIONS[i], buttonText(o, i), `${m.id}|${i}`, i === 0 ? 'primary' : undefined)),
       button('client_reply_own', 'Write my own', String(m.id)),
       button('client_leave', 'I answer on Upwork', String(m.id)),
+      done,
       page,
     ]),
     context('Each answer opens in a window first, where you can change it. It is sent from there.'),

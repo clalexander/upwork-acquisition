@@ -109,6 +109,15 @@ test('nothing is sent when Chris has answered on Upwork or the client wrote agai
   assert.deepEqual([answered.sent, again.sent, answered.known.status, again.known.status, again.added], [[], [], 'answered', 'replaced', ['s3']]);
 });
 
+test('a message that needs no answer leaves the list, and nothing goes out for it (FR-053)', async () => {
+  for (const status of ['new', 'waiting', 'later', 'chris_answers'] as const) {
+    const t = setup({ known: row({ status }) });
+    assert.equal(await t.service.close(1), true);
+    assert.deepEqual([t.known.status, t.known.held, await t.service.answerAlone(), t.sent], ['no_reply_needed', true, false, []]);
+  }
+  for (const status of ['sending', 'answered'] as const) assert.equal(await setup({ known: row({ status }) }).service.close(1), false);
+});
+
 test('without Chris, something only goes out when the settings allow it and Chris did not react', async () => {
   const off = setup({ mode: 'none' });
   assert.equal(await off.service.answerAlone(), false);

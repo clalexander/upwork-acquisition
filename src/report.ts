@@ -1,7 +1,7 @@
 import type { Spending } from './claude/budget.ts';
 import type { ClaudeGateway } from './claude/gateway.ts';
 import type { Sql } from './db.ts';
-import { roomKey } from './messages.ts';
+import { clientTask, roomKey } from './messages.ts';
 import { jobAsk, jobStep, jobUrgency, PURPOSE_ASKS, REQUESTED_PRIORITY, type Urgency } from './policy/attention.ts';
 import { minutesBetween, type Settings, type SettingsStore, type Thresholds } from './settings.ts';
 import { newSuggestion, QUEUED_STAGES, type ApplicationRow, type JobRow, type Store } from './store.ts';
@@ -169,8 +169,12 @@ export interface Outstanding {
   ts: string | null;
   /** Where to go when there is no message. */
   url: string;
+  /** How Chris takes it off the list when nothing is left to do: what `Notifier.clear` is given, and the words on the button. Null for a job, which is skipped, and for the review. */
+  clear: { task: string; label: string } | null;
 }
 
+/** The button for a client who needs no answer, on their message and on Home. */
+export const NO_ANSWER = 'No answer needed';
 const RANK: Record<Urgency, number> = { now: 0, decide: 1, info: 2 };
 
 /** Clients who wait for an answer. One without a message in Slack, because it is not urgent, leads to Upwork. */
@@ -183,6 +187,7 @@ async function unanswered(store: Store): Promise<Outstanding[]> {
       type: 'client_message', job_id: null,
       ask: urgent ? 'Answer this client' : 'Answer this client, no hurry', title: [m.client, m.topic ?? m.analysis?.about].filter(Boolean).join(': '),
       urgency: urgent ? 'now' : 'decide', since: m.received_at, channel: message?.channel ?? null, ts: message?.ts ?? null, url: roomUrl(m.room_id),
+      clear: { task: clientTask(m.id), label: NO_ANSWER },
     };
   }));
 }
@@ -198,7 +203,7 @@ export async function outstanding(store: Store, { policy }: Settings): Promise<O
     const [assessment, draft] = await Promise.all([store.assessment(job.id), store.draft(job.id)]);
     if (!assessment) return null;
     const { title, urgency } = jobAsk(jobStep(job, assessment, draft), jobUrgency(job, policy));
-    return { type: 'job', job_id: job.id, ask: title, title: job.title, urgency, since: job.notified_at ?? job.first_seen_at, channel: job.slack_channel, ts: job.slack_ts, url: job.url };
+    return { type: 'job', job_id: job.id, ask: title, title: job.title, urgency, since: job.notified_at ?? job.first_seen_at, channel: job.slack_channel, ts: job.slack_ts, url: job.url, clear: null };
   }));
   return [
     ...clients,
@@ -208,6 +213,7 @@ export async function outstanding(store: Store, { policy }: Settings): Promise<O
       ask: m.purpose ? PURPOSE_ASKS[m.purpose].title : m.type === 'stack' ? 'Review the suggested jobs' : 'Solve a problem',
       title: m.job_title ?? m.text.slice(0, 150), urgency: m.urgency, since: m.created_at, channel: m.channel, ts: m.ts,
       url: m.job_id ? jobUrl(m.job_id) : PROPOSALS_URL,
+      clear: m.type === 'stack' ? null : { task: m.key, label: m.purpose === 'boost' ? 'Not now' : m.purpose ? 'Done' : 'Got it' },
     })),
   ].sort((a, b) => RANK[a.urgency] - RANK[b.urgency]);
 }

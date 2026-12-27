@@ -2,10 +2,11 @@ import bolt from '@slack/bolt';
 import type { ClaudeGateway } from '../claude/gateway.ts';
 import { getValue, log, setValue, type Sql } from '../db.ts';
 import { isAutomatic } from '../client-messages.ts';
-import { MessageLog, newsKey, roomKey } from '../messages.ts';
+import { clientTask, clientTaskId, MessageLog, newsKey, roomKey, type MessageRow } from '../messages.ts';
 import { jobUrgency, placeNews, PURPOSE_ASKS } from '../policy/attention.ts';
 import { missingParts } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
+import { taskEnded } from '../policy/proposals.ts';
 import { funnel, listJobs, newestProposals, outstanding, periods, serviceState, statusText, summary, type JobList, type Outstanding } from '../report.ts';
 import { isQuiet, type Settings, type SettingsStore, type Thresholds } from '../settings.ts';
 import type { DraftRow, JobRow, PreviewRow, Store } from '../store.ts';
@@ -69,6 +70,13 @@ interface Outcome {
   /** The action did not work, so nothing was decided. */
   failed?: boolean;
 }
+
+/** How Chris settles news about a proposal, or takes that back: the words on the button, and what comes of it. */
+const SETTLE_NEWS = {
+  news_dismiss: { choice: 'Not now', result: 'You chose not to boost. I will not suggest it again for this proposal.', outcome: 'Not boosted' },
+  news_done: { choice: 'Done', result: 'You marked this as done.', outcome: 'Done' },
+  news_reopen: { choice: 'Not done yet', result: 'It is back on your list.' },
+} satisfies Record<string, Outcome & { choice: string }>;
 
 type AlertOptions = Parameters<Notifier['alert']>[2];
 interface HeldAlert {
@@ -392,6 +400,39 @@ export class SlackInterface implements Notifier {
     });
   }
 
+  /** Takes something off the list because Chris says that nothing is left to do there (FR-053). Nothing is sent to a client. */
+  async clear(task: string): Promise<string> {
+    const { store, conversations } = this.services;
+    const gone = 'This was not on your list any more, so nothing changed.';
+    const id = clientTaskId(task);
+    if (id !== null) {
+      if (!Number.isInteger(id)) throw new Error('No message of a client has that name.');
+      await store.recordAction(this.userId, 'client_done', null, { client_message: id });
+      if (!(await conversations.close(id))) return gone;
+      await this.clientMessage(id);
+      return 'Off your list, without an answer. If this client writes again, I look at that anew.';
+    }
+    const current = await store.messages.current(task);
+    if (current?.status !== 'open') return gone;
+    if (current.type === 'alert') await this.outbox.resolve(task.slice('alert:'.length), 'Seen');
+    else if (current.proposal_id && current.job_id) {
+      const boost = current.purpose === 'boost';
+      // A price that waits for the confirmation goes too, so that the message shows no old button.
+      if (boost && (await store.readyPreview(current.job_id))) await this.goBack(current.job_id);
+      await this.settleNews(boost ? 'news_dismiss' : 'news_done', current.proposal_id, current.ts);
+    } else return 'This one is settled with the buttons on its message.';
+    return 'Off your list.';
+  }
+
+  private settleNews(id: keyof typeof SETTLE_NEWS, proposalId: string, thread: string | null): Promise<void> {
+    const { store } = this.services;
+    const { choice, ...outcome } = SETTLE_NEWS[id];
+    return this.onProposal('news', proposalId, thread, choice, async () => {
+      await store.recordAction(this.userId, id, (await store.application(proposalId))!.job_id, { proposal_id: proposalId });
+      return outcome;
+    });
+  }
+
   async review(items: ProposalNews[]): Promise<void> {
     if (items.length === 0) return;
     const sent = await this.outbox.send('🔎 Your live proposals, reviewed', reviewBlocks(items));
@@ -587,18 +628,24 @@ export class SlackInterface implements Notifier {
     await this.decided(jobId, await this.onJob(jobId, slack_ts, 'go on without answers', async () => ({ result: await jobs.write(jobId) })));
   }
 
-  /** Keeps messages true: previews that ran out, boosts whose moment has passed, and urgency that is over. */
+  /** Why a boost that waits for Chris has had its moment, or null. */
+  private async boostEnded(proposalId: string, { content, status }: MessageRow): Promise<Partial<NewsContent> | null> {
+    const { boost, preview } = await this.newsData(proposalId, 'boost', content as NewsContent, status);
+    if (preview) return null;
+    if (boost?.closed) return { result: `The window for this has closed: ${boost.closed}. Nothing was spent.`, outcome: 'Too late for a boost' };
+    if (boost?.waiting) return { result: `The moment has passed: ${boost.waiting}. Nothing was spent. I ask again when the client comes back.`, outcome: 'No boost now, the client went quiet', lapsed: true };
+    return null;
+  }
+
+  /** Keeps messages true: previews that ran out, tasks that ended by themselves, and urgency that is over. */
   async sweep(): Promise<void> {
     const { store, settings } = this.services;
     await this.sendHeldAlerts();
     await this.expirePreviews();
     for (const message of await store.messages.waiting()) {
-      if (message.purpose !== 'boost' || !message.proposal_id) continue;
-      const { boost, preview } = await this.newsData(message.proposal_id, 'boost', message.content as NewsContent, message.status);
-      if (preview || !(boost?.closed || boost?.waiting)) continue;
-      const ended = boost.closed
-        ? { result: `The window for this has closed: ${boost.closed}. Nothing was spent.`, outcome: 'Too late for a boost' }
-        : { result: `The moment has passed: ${boost.waiting}. Nothing was spent. I ask again when the client comes back.`, outcome: 'No boost now, the client went quiet', lapsed: true };
+      if (!message.purpose || !message.proposal_id) continue;
+      const ended = message.purpose === 'boost' ? await this.boostEnded(message.proposal_id, message) : taskEnded(message.purpose, (await store.application(message.proposal_id))!);
+      if (!ended) continue;
       await store.messages.change(message, { status: 'done', content: { ...message.content, ...ended } });
       await this.drawNews(message.proposal_id);
     }
@@ -778,17 +825,7 @@ export class SlackInterface implements Notifier {
       onPreview(value, thread, 'go back', async ({ type, job_id }) => ({ ...(await this.goBack(job_id)), ...(type === 'boost' ? { outcome: 'Not boosted' } : {}) })),
     );
 
-    /** Chris settles a news message, or takes that back. */
-    const settle = (id: string, choice: string, outcome: Outcome) =>
-      on(id, ({ value, thread }) =>
-        this.onProposal('news', value, thread, choice, async () => {
-          await store.recordAction(this.userId, id, (await store.application(value))!.job_id, { proposal_id: value });
-          return outcome;
-        }),
-      );
-    settle('news_dismiss', 'Not now', { result: 'You chose not to boost. I will not suggest it again for this proposal.', outcome: 'Not boosted' });
-    settle('news_done', 'Done', { result: 'You marked this as done.', outcome: 'Done' });
-    settle('news_reopen', 'Not done yet', { result: 'It is back on your list.' });
+    for (const id of Object.keys(SETTLE_NEWS) as (keyof typeof SETTLE_NEWS)[]) on(id, ({ value, thread }) => this.settleNews(id, value, thread));
     on('alert_done', ({ value }) => this.outbox.resolve(value, 'Seen'));
 
     const { conversations } = this.services;
@@ -806,6 +843,7 @@ export class SlackInterface implements Notifier {
       await store.recordAction(this.userId, 'client_leave', null, { client_message: Number(value) });
       await this.clientMessage(Number(value));
     });
+    on('client_done', async ({ value, thread }) => this.say(await this.clear(clientTask(Number(value))), thread));
     on('client_back', async ({ value }) => {
       await conversations.bringBack(Number(value));
       await this.clientMessage(Number(value));
@@ -865,6 +903,7 @@ export class SlackInterface implements Notifier {
     });
     onHome('home_list', (list) => void (this.homeList = list as JobList));
     onHome(rowAction('home_assess'), async (id) => this.say(await jobs.analyze(id)));
+    onHome(rowAction('home_clear'), async (task) => void (await this.clear(task)));
     // Skip on Home asks for the reason in the same window as the card's.
     on(rowAction('home_skip'), async ({ value, trigger }) => open(trigger, skipModal((await store.job(value))!)), { opens: true });
   }

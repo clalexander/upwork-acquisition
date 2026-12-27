@@ -135,14 +135,14 @@ function payCell({ summary: s, detail, contract_type }: JobRow): Cell {
 /** The jobs table takes the most room; this leaves the rest of Slack's 20,000 characters to the other tables. */
 const WAITING_CHARACTERS = 5_000;
 
-/** What waits for Chris, each with a link to its message and, for a job, a button to skip it there (FR-047). */
+/** What waits for Chris, each with a link to its message and a button to take it off the list: a job is skipped (FR-047, FR-053). */
 function waitingTable(items: HomeData['waiting']): Block {
   const rows = items.map((i): Cell[] => [
     ...outstandingRow(i, i.ask),
     linkCell('View', i.url),
-    i.type === 'job' && i.job_id ? buttonCell('home_skip', 'Skip', i.job_id) : '-',
+    i.type === 'job' && i.job_id ? buttonCell('home_skip', 'Skip', i.job_id) : i.clear ? buttonCell('home_clear', i.clear.label, i.clear.task) : '-',
   ]);
-  return sortableTable('home_waiting', 'Most urgent first', [...OUTSTANDING_HEADER, 'View', 'Skip'], rows, 10, WAITING_CHARACTERS);
+  return sortableTable('home_waiting', 'Most urgent first', [...OUTSTANDING_HEADER, 'View', 'Clear'], rows, 10, WAITING_CHARACTERS);
 }
 
 /** A suggested job that waits on the stack is waiting for Chris's review, not about to be sent (FR-051). */

@@ -6,7 +6,7 @@ import { getValue, log, setValue, type Sql } from '../db.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import type { Purpose } from '../policy/attention.ts';
 import { boostPlan, lateBoostLimit } from '../policy/money.ts';
-import { boostState, clientIsActive, detectEvents, LIVE, nextLook } from '../policy/proposals.ts';
+import { boostState, clientIsActive, detectEvents, hasOffer, LIVE, nextLook, taskEnded } from '../policy/proposals.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
 import type { ApplicationRow, JobRow, ProposalEventRow, Store } from '../store.ts';
 import { capitalized, cut, errorText } from '../text.ts';
@@ -218,6 +218,12 @@ export class Proposals {
           purpose = 'wait';
           reason += ` A boost is not possible: ${impossible}.`;
         }
+        const ended = taskEnded(purpose, c.application);
+        if (ended) {
+          await this.claude.issues.record('failed_checks', 'The advice asks for something that has ended', trace, { proposal_id: c.application.proposal_id, action: purpose, facts: c.facts });
+          purpose = 'wait';
+          reason += ` ${ended.result}`;
+        }
         if (purpose === 'wait' && !advice.worth_telling && !requested) continue;
         news.push({ application: c.application, purpose, headline: advice.headline, about: advice.about, reason });
       }
@@ -253,6 +259,7 @@ export class Proposals {
       facts: {
         proposal_id: proposalId,
         status: application.status,
+        offer_open: hasOffer(application),
         submitted_at: application.submitted_at,
         terms: payload.terms ?? null,
         cover_letter: payload.proposalCoverLetter ?? null,

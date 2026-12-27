@@ -26,6 +26,10 @@ export interface MessageRow {
 export const newsKey = (proposalId: string) => `proposal:${proposalId}`;
 /** The key of the message about a conversation with a client. */
 export const roomKey = (roomId: string) => `client:${roomId}`;
+const CLIENT_TASK = 'client_message:';
+/** Names a client's message on the list of what waits for Chris. Everything else there is named by the key of its message. */
+export const clientTask = (id: number) => `${CLIENT_TASK}${id}`;
+export const clientTaskId = (task: string): number | null => (task.startsWith(CLIENT_TASK) ? Number(task.slice(CLIENT_TASK.length)) : null);
 
 /** The messages that were sent, except current job cards, which belong to their job. */
 export class MessageLog {

@@ -1,5 +1,5 @@
 import { headlineOf, PURPOSE_ASKS, type Ask, type Purpose } from '../policy/attention.ts';
-import type { BoostState } from '../policy/proposals.ts';
+import { taskEnded, type BoostState } from '../policy/proposals.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, PreviewRow } from '../store.ts';
 import { jobUrl, type ProposalState } from '../upwork/parse.ts';
@@ -35,7 +35,7 @@ export interface NewsData {
   settings: Settings;
 }
 
-const ACTIONABLE: Purpose[] = ['prepare_for_call', 'answer_client', 'consider_withdrawing'];
+const ACTIONABLE: Purpose[] = ['prepare_for_call', 'answer_offer', 'consider_withdrawing'];
 /** Whether a message with this purpose waits for Chris. */
 export const waitsForChris = (purpose: Purpose): boolean => purpose === 'boost' || ACTIONABLE.includes(purpose);
 
@@ -65,7 +65,8 @@ function newsButtons(data: NewsData): Block[] {
     ];
   }
   if (!ACTIONABLE.includes(purpose)) return [row(page)];
-  return [row({ ...page, ...(open ? { style: 'primary' } : {}) }, open ? button('news_done', 'Done', a.proposal_id) : button('news_reopen', 'Not done yet', a.proposal_id))];
+  if (open) return [row({ ...page, style: 'primary' }, button('news_done', 'Done', a.proposal_id))];
+  return [row(page, ...(taskEnded(purpose, a) ? [] : [button('news_reopen', 'Not done yet', a.proposal_id)]))];
 }
 
 /** One proposal, one message: what it wants, what the job is, what happened, and the buttons for it. */

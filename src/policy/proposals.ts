@@ -1,10 +1,27 @@
 import type { Settings } from '../settings.ts';
+import type { ApplicationRow } from '../store.ts';
 import { DAY_MS, HOUR_MS } from '../time.ts';
 import type { ProposalState } from '../upwork/parse.ts';
+import type { Purpose } from './attention.ts';
 
 /** Statuses as Upwork labels them. Live proposals can still lead to work; only submitted ones can be boosted. */
 export const SUBMITTED = 'Submitted';
 export const LIVE = [SUBMITTED, 'Invitation accepted'];
+
+/** By Upwork's name for the status, because its label for one was never seen. */
+export const hasOffer = ({ payload }: Pick<ApplicationRow, 'payload'>): boolean => payload.status?.status === 'Offered';
+
+/**
+ * How a task about a proposal has ended by itself, or null while it can still wait for Chris. It rests on what Upwork
+ * shows, so nothing stays on the list that Chris cannot act on (DEC-087). A boost has its own rules, in `boostState`.
+ */
+export function taskEnded(purpose: Purpose, application: Pick<ApplicationRow, 'status' | 'payload'>): { result: string; outcome: string } | null {
+  const outcome = 'Nothing left to do';
+  if (hasOffer(application)) return null;
+  if (purpose === 'answer_offer') return { outcome, result: 'No offer is open here. When this client writes, that comes as its own message, and it closes when you have answered.' };
+  const task = purpose === 'prepare_for_call' || purpose === 'consider_withdrawing';
+  return task && !LIVE.includes(application.status) ? { outcome, result: `Upwork shows this proposal as "${application.status}" now.` } : null;
+}
 
 export const PROPOSAL_EVENTS = [
   'client_reading', 'client_shortlisting', 'client_messaging', 'client_inviting', 'client_interviewing', 'client_offering',

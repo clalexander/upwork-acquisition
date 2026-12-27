@@ -34,6 +34,8 @@ export interface Notifier {
   news(news: ProposalNews): Promise<void>;
   /** Shows a client's message as it stands now: posts it when it has begun to wait for Chris, otherwise updates it. `told` goes into its thread. */
   clientMessage(id: number, about?: { told?: string }): Promise<void>;
+  /** Takes something off the list of what waits for Chris, because they say that nothing is left to do. Returns what came of it. */
+  clear(task: string): Promise<string>;
   /** The answer to a review that Chris asked for: all proposals in one message. */
   review(items: ProposalNews[]): Promise<void>;
   /** The message about the stack of suggested jobs: a new one when `fresh`, otherwise the current one, when it changed (FR-051). */
