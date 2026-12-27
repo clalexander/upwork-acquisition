@@ -131,6 +131,8 @@ sequenceDiagram
 
 ![A client message in Slack, with invented data](images/client-message.png)
 
+The message leaves the freelancer's list as soon as they have answered, in Slack or on Upwork. When no answer is needed, a button takes it off.
+
 Before anything is sent, the service reads the conversation once more. If the freelancer has answered on Upwork meanwhile, or the client wrote again, nothing goes out.
 
 The away message shows that the message was understood and promises nothing. Code rejects a text that names a price, a day or a time that the client did not mention, that sounds like an agreement, or that contains contact details or unknown links, and uses a plain sentence instead. A client gets one automatic message a day at most, and a conversation with several people gets none. Whether automatic messages are sent at all is a setting.

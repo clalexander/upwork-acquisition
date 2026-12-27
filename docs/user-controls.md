@@ -32,11 +32,12 @@ These happen without asking: finding and rating jobs, skipping jobs that nobody 
 - "how are my proposals doing?"
 - "skip the Shopify job, too small"
 - "make the opening shorter and ask about their deadline", as a reply under the job
+- "nothing to do for that client, take it off my list"
 - "log an issue: the score ignores the budget"
 
 The service turns that into one of its allowed actions and says what it did.
 
-**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, with a *View* button to each message and a *Skip* button for each job there, how many job pages Upwork opened or refused in the last 24 hours, the jobs with their results and a button to assess a skipped one again, the last 24 hours as a chart, the newest proposals, today's costs, and a *Settings* section with the match thresholds and a button to change them. Buttons there look for jobs right away, set a temporary match threshold, or pause and resume either new job suggestions alone or everything; the message about the stack has the same pause buttons.
+**The Home tab is the dashboard.** It shows whether everything runs, what waits for the freelancer, with a *View* link to each message and a button to take each entry off the list, such as *Skip* for a job or *No answer needed* for a client, how many job pages Upwork opened or refused in the last 24 hours, the jobs with their results and a button to assess a skipped one again, the last 24 hours as a chart, the newest proposals, today's costs, and a *Settings* section with the match thresholds and a button to change them. Buttons there look for jobs right away, set a temporary match threshold, or pause and resume either new job suggestions alone or everything; the message about the stack has the same pause buttons.
 
 **Summaries** come at set hours of the day, the later ones only when there is something to say.
 
