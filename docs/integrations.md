@@ -16,7 +16,7 @@ Upwork offers an official interface for AI assistants, an [MCP server](https://m
 | Allowed | When |
 | --- | --- |
 | Reading jobs, proposals, invitations, messages, the account's status and the help pages | In the background |
-| Preparing and confirming a proposal | Only after a tap of the freelancer |
+| Preparing and confirming a proposal, or the answer to an invitation | Only after a tap of the freelancer |
 | Adding a boost to a submitted proposal | Only after a tap of the freelancer |
 | Answering in a conversation that a client has already taken part in | After the freelancer sends the answer, or as an automatic message under the rules in [When a client writes](how-it-works.md#when-a-client-writes) |
 
