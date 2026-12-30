@@ -79,6 +79,7 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
       status: 'ok', preview_id: `p${count}`, connects_cost: 8, connects_balance: 500,
       boost: { available: true, recommended_connects: 30, max_boost_connects: 492 },
     }),
+    'manage_proposals accept_invitation': (_, count) => ({ status: 'ok', preview_id: `i${count}`, connects_cost: 0, connects_balance: 500 }),
     'manage_proposals edit': ({ boost_connects }, count) => ({ status: 'ok', preview_id: `b${count}`, boost: { available: true, recommended_connects: 30 }, boost_connects }),
     'list_freelancer_proposals get': () => ({ data: { vendorProposal: { id: PROPOSAL, boosted: count('confirm_preview confirm') > 0, terms: { connectsBid: 30 } } } }),
     'confirm_preview confirm': () => {
@@ -116,7 +117,9 @@ const WRITES: [string, string, Json?][] = [
   ['manage_proposals', 'create'],
   ['manage_proposals', 'edit', { proposal_id: PROPOSAL, boost_connects: 10 }],
   ['confirm_preview', 'confirm', { type: 'proposal' }],
+  ['manage_proposals', 'accept_invitation', { invitation_uid: 'i' }],
   ['confirm_preview', 'confirm', { type: 'proposal_edit_terms' }],
+  ['confirm_preview', 'confirm', { type: 'proposal_accept_invitation' }],
 ];
 
 test('background lanes can only read, and the interactive lane can only propose, boost and confirm (SR-007)', () => {
@@ -126,12 +129,13 @@ test('background lanes can only read, and the interactive lane can only propose,
   }
   for (const [tool, action, params] of WRITES) assert.equal(isAllowed('interactive', tool, action, params), true);
   assert.equal(isAllowed('interactive', 'manage_proposals', 'create', { job_reference: JOB, boost_connects: 10 }), false);
-  for (const action of ['withdraw', 'edit', 'accept_invitation', 'decline_invitation', 'send_proposal', 'acknowledge_policy']) {
+  assert.equal(isAllowed('interactive', 'manage_proposals', 'accept_invitation', { invitation_uid: 'i', boost_connects: 10 }), false);
+  for (const action of ['withdraw', 'edit', 'decline_invitation', 'send_proposal', 'acknowledge_policy']) {
     assert.equal(isAllowed('interactive', 'manage_proposals', action), false, action);
   }
   assert.equal(isAllowed('interactive', 'manage_proposals', 'edit', { proposal_id: PROPOSAL, charge_rate: '10.00' }), false);
   assert.equal(isAllowed('interactive', 'manage_proposals', 'edit', { proposal_id: PROPOSAL, boost_connects: 10, cover_letter: 'x' }), false);
-  for (const type of ['proposal_withdraw', 'proposal_accept_invitation', 'profile_set_rate', undefined]) {
+  for (const type of ['proposal_withdraw', 'proposal_decline_invitation', 'profile_set_rate', undefined]) {
     assert.equal(isAllowed('interactive', 'confirm_preview', 'confirm', { type }), false, type);
   }
   // An answer goes only into a conversation that exists already, as plain text.
@@ -229,7 +233,7 @@ test('no preview is kept for a job that cannot be applied to (SUB-003)', async (
   }
 });
 
-test('a job that became private, or that Chris was invited to, stays with Chris and says why (SUB-021, SUB-022)', async () => {
+test('a job that became private stays with Chris and says why (SUB-021)', async () => {
   const unreadable = () => {
     throw new Error("Could not read this job's payment terms. Try again. (trace_id: x)");
   };
@@ -237,10 +241,29 @@ test('a job that became private, or that Chris was invited to, stays with Chris 
   const refused = await gone.service.prepare(CHRIS, JOB);
   assert.match((refused as { reason: string }).reason, /private/);
   assert.deepEqual([refused.type, gone.job.stage, gone.job.is_private], ['blocked', 'awaiting_user', true]);
+});
 
-  const invited = setup({ responses: { 'list_freelancer_proposals invitations': () => ({ data: { invitations: [{ id: 'i' }] } }) } });
-  assert.equal((await invited.service.prepare(CHRIS, JOB)).type, 'blocked');
-  assert.deepEqual([invited.job.stage, invited.job.invitation_uid, invited.count('manage_proposals create')], ['awaiting_user', 'i', 0]);
+test('an invitation is answered with the same two taps, as an answer and not as a new proposal (SUB-022)', async () => {
+  const invitations = { 'list_freelancer_proposals invitations': () => ({ data: { invitations: [{ id: 'i' }] } }) };
+  const t = setup({ responses: invitations });
+  const p = await t.ready();
+  assert.deepEqual([t.job.stage, t.job.invitation_uid, t.count('manage_proposals create'), t.count('confirm_preview confirm')], ['preview_ready', 'i', 0, 0]);
+  assert.deepEqual(t.calls.find((c) => c.name === 'manage_proposals accept_invitation')!.params, { invitation_uid: 'i', bid: 80, cover_letter: 'Hello', answers: [{ question: 'Why you?', answer: 'Because.' }] });
+  assert.equal((await t.service.confirm(CHRIS, p.preview_id, p.terms_hash)).type, 'submitted');
+  assert.deepEqual(t.calls.filter((c) => c.name === 'confirm_preview confirm').map((c) => c.params), [{ type: 'proposal_accept_invitation', preview_id: p.preview_id }]);
+  assert.equal(t.job.stage, 'submitted');
+
+  // When the reply of Upwork is lost, the answer is found among the accepted invitations.
+  const lost = setup({ responses: {
+    ...invitations,
+    'confirm_preview confirm': () => { throw new Error('timeout'); },
+    'list_freelancer_proposals list': ({ status }) => ({ data: { vendorProposals: { edges: status === 'Activated' ? [{ node: { marketplaceJobPosting: { id: JOB } } }] : [] } } }),
+  } });
+  const q = await lost.ready();
+  assert.equal((await lost.service.confirm(CHRIS, q.preview_id, q.terms_hash)).type, 'submitted');
+
+  const refused = setup({ responses: { ...invitations, 'manage_proposals accept_invitation': () => { throw new Error('Could not read this job'); } } });
+  assert.deepEqual([await refused.service.prepare(CHRIS, JOB), refused.job.stage], [{ type: 'blocked', reason: 'Upwork refused: Could not read this job' }, 'awaiting_user']);
 });
 
 test('a proposal that Upwork fails to submit comes back to Chris to send by hand, and is not repeated at once (SUB-023)', async () => {

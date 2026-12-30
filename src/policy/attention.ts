@@ -43,7 +43,7 @@ const JOB_TITLES: Record<JobAsk, string> = {
   submit: 'Ready to submit. Check it and send',
   send_by_hand: 'Upwork failed to send it. Submit it by hand?',
   set_aside: 'This job looks private now. Wait for an invitation?',
-  reply: 'You are invited. Answer on Upwork',
+  reply: 'You are invited. Answer the client?',
 };
 
 /** Questions that Chris has not been asked yet. Each job asks once; what stays open is only shown after that. */
@@ -61,7 +61,7 @@ export function jobStep(
   if (job.disposition === 'skip' && (!draft || draft.assessment_version < assessment.version)) return 'skip';
   const questions = openQuestions(job, assessment).length > 0;
   if (!draft) return questions ? 'answer' : 'write';
-  if (job.submit_failure && !job.invitation_uid) return 'send_by_hand';
+  if (job.submit_failure) return 'send_by_hand';
   if (questions) return 'answer';
   return job.invitation_uid ? 'reply' : 'apply';
 }

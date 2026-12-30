@@ -160,7 +160,8 @@ export class SubmissionService {
     try {
       return await upwork.gate.interactive(() => this.createPreview(jobId, draft, turn));
     } catch (error) {
-      if (!UNREADABLE.test(errorText(error))) return { type: 'blocked', reason: `Upwork refused: ${errorText(error)}` };
+      const invited = Boolean((await store.job(jobId))?.invitation_uid);
+      if (invited || !UNREADABLE.test(errorText(error))) return { type: 'blocked', reason: `Upwork refused: ${errorText(error)}` };
       await store.patch(jobId, { is_private: true });
       return { type: 'blocked', reason: 'Upwork cannot read this job any more. The client has probably made it private, so that only invited freelancers can apply. Nothing was sent.' };
     }
@@ -186,18 +187,19 @@ export class SubmissionService {
     const answered = new Set(draft.output.screening_answers.map((a) => normalize(a.question)));
     const unanswered = (questions: string[]) => questions.some((q) => q && !answered.has(normalize(q)));
     const invitations = await upwork.call('interactive', 'list_freelancer_proposals', 'invitations', { job_posting_id: jobId });
-    const [invitation] = invitations.data?.invitations ?? [];
+    // Upwork refuses an ordinary proposal to a client who invited Chris, and takes the same one as the answer to the invitation (DEC-088).
+    const invitation: string | null = invitations.data?.invitations?.[0] ? String(invitations.data.invitations[0].id) : null;
     if (invitation) {
-      await store.patch(jobId, { invitation_uid: String(invitation.id) });
-      return { type: 'blocked', reason: 'The client invited you to this job, so Upwork only takes your answer to the invitation, on its own page. The draft has the letter and the price for it.' };
+      if (invitation !== job.invitation_uid) await store.patch(jobId, { invitation_uid: invitation });
+      if (draft.output.highlight_evidence_ids.length > 0) notes.push('Upwork takes no highlights from your profile with the answer to an invitation, so it goes out without them.');
     }
 
     const known = page?.screening_questions ?? job.pasted_page?.questions ?? [];
     if (unanswered(known)) return { type: 'questions', questions: known };
 
-    const params = this.proposalParams(jobId, draft);
+    const params = this.proposalParams(jobId, draft, invitation);
     if (await outdated()) return { type: 'superseded' };
-    const preview = await upwork.call('interactive', 'manage_proposals', 'create', params);
+    const preview = await upwork.call('interactive', 'manage_proposals', invitation ? 'accept_invitation' : 'create', params);
     if (await outdated()) return { type: 'superseded' };
     if (pick(preview, 'can_apply') === false) return { type: 'unavailable', reason: 'Upwork says you cannot apply to this job. Nothing was sent.' };
 
@@ -210,7 +212,8 @@ export class SubmissionService {
     if (unmet) notes.push(`⚠️ The client prefers something that your profile does not show: ${stripTags(typeof unmet === 'string' ? unmet : JSON.stringify(unmet)).slice(0, 500)}`);
 
     const balance: number | null = pick(preview, 'connects_balance') ?? null;
-    const base: number | null = pick(preview, 'connects_cost') ?? null;
+    // The page of a job that Chris is invited to already says when the answer is free.
+    const base: number | null = pick(preview, 'connects_cost') ?? (invitation && page?.connects_cost === 0 ? 0 : null);
     const boost: LiveBoost | null = pick(preview, 'boost') ?? null;
     const { limit } = boostPlan(job, draft.strategy_snapshot.bidding, balance, base ?? 0, this.deps.settings());
     if (limit > 0) notes.push(`It goes out without a boost. When I see the client open or answer proposals, I offer you one, for at most ${limit} Connects.`);
@@ -299,17 +302,17 @@ export class SubmissionService {
     }
   }
 
-  private proposalParams(jobId: string, draft: DraftRow): Json {
+  /** What is sent: a new proposal, or the same as the answer to an invitation, for which Upwork has other names and no highlights. */
+  private proposalParams(jobId: string, draft: DraftRow, invitation: string | null): Json {
     const d = draft.output;
     const fixed = d.terms.contract_type === 'fixed';
     return {
-      job_reference: jobId,
-      charged_amount: d.terms.amount,
+      ...(invitation ? { invitation_uid: invitation, bid: d.terms.amount } : { job_reference: jobId, charged_amount: d.terms.amount }),
       cover_letter: d.cover_letter,
       ...(d.screening_answers.length > 0 ? { answers: d.screening_answers } : {}),
       ...(fixed ? { estimated_duration: d.terms.duration, payment_mode: d.terms.milestones.length > 0 ? 'by_milestone' : 'by_project' } : {}),
       ...(fixed && d.terms.milestones.length > 0 ? { milestones: d.terms.milestones } : {}),
-      ...this.deps.highlights(d.highlight_evidence_ids),
+      ...(invitation ? {} : this.deps.highlights(d.highlight_evidence_ids)),
     };
   }
 
@@ -319,6 +322,8 @@ export class SubmissionService {
     const preview = await store.claimPreview(previewId, termsHash);
     if (!preview) return { type: 'blocked', reason: await this.whyNotConfirmable(previewId) };
     const boosting = preview.type === 'boost';
+    const invited = Boolean(preview.details?.params.invitation_uid);
+    const type = boosting ? 'proposal_edit_terms' : invited ? 'proposal_accept_invitation' : 'proposal';
     await store.recordAction(actorId, boosting ? 'confirm_boost' : 'confirm_submit', preview.job_id, { preview_id: previewId, ...(preview.proposal_id ? { proposal_id: preview.proposal_id } : {}) });
     return upwork.gate.interactive(async () => {
       let result: Json | null = null;
@@ -326,9 +331,9 @@ export class SubmissionService {
       let trace: string | null = null;
       let broken = false;
       try {
-        result = await upwork.call('interactive', 'confirm_preview', 'confirm', { type: boosting ? 'proposal_edit_terms' : 'proposal', preview_id: previewId });
+        result = await upwork.call('interactive', 'confirm_preview', 'confirm', { type, preview_id: previewId });
         // A new preview or new bids to beat means Upwork did not submit this one.
-        if (result.submitted === false || pick(result, 'preview_id') || pick(result, 'boost')?.recommended_connects) {
+        if (result.submitted === false || ![undefined, previewId].includes(pick(result, 'preview_id')) || pick(result, 'boost')?.recommended_connects) {
           failure = pick(result, 'message') ?? 'the boost no longer takes a top slot. Start again for the current bids';
         }
       } catch (error) {
@@ -336,7 +341,7 @@ export class SubmissionService {
         trace = error instanceof UpworkError ? (error.body?.trace_id ?? null) : null;
         broken = true;
       }
-      const found = boosting ? await this.findBoosted(preview.proposal_id!) : await this.findSubmitted(preview.job_id);
+      const found = boosting ? await this.findBoosted(preview.proposal_id!) : await this.findSubmitted(preview.job_id, invited);
       const proposal = found ?? null;
       if (failure && !proposal && !boosting && failure.includes(JOB_GONE)) {
         // Not a fault to send by hand: the job is gone, so the card closes and says why.
@@ -369,11 +374,16 @@ export class SubmissionService {
   }
 
   /** Reads Upwork back, so "submitted" never rests on the confirm response alone. Undefined when Upwork does not answer. */
-  private async findSubmitted(jobId: string): Promise<Json | null | undefined> {
+  private async findSubmitted(jobId: string, invited: boolean): Promise<Json | null | undefined> {
     try {
-      const list = await this.deps.upwork.call('interactive', 'list_freelancer_proposals', 'list', { limit: 5 });
-      const nodes: Json[] = (list.data?.vendorProposals?.edges ?? []).map((e: Json) => e.node);
-      return nodes.find((n) => String(n.marketplaceJobPosting?.id) === jobId) ?? null;
+      // Upwork lists the answer to an invitation under a status of its own.
+      for (const params of invited ? [{ status: 'Activated', limit: 25 }, { limit: 5 }] : [{ limit: 5 }]) {
+        const list = await this.deps.upwork.call('interactive', 'list_freelancer_proposals', 'list', params);
+        const nodes: Json[] = (list.data?.vendorProposals?.edges ?? []).map((e: Json) => e.node);
+        const found = nodes.find((n) => String(n.marketplaceJobPosting?.id) === jobId);
+        if (found) return found;
+      }
+      return null;
     } catch {
       return undefined;
     }

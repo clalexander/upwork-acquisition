@@ -187,11 +187,12 @@ interface Sent {
   answers: { question: string; answer: string }[];
 }
 
-function sentByDraft({ draft, evidence }: Drafted): Sent {
+function sentByDraft({ job, draft, evidence }: Drafted): Sent {
   const { terms, cover_letter, screening_answers, highlight_evidence_ids } = draft.output;
   return {
     price: price(draft), duration: terms.contract_type === 'fixed' ? words(terms.duration) : null, milestones: terms.milestones,
-    highlights: attachable(evidence, highlight_evidence_ids).map((e) => e.title), letter: cover_letter, answers: screening_answers,
+    // Upwork takes none with the answer to an invitation (DEC-088).
+    highlights: job.invitation_uid ? [] : attachable(evidence, highlight_evidence_ids).map((e) => e.title), letter: cover_letter, answers: screening_answers,
   };
 }
 
@@ -201,7 +202,7 @@ function sentByPreview({ details }: PreviewRow, evidence: Evidence[]): Sent {
   const ids: string[] = ['portfolio_project_ids', 'work_history_ids', 'certificate_ids'].flatMap((k) => p[k] ?? []);
   const title = (id: string) => evidence.find((e) => [e.portfolio_project_id, e.work_history_id, e.certificate_id].includes(id))?.title ?? `Highlight ${id}`;
   return {
-    price: `${usd(p.charged_amount ?? 0)}${p.payment_mode ? ' fixed' : '/h'}`, duration: p.estimated_duration ? words(p.estimated_duration) : null, milestones: p.milestones ?? [],
+    price: `${usd(p.charged_amount ?? p.bid ?? 0)}${p.payment_mode ? ' fixed' : '/h'}`, duration: p.estimated_duration ? words(p.estimated_duration) : null, milestones: p.milestones ?? [],
     highlights: ids.map(title), letter: p.cover_letter ?? '', answers: p.answers ?? [],
   };
 }
@@ -334,6 +335,9 @@ function clientFold({ job }: CardData): Block {
     ]),
   ]);
 }
+
+/** What the client wrote to Chris with the invitation, apart from the posting. */
+const invitationFold = ({ job }: CardData): Block[] => (job.invitation_letter ? [fold('love_letter', 'Invitation', [], verbatim(job.invitation_letter))] : []);
 
 const postingFold = ({ job }: CardData): Block => fold('page_facing_up', 'Job posting', [], verbatim(job.detail?.description || job.summary.description));
 
@@ -489,10 +493,13 @@ function decision(data: Assessed, step: JobAsk): Block[] {
   }
   if (step === 'send_by_hand') {
     const { at, verified } = job.submit_failure!;
+    const [url, way] = job.invitation_uid
+      ? [PROPOSALS_URL, 'open your invitations on Upwork, accept this one']
+      : [job.url, 'open the job on Upwork, tap *Apply now* there'];
     return [
-      section(`*You confirmed it, and Upwork failed to submit it.* ${verified ? 'Nothing was sent and no Connects were spent.' : 'I could not read your proposals afterwards, so check there first that it was not sent.'}${job.detail ? '' : ' Upwork had not let me open the job page, so the client may ask for something that I could not see. *Apply now* on Upwork shows it.'}\nThe surest way now: open the job on Upwork, tap *Apply now* there, and copy what is in *What the client gets* below. I notice it within about an hour and follow it from there.`),
+      section(`*You confirmed it, and Upwork failed to submit it.* ${verified ? 'Nothing was sent and no Connects were spent.' : 'I could not read your proposals afterwards, so check there first that it was not sent.'}${job.detail ? '' : ' Upwork had not let me open the job page, so the client may ask for something that I could not see. *Apply now* on Upwork shows it.'}\nThe surest way now: ${way}, and copy what is in *What the client gets* below. I notice it within about an hour and follow it from there.`),
       actions(`job:${job.id}`, [
-        { ...link('Submit it on Upwork', job.url), style: 'primary' },
+        { ...link('Submit it on Upwork', url), style: 'primary' },
         button('prepare', 'Try again here', job.id),
         ...(job.detail || job.pasted_page ? [] : [button('paste_page', 'Paste the questions', job.id)]),
         button('change', 'Change something', job.id),
@@ -524,18 +531,14 @@ function decision(data: Assessed, step: JobAsk): Block[] {
       context('Waiting takes it off your list. If the client invites you, it comes back here as it is now.'),
     ];
   }
-  if (step === 'reply') {
-    return [
-      actions(`job:${job.id}`, [{ ...link('Answer the invitation', PROPOSALS_URL), style: 'primary' }, button('change', 'Change something', job.id), skip]),
-      context('Upwork only takes the answer to an invitation on its own page. The letter and the price to copy are below.'),
-    ];
-  }
   const questions = openQuestions(job, assessment);
   const n = questions.length === 1 ? '1 question' : `${questions.length} questions`;
-  if (step === 'apply' && !job.detail && !job.pasted_page) {
+  const prepare = button('prepare', step === 'reply' ? 'Yes, prepare my answer' : 'Yes, prepare it', job.id, 'primary');
+  const byHand = step === 'reply' ? ` You can also answer by hand, under <${PROPOSALS_URL}|your invitations on Upwork>.` : '';
+  if (step !== 'answer' && !job.detail && !job.pasted_page) {
     return [
-      actions(`job:${job.id}`, [button('prepare', 'Yes, prepare it', job.id, 'primary'), button('paste_page', 'Paste the questions', job.id), button('change', 'Change something', job.id), skip]),
-      context("I have not read this job page yet, so *Prepare* opens it first to see the client's questions. If Upwork does not open it for me, paste them with *Paste the questions*, and I prepare it from that. Nothing is sent by this."),
+      actions(`job:${job.id}`, [prepare, button('paste_page', 'Paste the questions', job.id), button('change', 'Change something', job.id), skip]),
+      context(`I have not read this job page yet, so *Prepare* opens it first to see the client's questions. If Upwork does not open it for me, paste them with *Paste the questions*, and I prepare it from that. Nothing is sent by this.${byHand}`),
     ];
   }
   return [
@@ -543,11 +546,11 @@ function decision(data: Assessed, step: JobAsk): Block[] {
       ? [section(`*My ${n} first, because the answers ${draft ? 'change' : 'go into'} the proposal*\n${bullets(questions.map((q) => q.question))}`)]
       : []),
     actions(`job:${job.id}`, [
-      step === 'answer' ? button('answer', `Yes, answer ${n}`, job.id, 'primary') : button('prepare', 'Yes, prepare it', job.id, 'primary'),
+      step === 'answer' ? button('answer', `Yes, answer ${n}`, job.id, 'primary') : prepare,
       ...(draft ? [button('change', 'Change something', job.id)] : []),
       skip,
     ]),
-    context(step === 'answer' ? `You can leave questions open.${draft ? '' : ' Then I write the proposal, for you to check and change.'} Nothing is sent by this.` : 'Next you see the official preview with the price in Connects. Nothing is sent by this.'),
+    context(step === 'answer' ? `You can leave questions open.${draft ? '' : ' Then I write the proposal, for you to check and change.'} Nothing is sent by this.` : `Next you see the official preview with the price in Connects. Nothing is sent by this.${byHand}`),
   ];
 }
 
@@ -569,7 +572,7 @@ export function jobCard(data: CardData): Pages {
   // Details stay folded, except what the client gets where Chris has to read or copy it now.
   const sent = draft && sentFold(
     'What the client gets', ['This is sent', 'green'],
-    step === 'submit' && data.preview ? sentByPreview(data.preview, data.evidence) : sentByDraft({ ...data, draft }), step === 'submit' || step === 'send_by_hand' || step === 'reply',
+    step === 'submit' && data.preview ? sentByPreview(data.preview, data.evidence) : sentByDraft({ ...data, draft }), step === 'submit' || step === 'send_by_hand',
   );
   return paginate(
     [
@@ -589,6 +592,7 @@ export function jobCard(data: CardData): Pages {
       matchFold({ ...data, assessment }),
       clientFold(data),
       ...(draft ? checksFold({ ...data, draft }) : []),
+      ...invitationFold(data),
       postingFold(data),
     ],
     [],

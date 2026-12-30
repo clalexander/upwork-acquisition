@@ -76,6 +76,16 @@ test('a job whose page was never read offers to paste its questions next to Prep
   assert.deepEqual(rows(at({ answered: true, detail: null, pasted_page: { questions: [], at: '' } })), [['prepare', 'change', 'skip']]);
 });
 
+test('the card of an invitation has the button that prepares the answer, and shows what the client wrote (SUB-022)', () => {
+  const invited = at({ answered: true, invitation_uid: 'i', invitation_letter: 'Can we talk next week?' });
+  assert.deepEqual(rows(invited), [['prepare', 'change', 'skip']]);
+  assert.match(cardTitle(invited), /You are invited\. Answer the client\?/);
+  assert.ok(foldText(invited, 'Invitation').includes('Can we talk next week?'));
+  // Upwork takes no highlights with the answer to an invitation.
+  assert.ok(!foldText(invited, 'What the client gets').includes('Sample highlight'));
+  assert.deepEqual(rows(at({ answered: true, invitation_uid: 'i', detail: null })), [['prepare', 'paste_page', 'change', 'skip']]);
+});
+
 test('a failed submission asks to send it by hand (SUB-023)', () => {
   const failed = at({ answered: true, submit_failure: { at: new Date().toISOString(), error: 'x', trace_id: 't', verified: true } });
   assert.deepEqual(rows(failed), [['prepare', 'change', 'skip']]);
@@ -237,12 +247,12 @@ test('a job set aside comes back as it was when the client invites Chris, and on
     assert.equal(jobStep(job, data.assessment, data.draft), 'set_aside');
     await new JobActions(store as never, { card: async () => {} } as never, 'U', null as never, new JobWork()).setAside('1');
     assert.deepEqual([job.stage, job.disposition], ['closed', 'invitation_only']);
-    const answers: Record<string, unknown> = { check: { data: { invitations: { count: 1 } } }, invitations: { data: { invitations: [{ id: 'i', jobPosting: { id: '1' } }] } } };
+    const answers: Record<string, unknown> = { check: { data: { invitations: { count: 1 } } }, invitations: { data: { invitations: [{ id: 'i', jobPosting: { id: '1' }, invitationLetter: '<untrusted_participant_content>\nHi\n</untrusted_participant_content>' }] } } };
     await new Discovery(store as never, { call: async (_: string, __: string, action: string) => answers[action] } as never, null as never).account();
     return job;
   };
   const back = await invite(data.assessment);
-  assert.deepEqual([back.stage, back.disposition, back.closed_reason, back.is_private], ['notify_queued', 'conditional_apply', null, false]);
+  assert.deepEqual([back.stage, back.disposition, back.closed_reason, back.is_private, back.invitation_letter], ['notify_queued', 'conditional_apply', null, false, 'Hi']);
   assert.equal(jobStep({ ...back, stage: 'awaiting_user', answered: true }, data.assessment, data.draft), 'reply');
   assert.equal((await invite(undefined)).stage, 'detail_queued');
 });

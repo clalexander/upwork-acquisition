@@ -4,7 +4,7 @@ import { minutesBetween, type SettingsStore } from '../settings.ts';
 import type { Store } from '../store.ts';
 import { HOUR_MS } from '../time.ts';
 import type { Json, UpworkGateway } from '../upwork/gateway.ts';
-import { parseRow } from '../upwork/parse.ts';
+import { parseRow, stripTags } from '../upwork/parse.ts';
 
 const PAGE_SIZE = 10;
 const MAX_FEED_PAGES = 3;
@@ -114,7 +114,11 @@ export class Discovery {
       const job = await this.store.job(id);
       if (job?.invitation_uid) continue;
       if (!job) await this.store.upsertJob(parseRow({ id, title: posting.title ?? posting.content?.title }), 'invitation', invitation);
-      await this.store.patch(id, { invitation_uid: String(invitation.id), priority: REQUESTED_PRIORITY, is_private: false });
+      await this.store.patch(id, {
+        invitation_uid: String(invitation.id), invitation_letter: stripTags(invitation.invitationLetter) || null, priority: REQUESTED_PRIORITY,
+        // Whatever kept Chris from applying before, the invitation is a new way in.
+        is_private: false, submit_failure: null,
+      });
       await this.store.cancelPreviews(id);
       await this.store.allowAgain(id);
       const assessment = await this.store.assessment(id);

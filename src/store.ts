@@ -57,6 +57,8 @@ export interface JobRow {
   priority: number;
   interest_level: number;
   invitation_uid: string | null;
+  /** What the client wrote to Chris with the invitation. */
+  invitation_letter: string | null;
   /** Upwork could not read it when Chris wanted to apply, so probably only invited freelancers can. */
   is_private: boolean;
   /** What Chris told about the job. It only grows, with `told` in `advance`. */

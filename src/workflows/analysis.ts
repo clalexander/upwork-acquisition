@@ -497,6 +497,7 @@ export class Analysis implements DraftEditor {
       }),
       untrusted('job', { title: job.title, description: job.detail?.description || description, listing: summary, upwork_detail: job.detail ? withoutText(job.detail.raw) : null }),
     ];
+    if (job.invitation_letter) parts.push(untrusted('invitation', job.invitation_letter));
     if (!job.detail) parts.push(trusted('posting_not_opened', NOT_OPENED));
     if (job.detail?.screening_questions?.length) parts.push(untrusted('screening_questions', job.detail.screening_questions));
     if (job.facts.length > 0) parts.push(trusted(CHRIS_FACTS, job.facts));

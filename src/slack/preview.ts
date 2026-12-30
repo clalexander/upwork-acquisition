@@ -39,7 +39,7 @@ export function proposalPreview(preview: PreviewRow, settings: Settings): Block[
       ['Valid until', slackTime(preview.expires_at)],
     ]),
     ...(notes.length > 0 ? [section(escapeText(notes.join('\n')))] : []),
-    confirmRow(preview, `Submit and spend ${total} Connects`, 'Go back'),
+    confirmRow(preview, preview.connects_base === null ? 'Submit, cost in Connects unknown' : `Submit and spend ${total} Connects`, 'Go back'),
   ];
 }
 

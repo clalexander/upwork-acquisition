@@ -42,6 +42,7 @@ export function sampleCard(settings: Settings): CardData & { assessment: Assessm
     priority: 10,
     interest_level: 3,
     invitation_uid: null,
+    invitation_letter: null,
     is_private: false,
     facts: [],
     turn: 0,

@@ -21,8 +21,8 @@ export interface Notifier {
   card(jobId: string): Promise<void>;
   /** The analysis of a job is done: posts its card, or updates it and says in its thread what is different now. */
   ready(jobId: string): Promise<void>;
-  /** Posts the card again as a new message, and leaves a pointer in place of the old one. */
-  repost(jobId: string): Promise<void>;
+  /** Posts the card again as a new message, and leaves a pointer in place of the old one. Returns the names of its buttons. */
+  repost(jobId: string): Promise<string[]>;
   /** Writes into the job's thread. `mention` is for what Chris waits for, because Slack is silent about replies in threads. */
   note(jobId: string, text: string, options?: { mention?: boolean }): Promise<void>;
   say(text: string, thread?: string | null): Promise<void>;

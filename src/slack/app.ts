@@ -238,7 +238,12 @@ export class SlackInterface implements Notifier {
 
   /** Posts the card of a job, or updates it. While a tap is handled, what was chosen stands in for its buttons. */
   async card(jobId: string): Promise<void> {
-    await this.outbox.inTurn(`card:${jobId}`, async () => {
+    await this.drawCard(jobId);
+  }
+
+  /** Returns the names of the buttons that the card has now. */
+  private drawCard(jobId: string): Promise<string[]> {
+    return this.outbox.inTurn(`card:${jobId}`, async () => {
       const { store } = this.services;
       const job = (await store.job(jobId))!;
       const data: CardData = { ...(await this.cardData(job)), busy: this.busy.get(jobId) };
@@ -256,6 +261,7 @@ export class SlackInterface implements Notifier {
       if (urgent) this.urgentCards.add(jobId);
       else this.urgentCards.delete(jobId);
       await this.threadPages(jobId, thread, more);
+      return main.flatMap((b) => (b.type === 'actions' ? b.elements : [])).filter((e: Block) => e.type === 'button').map((e: Block) => e.text.text as string);
     });
   }
 
@@ -284,12 +290,12 @@ export class SlackInterface implements Notifier {
     await store.saveShownOnCard(jobId, { assessment: assessment?.version ?? 0, draft: draft?.version ?? 0, invited });
   }
 
-  async repost(jobId: string): Promise<void> {
+  async repost(jobId: string): Promise<string[]> {
     const { store } = this.services;
     const before = (await store.job(jobId))!;
     await store.patch(jobId, { slack_ts: null, slack_channel: null });
-    await this.card(jobId);
-    if (!before.slack_ts) return;
+    const buttons = await this.drawCard(jobId);
+    if (!before.slack_ts) return buttons;
     const old = { channel: before.slack_channel!, ts: before.slack_ts };
     const after = (await store.job(jobId))!;
     await store.messages.add({
@@ -297,6 +303,7 @@ export class SlackInterface implements Notifier {
       text: `The card of "${before.title}"`, content: {}, status: 'replaced',
     });
     await this.outbox.shrink(old, before.title, { channel: after.slack_channel!, ts: after.slack_ts! });
+    return buttons;
   }
 
   /** Keeps the parts of a card that did not fit into its message up to date in the thread. */
@@ -602,7 +609,7 @@ export class SlackInterface implements Notifier {
       return { result: `✅ Boosted with ${preview.connects_boost} Connects, ${slackTime(new Date())}.${unlisted}`, outcome: `Boosted with ${preview.connects_boost} Connects` };
     }
     return {
-      result: `✅ Submitted for ${preview.connects_base ?? 0} Connects, ${slackTime(new Date())}.${unlisted}`,
+      result: `✅ Submitted${preview.connects_base === null ? '' : ` for ${preview.connects_base} Connects`}, ${slackTime(new Date())}.${unlisted}`,
       detail: 'I follow it from here, and tell you when the client does something that matters.',
     };
   }
