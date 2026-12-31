@@ -1,5 +1,4 @@
 import { log } from '../db.ts';
-import type { BoostTiming } from '../policy/strategy.ts';
 import type { Draft } from '../claude/schemas.ts';
 import { REQUESTED_PRIORITY } from '../policy/attention.ts';
 import type { JobRow, Move, Stage, Store } from '../store.ts';
@@ -58,7 +57,7 @@ export interface JobChanges {
   edit: DraftEdit;
   strategy_id?: string;
   interest_level?: number;
-  boost_timing?: BoostTiming | null;
+  boost_max?: number | null;
 }
 
 export function applyEdit(draft: Draft, edit: DraftEdit): Draft {
@@ -303,12 +302,28 @@ export class JobActions {
     return instead(before, 'I work on the draft and answer here.');
   }
 
-  async setBoostTiming(jobId: string, timing: BoostTiming | null): Promise<void> {
-    await this.store.recordAction(this.userId, 'set_boost_timing', jobId, { timing });
-    await this.store.patch(jobId, { boost_timing: timing });
-    await this.store.cancelPreviews(jobId);
-    await this.store.advance(jobId, 'preview_ready', 'awaiting_user');
-    await this.notifier.card(jobId);
+  /**
+   * The most Connects for a boost. Before the proposal is submitted it is a plan, which Submit approves as its button says
+   * it; null goes back to the suggestion. After that it changes what Chris approved, and only they can raise it (`mayRaise`).
+   */
+  async setBoostMax(jobId: string, max: number | null, { mayRaise }: { mayRaise: boolean }): Promise<string> {
+    const job = await this.existing(jobId);
+    if (!OVER.includes(job.stage)) {
+      await this.store.recordAction(this.userId, 'set_boost_max', jobId, { max });
+      await this.store.patch(jobId, { boost_max: max });
+      await this.refresh(jobId);
+      return max === 0 ? 'No boost for this one.' : max === null ? 'The most for a boost goes by the match again.' : `A boost may cost at most ${max} Connects. Submitting the proposal approves that.`;
+    }
+    const auto = job.auto_boost;
+    if (!auto) throw new Error('No automatic boost was approved with this proposal. "Check boost price" on its card boosts it by hand once the client is active.');
+    const most = max ?? 0;
+    if (most > auto.max && !mayRaise) throw new Error('Only Chris can raise the most for an approved boost, with "Change boost maximum" on the card.');
+    await this.store.recordAction(this.userId, 'set_boost_max', jobId, { max: most });
+    if (await this.store.isSubmitting(jobId)) throw new Error('The boost is being added right now, and that cannot be stopped.');
+    const changed = await this.store.changeAutoBoost(jobId, { max: most });
+    await this.refresh(jobId);
+    if (!changed) return 'I have already tried the boost of this proposal, so nothing changed.';
+    return most === 0 ? 'The automatic boost is off.' : `I boost this one by myself for at most ${most} Connects, once the client is active.`;
   }
 
   async skip(jobId: string, reason: string, exclude: { client?: boolean; keyword?: string } = {}): Promise<string> {

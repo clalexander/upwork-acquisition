@@ -5,12 +5,14 @@ import { trusted, untrusted } from '../claude/prompt.ts';
 import { getValue, log, setValue, type Sql } from '../db.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
 import type { Purpose } from '../policy/attention.ts';
-import { boostPlan, lateBoostLimit } from '../policy/money.ts';
+import { isArmed, placeName } from '../policy/bidding.ts';
+import { boostMaximum, lateBoostLimit } from '../policy/money.ts';
 import { boostState, clientIsActive, detectEvents, hasOffer, LIVE, nextLook, taskEnded } from '../policy/proposals.ts';
 import { isQuiet, type SettingsStore } from '../settings.ts';
 import type { ApplicationRow, JobRow, ProposalEventRow, Store } from '../store.ts';
 import { capitalized, cut, errorText } from '../text.ts';
 import { DAY_MS, HOUR_MS } from '../time.ts';
+import type { SubmissionService } from '../submission.ts';
 import { UpworkError, type Json, type UpworkGateway } from '../upwork/gateway.ts';
 import { parseDetail, parseProposal, type ProposalState } from '../upwork/parse.ts';
 import type { Notifier, ProposalNews } from './notifier.ts';
@@ -22,7 +24,7 @@ const DETAIL_FRESH_MS = 6 * HOUR_MS;
 const REFUSED_MS = 12 * HOUR_MS;
 const ADVICE_BATCH = 8;
 
-/** Follows submitted proposals, spots client activity, and suggests what to do about them. It never changes a proposal. */
+/** Follows submitted proposals, spots client activity, and suggests what to do about them. The only change it starts is a boost that Chris approved. */
 export class Proposals {
   private readonly sql: Sql;
   private readonly store: Store;
@@ -31,11 +33,12 @@ export class Proposals {
   private readonly policy: PolicyLibrary;
   private readonly settings: SettingsStore;
   private readonly notifier: Notifier;
+  private readonly submission: Pick<SubmissionService, 'autoBoost'>;
   private adviseAfter = 0;
   /** Looks wait until then, because they were ahead of the pace of the day (DEC-081). */
   private lookAfter = 0;
 
-  constructor(store: Store, upwork: UpworkGateway, claude: ClaudeGateway, policy: PolicyLibrary, settings: SettingsStore, notifier: Notifier) {
+  constructor(store: Store, upwork: UpworkGateway, claude: ClaudeGateway, policy: PolicyLibrary, settings: SettingsStore, notifier: Notifier, submission: Pick<SubmissionService, 'autoBoost'>) {
     this.sql = store.sql;
     this.store = store;
     this.upwork = upwork;
@@ -43,6 +46,7 @@ export class Proposals {
     this.policy = policy;
     this.settings = settings;
     this.notifier = notifier;
+    this.submission = submission;
   }
 
   /** Reads the proposal lists, links them to jobs and records status changes. */
@@ -114,9 +118,12 @@ export class Proposals {
       const events = detectEvents(last?.state ?? null, state);
       await this.store.saveProposalState(proposal_id, state);
       await this.setNextLook(proposal_id, nextLook(application.submitted_at, monitor, await this.freshProposals()));
+      // At every look, because the last one may have come while Upwork was busy.
+      const boosted = await this.submission.autoBoost(proposal_id);
+      if (boosted) log('automatic_boost', { proposal_id });
       if (events.length === 0) return true;
       log('proposal_events', { proposal_id, events });
-      const offered = clientIsActive(events) && (await this.offerPlannedBoost((await this.store.application(proposal_id))!, job, state, events.map((e) => e.detail)));
+      const offered = boosted || (clientIsActive(events) && (await this.offerPlannedBoost((await this.store.application(proposal_id))!, job, state, events.map((e) => e.detail))));
       await this.store.addEvents(proposal_id, events, offered);
     } catch (error) {
       if (error instanceof UpworkError && error.type === 'auth') await this.notifier.alert('upwork_auth', error.message, { urgency: 'now' });
@@ -124,6 +131,40 @@ export class Proposals {
       log('watch_failed', { proposal_id, error: errorText(error).slice(0, 300) });
       await this.setNextLook(proposal_id, new Date(Date.now() + minutes * 60_000));
     }
+    return true;
+  };
+
+  /** Tells Chris what came of a boost that the service made by itself. One of the night waits for the morning. */
+  tellBoosts = async (): Promise<boolean> => {
+    if (isQuiet(this.settings.current)) return false;
+    const application = await this.store.untoldBoost();
+    if (!application) return false;
+    const job = (await this.store.job(application.job_id))!;
+    const { max, outcome } = job.auto_boost!;
+    const about = await this.reminder(job);
+    // First, so that a message that fails is not sent again and again. The card shows the boost in any case.
+    await this.store.boostTold(job.id);
+    if (outcome?.type === 'boosted') {
+      await this.notifier.news({
+        application, purpose: 'boosted', about,
+        headline: `Boosted with ${outcome.connects} Connects, for ${placeName(outcome.place)} place`,
+        reason: `The client was going through the proposals, and you approved up to ${max} Connects when you submitted.`,
+      });
+    } else if (outcome) {
+      const bid = outcome.connects ? `I suggest ${outcome.connects} Connects, for ${placeName(outcome.place)} place. If the bids have moved, use *Work out a bid*.` : 'Upwork did not show me the bids. Enter the ones you see with *Work out a bid*, and I tell you what to bid.';
+      await this.notifier.news({
+        application, purpose: 'boost', about,
+        headline: 'The client is active, and my boost did not go through. Add it on Upwork?',
+        reason: `${outcome.reason ?? ''} ${bid} Your maximum is ${max}.`.trim(),
+      });
+    } else {
+      await this.notifier.news({
+        application, purpose: 'boost', about,
+        headline: 'The client is active, and a boost costs more than I may spend',
+        reason: `I did not boost. You approved up to ${max} Connects, and I keep a reserve for new proposals. I try again by myself when you raise the maximum.`,
+      });
+    }
+    if (job.slack_ts) await this.notifier.card(job.id);
     return true;
   };
 
@@ -162,23 +203,23 @@ export class Proposals {
   }
 
   /**
-   * "Submit organically, boost when the client is active": the plan was made when the proposal was sent,
-   * so the first sign of activity goes straight to Chris without waiting for advice.
+   * For a proposal without an approved boost, such as one that Chris sent on Upwork: the first sign of activity goes
+   * straight to Chris without waiting for advice.
    */
   private async offerPlannedBoost(application: ApplicationRow, job: JobRow, state: ProposalState, signs: string[]): Promise<boolean> {
     // At night nobody could act on it. The advice of the morning takes up what happened.
-    if (isQuiet(this.settings.current)) return false;
+    if (isQuiet(this.settings.current) || job.auto_boost) return false;
     const facts = await this.store.boostCase(application, job);
-    const plan = boostPlan(job, application.strategy?.bidding ?? null, facts.balance, 0, this.settings.current);
-    if (plan.timing !== 'when_client_active' || plan.limit <= 0) return false;
-    const { closed, waiting, too_dear } = boostState(facts, state, plan.limit, this.settings.current.boost.client_active_within_hours);
+    const limit = boostMaximum(job, application.strategy?.bidding ?? null, facts.balance, 0, this.settings.current);
+    if (limit <= 0) return false;
+    const { closed, waiting, too_dear } = boostState(facts, state, limit, this.settings.current.boost.client_active_within_hours);
     if (closed || waiting || too_dear) return false;
     await this.notifier.news({
       application,
       purpose: 'boost',
       headline: 'The client is going through the proposals now',
       about: await this.reminder(job),
-      reason: `You planned a boost for this moment. ${capitalized(signs.join(', '))}. ${standing(state)} The limit for this job is ${plan.limit} Connects.`,
+      reason: `You planned a boost for this moment. ${capitalized(signs.join(', '))}. ${standing(state)} The limit for this job is ${limit} Connects.`,
     });
     return true;
   }
@@ -268,7 +309,7 @@ export class Proposals {
         changes_since_last_advice: events.map((e) => ({ type: e.type, detail: e.detail, at: e.created_at })),
         latest_looks_newest_first: states.map((s) => ({ at: s.observed_at, ...s.state })),
         boosted: application.boosted,
-        boost_not_possible_because: state ? (boost.closed ?? boost.waiting ?? boost.too_dear) : 'it was not looked at yet',
+        boost_not_possible_because: isArmed(job.auto_boost) ? `the service adds the boost by itself, up to ${job.auto_boost.max} Connects, and tells Chris` : state ? (boost.closed ?? boost.waiting ?? boost.too_dear) : 'it was not looked at yet',
         boosting_ends_at: boost.ends_at,
         boost_limit_connects: limit,
         connects_balance: balance,

@@ -100,6 +100,14 @@ export const SettingsSchema = z.strictObject({
     average_base_connects: z.number().positive(),
     /** A boost is only possible while the client was seen opening or answering proposals this recently. */
     client_active_within_hours: z.number().positive(),
+    /** How a bid is chosen from the live bids (`src/policy/bidding.ts`). */
+    bidding: z.strictObject({
+      /** A bid goes over the one it beats by this share, and by at least so many Connects. */
+      cushion_share: z.number().min(0),
+      cushion_min: z.number().int().min(1),
+      /** Each place higher may add this share of the most that a boost may cost. */
+      place_share: z.number().min(0),
+    }).default({ cushion_share: 0.1, cushion_min: 3, place_share: 0.1 }),
     usd_per_connect: z.number().positive(),
   }),
   upwork: z.strictObject({

@@ -55,6 +55,7 @@ export async function forgetUpworkData(sql: Sql): Promise<Forgotten> {
     // Upwork's title, text, budget, client and posting time go; the kind of contract stays, as a label of the service.
     await sql`
       update job set summary = ${sql.json(summary as never)}, title = ${summary.title}, url = ${summary.url}, detail = null, pasted_page = null, invitation_letter = null,
+        auto_boost = auto_boost #- '{outcome,reason}',
         client_id = null, published_at = null, forgotten_at = now()
       where id = ${words.id}`;
     await sql`update application set job_title = ${summary.title} where job_id = ${words.id} and updated_at < ${old}`;

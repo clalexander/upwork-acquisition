@@ -16,7 +16,6 @@ export const CATEGORIES = [
  * Never with the proposal itself: a boost in the top four is charged even when the client never looks at the job again.
  */
 export const BOOST_TIMINGS = ['never', 'when_client_active'] as const;
-export type BoostTiming = (typeof BOOST_TIMINGS)[number];
 
 export const StrategySchema = z.strictObject({
   type: z.literal('strategy'),

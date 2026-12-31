@@ -67,6 +67,9 @@ test('what the client gets stands apart from what is only for Chris (FR-035)', (
   // At the second step it shows the request that Submit confirms, not the newest draft.
   const preview = { type: 'proposal', preview_id: 'p', terms_hash: 'h', connects_base: 8, connects_boost: 0, expires_at: new Date(), details: { params: { charged_amount: 95, cover_letter: 'The confirmed letter', portfolio_project_ids: ['1'] }, balance: 100, boost: null, notes: [] } };
   const submit = foldText(at({ stage: 'preview_ready' }, { preview: preview as never }), 'What the client gets');
+  // The button names both things that it approves (DEC-089).
+  const confirm = JSON.stringify(jobCard(at({ stage: 'preview_ready', boost_max: 60 }, { preview: preview as never })).main);
+  assert.ok(confirm.includes('Submit for 8 Connects, boost later for up to 60') && confirm.includes('p|h|60'));
   assert.ok(['The confirmed letter', '$95/h', 'Sample highlight: platform rescue'].every((x) => submit.includes(x)) && !submit.includes(cover_letter.slice(0, 40)));
 });
 
@@ -121,7 +124,7 @@ test('every kind of input is read: text, radio buttons, checkboxes, menus and nu
   pick('q2', { selected_options: [{ value: '0' }, { value: '2' }] });
   pick('q3', { value: ' The order platform ' });
   pick('amount', { value: '140' });
-  pick('timing', { selected_option: { value: 'when_client_active' } });
+  pick('boost_max', { value: '150' });
   pick('highlights', { selected_options: [{ value: 'E1' }, { value: 'E2' }] });
   pick('interest', { selected_option: { value: '5' } });
   pick('instruction', { value: 'Shorter' });
@@ -134,7 +137,7 @@ test('every kind of input is read: text, radio buttons, checkboxes, menus and nu
     screening_answers: [{ question: 'Describe a similar system you made faster.', answer: 'A new answer' }],
     amount: 140, highlight_evidence_ids: ['E1', 'E2'],
   });
-  assert.equal(changes.boost_timing, 'when_client_active');
+  assert.equal(changes.boost_max, 150);
   assert.equal(changes.interest_level, 5);
   assert.equal(changes.instruction, 'Shorter');
 });

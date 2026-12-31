@@ -6,8 +6,9 @@ import { ClientMessages } from './client-messages.ts';
 import { MessageLog, newsKey } from './messages.ts';
 import { isRequested, jobStep, REQUESTED_PRIORITY, type NewsPlace, type Purpose } from './policy/attention.ts';
 import { activeSince, boostState, type BoostCase, type BoostRefusal, type BoostState, type ProposalEvent, type ProposalEventType } from './policy/proposals.ts';
-import type { BoostTiming, Strategy } from './policy/strategy.ts';
-import { lateBoostLimit, type LiveBoost } from './policy/money.ts';
+import type { Strategy } from './policy/strategy.ts';
+import type { AutoBoost, LiveBoost } from './policy/bidding.ts';
+import { lateBoostLimit } from './policy/money.ts';
 import type { Disposition, ScoredVerdict } from './policy/score.ts';
 import type { Settings } from './settings.ts';
 import type { Json } from './upwork/gateway.ts';
@@ -66,7 +67,10 @@ export interface JobRow {
   /** Goes up with everything new that Chris says about the job, so that a step can tell whether its work still counts. */
   turn: number;
   fixed_strategy_id: string | null;
-  boost_timing: BoostTiming | null;
+  /** The most Connects for a boost, as Chris set it. Null goes by the score and the strategy. */
+  boost_max: number | null;
+  /** What Chris approved by submitting. Null when they submitted elsewhere, or without a boost. */
+  auto_boost: AutoBoost | null;
   attempts: number;
   retry_at: Date | null;
   /** Why it waits until `retry_at`. */
@@ -215,7 +219,7 @@ export interface ProposalEventRow extends ProposalEvent {
 const AUCTION_LOOKS = 200;
 const json = (sql: Sql, value: unknown) => sql.json(value as never);
 /** Columns of a job that hold JSON. `facts` is left out, because it is never replaced. */
-const JOB_JSON: readonly (keyof JobRow)[] = ['summary', 'detail', 'submit_failure', 'pasted_page'];
+const JOB_JSON: readonly (keyof JobRow)[] = ['summary', 'detail', 'submit_failure', 'pasted_page', 'auto_boost'];
 
 /** Which assessment and draft a card shows, and whether it says that the client invited Chris. */
 export interface CardVersions {
@@ -565,6 +569,26 @@ export class Store {
   /** Upwork accepted the bid; the next look at the proposal confirms it. */
   async markBoosted(proposalId: string, connects: number): Promise<void> {
     await this.sql`update application set boosted = true, connects_bid = ${connects} where proposal_id = ${proposalId}`;
+  }
+
+  /** Changes the approved boost of a job, unless it was tried already. Returns whether it did. */
+  async changeAutoBoost(jobId: string, patch: Partial<AutoBoost>): Promise<boolean> {
+    const rows = await this.sql`
+      update job set auto_boost = auto_boost || ${json(this.sql, patch)} where id = ${jobId} and jsonb_typeof(auto_boost->'outcome') = 'null' returning id`;
+    // A new maximum counts at once, not only at the next look.
+    if (rows.length > 0 && patch.max !== undefined) await this.sql`update application set watch_at = now() where job_id = ${jobId}`;
+    return rows.length > 0;
+  }
+
+  /** A proposal whose automatic boost Chris has not heard about. */
+  async untoldBoost(): Promise<ApplicationRow | undefined> {
+    const [row] = await this.sql<ApplicationRow[]>`
+      select a.* from application a join job j on j.id = a.job_id where j.auto_boost->'tell' = 'true'::jsonb order by a.submitted_at limit 1`;
+    return row;
+  }
+
+  async boostTold(jobId: string): Promise<void> {
+    await this.sql`update job set auto_boost = auto_boost || '{"tell": false}'::jsonb where id = ${jobId}`;
   }
 
   /** What decides whether a proposal can still get a boost. */

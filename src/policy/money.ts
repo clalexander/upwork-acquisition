@@ -1,6 +1,7 @@
 import type { Settings } from '../settings.ts';
 import { lowestRate, meetsMinimum } from './score.ts';
-import type { BoostTiming, Strategy } from './strategy.ts';
+import { isArmed, type AutoBoost } from './bidding.ts';
+import type { Strategy } from './strategy.ts';
 
 /** The most Connects a boost may cost for this job, never touching the reserve for base applications. */
 export function boostCeiling(score: number, interest: number, balance: number | null, baseCost: number, boost: Settings['boost']): number {
@@ -14,48 +15,54 @@ export function boostCeiling(score: number, interest: number, balance: number | 
         (boost.budget.remaining_connects / boost.budget.planned_applications) * band.multiplier * interestMultiplier,
       )
     : band.cap * interestMultiplier;
-  const spendable = balance - baseCost - boost.reserve_applications * boost.average_base_connects;
-  return Math.max(0, Math.floor(Math.min(wanted, spendable)));
+  return Math.max(0, Math.floor(Math.min(wanted, spendableOnBoost(balance - baseCost, boost))));
 }
 
-export interface BoostPlan {
-  timing: BoostTiming;
-  /** The most Connects the later boost may cost; 0 means no boost. */
-  limit: number;
+/** What a boost may take from a balance without touching the reserve for new proposals (OR-011). */
+export const spendableOnBoost = (balance: number, boost: Settings['boost']): number => balance - boost.reserve_applications * boost.average_base_connects;
+
+interface BoostJob {
+  score: number | null;
+  interest_level: number;
+  boost_max: number | null;
+  auto_boost: AutoBoost | null;
+  invitation_uid: string | null;
 }
 
-/** Chris's choice for the job wins over the strategy. A job that was never scored gets the lowest band. */
-export function boostPlan(
-  job: { score: number | null; interest_level: number; boost_timing: BoostTiming | null },
+/**
+ * The most Connects the later boost of a proposal may cost; 0 means no boost. Chris's number for the job wins over the
+ * strategy. A job that was never scored gets the lowest band, and Upwork boosts no answer to an invitation.
+ */
+export function boostMaximum(
+  job: BoostJob,
   bidding: Strategy['bidding'] | null,
   balance: number | null,
   baseCost: number,
   settings: Pick<Settings, 'boost'>,
-): BoostPlan {
-  const timing = job.boost_timing ?? bidding?.boost ?? 'never';
-  if (timing === 'never') return { timing, limit: 0 };
+): number {
+  if (job.invitation_uid) return 0;
+  if (job.boost_max !== null) return job.boost_max;
+  if ((bidding?.boost ?? 'never') === 'never') return 0;
   const { boost } = settings;
   const score = job.score ?? Math.min(...boost.bands.map((b) => b.min_score));
-  // A strategy that never boosts has no share; Chris's own choice then gets all of the limit.
+  // A strategy that never boosts has no share; asked for all the same, a boost gets all of the limit.
   const share = bidding?.share_of_ceiling || 1;
-  return { timing, limit: Math.floor(boostCeiling(score, job.interest_level, balance, baseCost, boost) * share) };
+  return Math.floor(boostCeiling(score, job.interest_level, balance, baseCost, boost) * share);
 }
 
-/** The most Connects for a boost of a proposal that is already submitted, whatever was planned when it was sent. */
+/**
+ * The most Connects for a boost of a proposal that is already submitted: what Chris approved with it, or else what the job
+ * is worth, whatever was planned when it was sent. Neither touches the reserve.
+ */
 export function lateBoostLimit(
-  job: { score: number | null; interest_level: number },
+  job: BoostJob,
   application: { strategy: Pick<Strategy, 'bidding'> | null },
   balance: number | null,
   settings: Pick<Settings, 'boost'>,
 ): number {
-  return boostPlan({ ...job, boost_timing: 'when_client_active' }, application.strategy?.bidding ?? null, balance, 0, settings).limit;
-}
-
-/** The auction as an official preview shows it. */
-export interface LiveBoost {
-  available: boolean;
-  recommended_connects?: number;
-  max_boost_connects?: number;
+  if (isArmed(job.auto_boost)) return balance === null ? 0 : Math.max(0, Math.min(job.auto_boost.max, spendableOnBoost(balance, settings.boost)));
+  const bidding = { boost: 'when_client_active', share_of_ceiling: application.strategy?.bidding.share_of_ceiling ?? 1 } as const;
+  return boostMaximum({ ...job, boost_max: null }, bidding, balance, 0, settings);
 }
 
 export interface Terms {

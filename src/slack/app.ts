@@ -6,6 +6,7 @@ import { clientTask, clientTaskId, MessageLog, newsKey, roomKey, type MessageRow
 import { jobUrgency, placeNews, PURPOSE_ASKS } from '../policy/attention.ts';
 import { missingParts } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
+import { placeName, suggestBid } from '../policy/bidding.ts';
 import { taskEnded } from '../policy/proposals.ts';
 import { funnel, listJobs, newestProposals, outstanding, periods, serviceState, statusText, summary, type JobList, type Outstanding } from '../report.ts';
 import { isQuiet, type Settings, type SettingsStore, type Thresholds } from '../settings.ts';
@@ -19,10 +20,10 @@ import type { Notifier, ProposalNews } from '../workflows/notifier.ts';
 import type { Proposals } from '../workflows/proposals.ts';
 import type { Review, StackView } from '../workflows/review.ts';
 import { PAUSABLE, readNow, setPaused, setPauses, type Pausable } from '../workflows/runner.ts';
-import { answersModal, changeModal, pastePageModal, readForm, skipModal } from './card-form.ts';
+import { answersModal, boostMaxModal, changeModal, pastePageModal, readBids, readConnects, readForm, skipModal, workOutBidModal } from './card-form.ts';
 import { clientMessageBlocks, clientMessageText, clientMessageTitle, REPLY_ACTIONS, replyModal } from './client-message.ts';
 import { homeBlocks } from './home.ts';
-import { cardTitle, earlierDraft, jobCard, matchText, type CardData } from './job-card.ts';
+import { boostOf, cardTitle, earlierDraft, jobCard, matchText, type CardData } from './job-card.ts';
 import { escape, escapeText, readOne, ROW_VALUE, rowAction, slackTime, type Block, type FormState } from './kit.ts';
 import { newsBlocks, newsText, newsTitle, reviewBlocks, waitsForChris, type NewsContent, type NewsData } from './news.ts';
 import { Outbox } from './outbox.ts';
@@ -357,7 +358,7 @@ export class SlackInterface implements Notifier {
     const [job, [look], ready] = await Promise.all([store.job(application.job_id), store.proposalStates(proposalId, 1), store.readyPreview(application.job_id)]);
     const state = look?.state ?? null;
     return {
-      purpose, content, application, state, open: status === 'open',
+      purpose, content, application, state, open: status === 'open', auto: job?.auto_boost ?? null,
       boost: await store.boostState(application, job, state, settings.current),
       preview: purpose === 'boost' && ready?.type === 'boost' ? ready : undefined,
       settings: settings.current,
@@ -582,8 +583,8 @@ export class SlackInterface implements Notifier {
     };
   }
 
-  private async confirm(previewId: string, hash: string): Promise<Outcome> {
-    const result = await this.services.submission.confirm(this.userId, previewId, hash);
+  private async confirm(previewId: string, hash: string, boostMax: number): Promise<Outcome> {
+    const result = await this.services.submission.confirm(this.userId, previewId, hash, boostMax);
     if (result.type === 'blocked') {
       await this.expirePreviews();
       return { result: `⚠️ ${escape(result.reason)}` };
@@ -610,7 +611,7 @@ export class SlackInterface implements Notifier {
     }
     return {
       result: `✅ Submitted${preview.connects_base === null ? '' : ` for ${preview.connects_base} Connects`}, ${slackTime(new Date())}.${unlisted}`,
-      detail: 'I follow it from here, and tell you when the client does something that matters.',
+      detail: `I follow it from here, and tell you when the client does something that matters.${boostMax > 0 ? ` Once they open or answer proposals, I boost it by myself for at most ${boostMax} Connects.` : ''}`,
     };
   }
 
@@ -637,8 +638,9 @@ export class SlackInterface implements Notifier {
 
   /** Why a boost that waits for Chris has had its moment, or null. */
   private async boostEnded(proposalId: string, { content, status }: MessageRow): Promise<Partial<NewsContent> | null> {
-    const { boost, preview } = await this.newsData(proposalId, 'boost', content as NewsContent, status);
+    const { boost, preview, application } = await this.newsData(proposalId, 'boost', content as NewsContent, status);
     if (preview) return null;
+    if (application.boosted) return { result: 'Upwork shows this proposal as boosted now.', outcome: 'Boosted' };
     if (boost?.closed) return { result: `The window for this has closed: ${boost.closed}. Nothing was spent.`, outcome: 'Too late for a boost' };
     if (boost?.waiting) return { result: `The moment has passed: ${boost.waiting}. Nothing was spent. I ask again when the client comes back.`, outcome: 'No boost now, the client went quiet', lapsed: true };
     return null;
@@ -809,6 +811,15 @@ export class SlackInterface implements Notifier {
     on('keep_draft', async ({ value, thread }) => this.decided(value, await this.onJob(value, thread, 'go on with the draft', async () => ({ result: await jobs.keepDraft(value) }))));
     on('set_aside', async ({ value, thread }) => this.decided(value, await this.onJob(value, thread, 'wait for an invitation', async () => ({ result: await jobs.setAside(value) }))));
     on('reopen', ({ value, thread }) => this.onJob(value, thread, 'Reopen', async () => ({ result: await jobs.reopen(value) })));
+    on('change_boost', async ({ value, trigger }) => {
+      const job = (await store.job(value))!;
+      const data = await this.cardData(job);
+      await open(trigger, boostMaxModal(job, job.auto_boost?.max ?? (data.draft ? boostOf({ ...data, draft: data.draft }).max : 0)));
+    }, { opens: true });
+    on('work_out_bid', async ({ value, trigger }) => {
+      const job = (await store.job(value))!;
+      await open(trigger, workOutBidModal(job, job.auto_boost?.max ?? null));
+    }, { opens: true });
     on('prepare_boost', async ({ value, thread }) => {
       const [proposalId, connects] = value.split('|');
       await this.onProposal('boost', proposalId, thread, 'check the boost price', () => this.checkBoost(proposalId, connects ? Number(connects) : null));
@@ -822,8 +833,8 @@ export class SlackInterface implements Notifier {
       else await this.onJob(preview.job_id, thread, choice, () => run(preview));
     };
     on('confirm', async ({ value, thread }) => {
-      const [previewId, hash] = value.split('|');
-      await onPreview(previewId, thread, 'confirm', () => this.confirm(previewId, hash));
+      const [previewId, hash, boostMax] = value.split('|');
+      await onPreview(previewId, thread, 'confirm', () => this.confirm(previewId, hash, Number(boostMax ?? 0)));
       // A submitted proposal is a decision; a boost is not about the review.
       const preview = await store.preview(previewId);
       if (preview?.type === 'proposal' && preview.status === 'confirmed') await this.services.review.decided(preview.job_id);
@@ -996,6 +1007,17 @@ export class SlackInterface implements Notifier {
           result: await jobs.respond(job.id, changes),
           ...(changes.instruction ? { detail: `You asked: ${escape(changes.instruction)}` } : {}),
         })),
+    );
+    on('change_boost', async (state) => readConnects(state), async (max, job) => this.note(job.id, await jobs.setBoostMax(job.id, max, { mayRaise: true })));
+    on(
+      'work_out_bid',
+      async (state) => ({ boost: readBids(state), max: readConnects(state) }),
+      async ({ boost, max }, job) => {
+        const bid = suggestBid(boost, max, this.services.settings.current.boost.bidding);
+        await this.note(job.id, bid
+          ? `*Bid ${bid.connects} Connects*, for ${placeName(bid.place)} place. If Upwork asks for more than that at least, its minimum is enough. You cannot change the bid later.`
+          : `No boost: even the cheapest place costs more than ${max} Connects.`, { mention: true });
+      },
     );
     on(
       'skip',

@@ -1,4 +1,5 @@
 import { headlineOf, PURPOSE_ASKS, type Ask, type Purpose } from '../policy/attention.ts';
+import type { AutoBoost } from '../policy/bidding.ts';
 import { taskEnded, type BoostState } from '../policy/proposals.ts';
 import type { Settings } from '../settings.ts';
 import type { ApplicationRow, PreviewRow } from '../store.ts';
@@ -29,6 +30,8 @@ export interface NewsData {
   application: ApplicationRow;
   state: ProposalState | null;
   boost: BoostState | null;
+  /** What Chris approved with the proposal. */
+  auto: AutoBoost | null;
   /** The official boost preview that waits for Chris's confirmation. */
   preview: PreviewRow | undefined;
   busy?: string | undefined;
@@ -47,7 +50,7 @@ function newsAsk({ purpose, open, content, preview, boost }: NewsData): Ask {
 }
 
 function newsButtons(data: NewsData): Block[] {
-  const { purpose, open, content, application: a, boost, preview, busy, settings } = data;
+  const { purpose, open, content, application: a, boost, auto, preview, busy, settings } = data;
   const page = link('Open the proposal', proposalUrl(a.proposal_id));
   const row = (...buttons: Block[]) => actions(`news:${a.proposal_id}`, buttons);
   if (busy) return [busyLine(busy)];
@@ -57,11 +60,11 @@ function newsButtons(data: NewsData): Block[] {
     if (open && content.connects !== null && !boost?.closed && !boost?.waiting) {
       return [row(button('prepare_boost', `Check a boost with ${content.connects} Connects`, `${a.proposal_id}|${content.connects}`, 'primary'), button('news_dismiss', 'Not now', a.proposal_id), page)];
     }
-    const { buttons, note } = boostChoice(a, boost, open ? 'primary' : undefined);
+    const { buttons, note } = boostChoice(a, boost, auto, open ? 'primary' : undefined);
     return [
       ...(note ? [context(note)] : []),
       row(...buttons, ...(open ? [button('news_dismiss', 'Not now', a.proposal_id)] : []), page),
-      ...(open && buttons.length > 0 ? [context('Step 1 of 2. You see the live bids and the price first. Nothing is spent by this.')] : []),
+      ...(open && buttons.some((b) => b.action_id === 'prepare_boost') ? [context('Step 1 of 2. You see the live bids and the price first. Nothing is spent by this.')] : []),
     ];
   }
   if (!ACTIONABLE.includes(purpose)) return [row(page)];

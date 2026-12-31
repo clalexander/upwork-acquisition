@@ -1,5 +1,6 @@
 import { attachable, type Evidence } from '../policy/library.ts';
-import { boostPlan, effectiveRate, grossRevenue } from '../policy/money.ts';
+import { isArmed, type AutoBoost } from '../policy/bidding.ts';
+import { boostMaximum, effectiveRate, grossRevenue } from '../policy/money.ts';
 import type { Strategy } from '../policy/strategy.ts';
 import { headlineOf, jobAsk, jobStep, jobUrgency, openQuestions, type Ask, type JobAsk } from '../policy/attention.ts';
 import type { BoostState } from '../policy/proposals.ts';
@@ -13,7 +14,6 @@ import { usd } from '../text.ts';
 import { HOUR_MS } from '../time.ts';
 import { PROPOSALS_URL, stripTags, TIER_FLOORS, type ProposalState } from '../upwork/parse.ts';
 import type { ReviewPeek } from '../workflows/review.ts';
-import { TIMING_LABELS } from './card-form.ts';
 import {
   actions, ago, bullets, busyLine, button, checkbox, context, divider, escape, fields, fold, left, link, opening, paginate, resultLine, section, slackTime, table, verbatim, words,
   type Block, type Color, type Pages, type Tag,
@@ -141,12 +141,13 @@ function opportunity(draft: DraftRow): string {
   return `*About ${usd(revenue.base)}* (${usd(revenue.low)} to ${usd(revenue.high)})\n${terms.hours.base} h at ${usd(terms.amount)}/h, estimated`;
 }
 
-function boostOf({ job, draft, balance, settings }: Drafted) {
+/** What a proposal costs in Connects, and the most for its boost. */
+export function boostOf({ job, draft, balance, settings }: Drafted) {
   const base = job.detail?.connects_cost ?? null;
-  const plan = boostPlan(job, draft.strategy_snapshot.bidding, balance, base ?? settings.boost.average_base_connects, settings);
-  const text = plan.limit === 0 ? 'no boost' : `up to ${plan.limit} boost later`;
-  const planned = plan.limit === 0 ? 'No boost planned.' : `It goes out without a boost. ${TIMING_LABELS[plan.timing]}, for at most ${plan.limit} Connects.`;
-  return { base, text, planned, most: (base ?? 0) + plan.limit };
+  const max = boostMaximum(job, draft.strategy_snapshot.bidding, balance, base ?? settings.boost.average_base_connects, settings);
+  const text = max === 0 ? 'no boost' : `up to ${max} boost later`;
+  const planned = max === 0 ? 'No boost planned.' : `It goes out without a boost. Once the client opens or answers proposals, I boost it by myself for at most ${max} Connects.`;
+  return { base, text, planned, max, most: (base ?? 0) + max };
 }
 
 function overview(data: Assessed): Block {
@@ -435,22 +436,27 @@ function closedCard(data: CardData, ask: Ask): Pages {
 }
 
 /** The button for a boost that can still be added, or why there is none. */
-export function boostChoice(a: ApplicationRow, boost: BoostState | null, style?: 'primary'): { buttons: Block[]; note: string | null } {
+export function boostChoice(a: ApplicationRow, boost: BoostState | null, auto: AutoBoost | null, style?: 'primary'): { buttons: Block[]; note: string | null } {
   if (a.boosted || !boost) return { buttons: [], note: null };
   if (boost.closed) return { buttons: [], note: `No boost: ${boost.closed}.` };
-  if (boost.waiting) return { buttons: [], note: `No boost yet: ${boost.waiting}. Upwork charges a top place even when nobody looks at it, so I wait for that.` };
+  const armed = isArmed(auto);
+  const change = auto && !auto.outcome ? [button('change_boost', 'Change boost maximum', a.job_id)] : [];
+  if (armed && !boost.too_dear) return { buttons: change, note: `I boost this by myself for at most ${auto.max} Connects, ${boost.waiting ? 'once the client opens or answers proposals' : 'at my next look, because the client is active'}.` };
+  if (boost.waiting) return { buttons: change, note: `No boost yet: ${boost.waiting}. Upwork charges a top place even when nobody looks at it, so I wait for that.` };
   const check = (text: string, connects: number | '' = '') => button('prepare_boost', text, `${a.proposal_id}|${connects}`, style);
-  if (!boost.too_dear) return { buttons: [check('Check boost price')], note: null };
+  // Upwork did not take it from the service, so Chris adds it on the page of the proposal.
+  if (auto?.outcome?.type === 'refused') return { buttons: [button('work_out_bid', 'Work out a bid', a.job_id, style)], note: 'My boost did not go through. You can still try it on Upwork, on the page of the proposal.' };
+  if (!boost.too_dear) return { buttons: [check('Check boost price'), ...change], note: null };
   const { needed, affordable } = a.boost_refusal!;
   return {
-    buttons: [needed! <= (affordable ?? 0) ? check(`Go higher: check ${needed} Connects`, needed!) : check('Check the price again')],
+    buttons: [needed! <= (affordable ?? 0) ? check(`Go higher: check ${needed} Connects`, needed!) : check('Check the price again'), ...change],
     note: `At the last check ${ago(new Date(a.boost_refusal!.at))}, ${boost.too_dear}.`,
   };
 }
 
 function submittedCard(data: CardData, ask: Ask): Pages {
   const { job, assessment, draft, application: a, state, busy, boost, preview, settings } = data;
-  const choice = a && !preview ? boostChoice(a, boost) : null;
+  const choice = a && !preview ? boostChoice(a, boost, job.auto_boost) : null;
   const sent = a ? sentByUpwork(a) : null;
   return paginate(
     [
@@ -489,7 +495,7 @@ function decision(data: Assessed, step: JobAsk): Block[] {
   const { job, assessment, previous, draft, preview, settings } = data;
   const skip = button('skip', 'Skip', job.id);
   if (step === 'submit') {
-    return preview ? [section('*Last step.* Submit sends exactly what is in *What the client gets* below, and nothing else. Nothing has been sent yet.'), ...proposalPreview(preview, settings)] : [];
+    return preview ? [section('*Last step.* Submit sends exactly what is in *What the client gets* below, and nothing else. Nothing has been sent yet.'), ...proposalPreview(preview, settings, draft ? boostOf({ ...data, draft }).max : 0)] : [];
   }
   if (step === 'send_by_hand') {
     const { at, verified } = job.submit_failure!;

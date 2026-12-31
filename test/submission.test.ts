@@ -5,6 +5,7 @@ import { questionsIn, SubmissionService, type SubmissionStore } from '../src/sub
 import type { BoostRefusal } from '../src/policy/proposals.ts';
 import type { ApplicationRow, DraftRow, JobRow, PreviewRow, Stage } from '../src/store.ts';
 import { isAllowed } from '../src/upwork/access.ts';
+import type { ProposalState } from '../src/upwork/parse.ts';
 import { UpworkError } from '../src/upwork/gateway.ts';
 import { settings } from './fixtures.ts';
 
@@ -13,9 +14,9 @@ const JOB = '1';
 const PROPOSAL = '7';
 type Json = Record<string, any>;
 
-function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; cooldown?: number; unread?: boolean; questions?: string[]; applied?: boolean; application?: Partial<ApplicationRow>; timing?: JobRow['boost_timing']; letter?: string } = {}) {
+function setup(options: { responses?: Record<string, (params: Json, count: number) => Json>; amount?: number; active?: boolean; score?: number; cooldown?: number; unread?: boolean; questions?: string[]; applied?: boolean; application?: Partial<ApplicationRow>; auto?: number; letter?: string } = {}) {
   const clock = { now: Date.parse('2026-01-10T12:00:00Z') };
-  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, turn: 0, interest_level: 3, boost_timing: options.timing ?? null, submit_failure: null, pasted_page: null, detail: options.unread ? null : { screening_questions: options.questions ?? ['Why you?'] } } as unknown as JobRow;
+  const job = { id: JOB, stage: 'awaiting_user' as Stage, score: options.score ?? 90, turn: 0, interest_level: 3, boost_max: null, invitation_uid: null, auto_boost: options.auto === undefined ? null : { max: options.auto, approved_at: '', outcome: null, tell: false }, submit_failure: null, pasted_page: null, detail: options.unread ? null : { screening_questions: options.questions ?? ['Why you?'] } } as unknown as JobRow;
   const draft = {
     job_id: JOB, version: 1,
     strategy_snapshot: { bidding: { boost: 'when_client_active', share_of_ceiling: 1 } },
@@ -45,7 +46,13 @@ function setup(options: { responses?: Record<string, (params: Json, count: numbe
     },
     connectsBalance: async () => 500,
     boostCase: async (a) => ({ boosted: a.boosted, posted_at: new Date(clock.now - 10_800_000), refusal, balance: 500, active_since: options.active === false ? null : new Date(clock.now - 3_600_000) }),
-    proposalStates: async () => [],
+    proposalStates: async () => (options.auto === undefined ? [] : [{ observed_at: new Date(clock.now), state: { status: 'Submitted' } as ProposalState }]),
+    changeAutoBoost: async (_, patch) => {
+      if (!job.auto_boost || job.auto_boost.outcome) return false;
+      job.auto_boost = { ...job.auto_boost, ...patch };
+      return true;
+    },
+    readyPreview: async () => [...previews.values()].find((p) => p.status === 'ready'),
     saveBoostRefusal: async (_, r) => void (refusal = r),
     markBoosted: async (_, connects) => void (boosted = connects),
     advance: async (_, from, to, patch = {}, { turn } = {}) => {
@@ -162,14 +169,15 @@ test('the first tap makes a preview and submits nothing (SUB-001)', async () => 
   assert.equal(t.count('confirm_preview confirm'), 0);
 });
 
-test('a proposal goes out without a boost, however cheap a top slot is (SUB-014)', async () => {
-  for (const timing of [null, 'when_client_active', 'never'] as const) {
-    const t = setup({ timing });
+test('a proposal goes out without a boost, and Submit approves one for later up to the number on its button (SUB-014)', async () => {
+  for (const max of [0, 80]) {
+    const t = setup();
     const preview = await t.ready();
     assert.equal(preview.connects_boost, 0);
-    assert.deepEqual(preview.details!.notes.map((n) => /without a boost.* at most 80 Connects/.test(n)), timing === 'never' ? [] : [true]);
-    assert.equal(t.count('manage_proposals create'), 1);
+    assert.equal(t.job.auto_boost === null, true);
+    assert.equal((await t.service.confirm(CHRIS, preview.preview_id, preview.terms_hash, max)).type, 'submitted');
     assert.ok(t.calls.every((c) => !('boost_connects' in c.params)));
+    assert.equal((t.job as JobRow).auto_boost?.max, max || undefined);
   }
 });
 
@@ -442,4 +450,67 @@ test('nothing is asked of Upwork for a proposal that cannot be boosted, or by an
   const t = setup();
   assert.equal((await t.service.prepareBoost('U_OTHER', PROPOSAL)).type, 'blocked');
   assert.equal(t.calls.length, 0);
+});
+
+const live = (current_top_bids: number[]) => ({ boost: { available: true, current_top_bids, min_boost_connects: 6, max_boost_connects: 492, recommended_connects: Math.min(...current_top_bids) + 1 } });
+const auction = (bids: number[]) => ({ 'manage_proposals edit': (_: Json, count: number) => ({ preview_id: `b${count}`, ...live(bids) }) });
+
+test('an approved boost goes out once by itself, with the bid of the rule (SUB-028)', async () => {
+  const t = setup({ auto: 80, responses: auction([50, 30, 25, 20]) });
+  t.job.stage = 'monitoring';
+  assert.deepEqual([await t.service.autoBoost(PROPOSAL), await t.service.autoBoost(PROPOSAL)], [true, false]);
+  assert.equal(t.boosted(), 33);
+  assert.equal(t.count('confirm_preview confirm'), 1);
+  assert.deepEqual([t.job.auto_boost?.outcome?.type, t.job.auto_boost?.outcome?.place, t.job.auto_boost?.tell], ['boosted', 2, true]);
+});
+
+test('no boost goes out by itself without approval, without an active client, or above the maximum (SUB-028)', async () => {
+  for (const options of [{}, { auto: 0 }, { auto: 80, active: false }, { auto: 80, application: { boosted: true } }]) {
+    const t = setup(options);
+    assert.equal(await t.service.autoBoost(PROPOSAL), false);
+    assert.equal(t.calls.length, 0);
+  }
+  const dear = setup({ auto: 40, responses: auction([61, 60, 58, 55]) });
+  assert.equal(await dear.service.autoBoost(PROPOSAL), true);
+  assert.equal(dear.count('confirm_preview confirm'), 0);
+  // Chris hears of it once, and it goes on when they raise the maximum.
+  assert.equal(await dear.service.autoBoost(PROPOSAL), false);
+  assert.equal(dear.job.auto_boost?.outcome, null);
+  dear.job.auto_boost!.max = 80;
+  assert.equal(await dear.service.autoBoost(PROPOSAL), true);
+  assert.ok(dear.boosted()! > 55 && dear.boosted()! <= 80);
+});
+
+test('Chris can call the boost off while it is prepared', async () => {
+  const t = setup({ auto: 80, responses: { 'manage_proposals edit': (_, count) => {
+    t.job.auto_boost!.max = 0;
+    return { preview_id: `b${count}`, ...live([50, 30, 25, 20]) };
+  } } });
+  assert.equal(await t.service.autoBoost(PROPOSAL), false);
+  assert.equal(t.count('confirm_preview confirm'), 0);
+});
+
+test('when Upwork refuses the boost it goes to Chris, and is not tried again; when Upwork is busy it is (SUB-030)', async () => {
+  const fail = (type: 'rejected' | 'throttled') => () => {
+    throw new UpworkError(type, 'This proposal cannot be boosted.');
+  };
+  const refused = setup({ auto: 80, responses: { 'manage_proposals edit': fail('rejected') } });
+  assert.deepEqual([await refused.service.autoBoost(PROPOSAL), await refused.service.autoBoost(PROPOSAL)], [true, false]);
+  assert.equal(refused.job.auto_boost?.outcome?.type, 'refused');
+  assert.equal(refused.count('manage_proposals edit'), 1);
+  const busy = setup({ auto: 80, responses: { 'manage_proposals edit': fail('throttled') } });
+  assert.equal(await busy.service.autoBoost(PROPOSAL), false);
+  assert.equal(busy.job.auto_boost?.outcome, null);
+});
+
+test('a boost that is refused at the last step, or whose result is unknown, is never sent twice', async () => {
+  const broken = () => {
+    throw new UpworkError('network', 'Connection lost');
+  };
+  for (const get of [() => ({ data: { vendorProposal: { boosted: false } } }), broken]) {
+    const t = setup({ auto: 80, responses: { ...auction([50, 30, 25, 20]), 'confirm_preview confirm': broken, 'list_freelancer_proposals get': get } });
+    assert.deepEqual([await t.service.autoBoost(PROPOSAL), await t.service.autoBoost(PROPOSAL)], [true, false]);
+    assert.equal(t.count('confirm_preview confirm'), 1);
+    assert.equal(t.job.auto_boost?.outcome?.connects, 33);
+  }
 });

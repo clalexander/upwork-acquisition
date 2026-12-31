@@ -56,6 +56,8 @@ boost:
   average_base_connects: 14
   # No boost at submission, and later only while the client was seen opening or messaging proposals within this time.
   client_active_within_hours: 24
+  # A bid goes 10% over the one it beats, and at least 3 Connects. Each place higher may add 10% of the most for the boost.
+  bidding: { cushion_share: 0.1, cushion_min: 3, place_share: 0.1 }
   usd_per_connect: 0.15
 upwork:
   max_calls_per_minute: 6

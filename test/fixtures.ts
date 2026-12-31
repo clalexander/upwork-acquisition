@@ -37,6 +37,7 @@ export const settings = {
     reserve_applications: 10,
     average_base_connects: 10,
     client_active_within_hours: 24,
+    bidding: { cushion_share: 0.1, cushion_min: 3, place_share: 0.1 },
     usd_per_connect: 0.15,
   },
 } as unknown as Settings;

@@ -16,7 +16,9 @@ export interface Ask {
 export const headlineOf = ({ title, urgency, icon = 'ℹ️' }: Ask): string => `${{ now: '🚨', decide: '👉', info: icon }[urgency]} ${title}`;
 
 /** What a message about a submitted proposal wants from Chris. */
-export const PURPOSES = ['boost', 'prepare_for_call', 'answer_offer', 'consider_withdrawing', 'stop_following', 'wait'] as const;
+export const ADVICE = ['boost', 'prepare_for_call', 'answer_offer', 'consider_withdrawing', 'stop_following', 'wait'] as const;
+/** What a message about a proposal is for: an advice, or the report of a boost that the service made by itself. */
+export const PURPOSES = [...ADVICE, 'boosted'] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
 export const PURPOSE_ASKS: Record<Purpose, Ask> = {
@@ -24,6 +26,7 @@ export const PURPOSE_ASKS: Record<Purpose, Ask> = {
   answer_offer: { title: 'You have an offer. Answer it on Upwork', urgency: 'now' },
   prepare_for_call: { title: 'Get ready for a call', urgency: 'now' },
   consider_withdrawing: { title: 'Withdraw this proposal?', urgency: 'decide' },
+  boosted: { title: 'I boosted this proposal', urgency: 'info', icon: '🚀' },
   stop_following: { title: 'This one is over', urgency: 'info', icon: '🏁' },
   wait: { title: 'News, nothing to do', urgency: 'info', icon: '👀' },
 };

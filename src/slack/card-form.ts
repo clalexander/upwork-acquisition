@@ -1,6 +1,7 @@
 import { DURATIONS, type Question } from '../claude/schemas.ts';
 import type { Evidence } from '../policy/library.ts';
-import { BOOST_TIMINGS, type BoostTiming, type Strategy } from '../policy/strategy.ts';
+import type { LiveBoost } from '../policy/bidding.ts';
+import type { Strategy } from '../policy/strategy.ts';
 import type { AssessmentRow, DraftRow, JobRow } from '../store.ts';
 import { cut } from '../text.ts';
 import type { DraftEdit, JobChanges } from '../workflows/job-actions.ts';
@@ -8,11 +9,6 @@ import {
   chooseMany, chooseOne, context, escape, heading, MAX_INPUT, modal, numberInput, readMany, readOne, select, textInput, words, type Block, type FormState, type Option,
 } from './kit.ts';
 
-export const TIMING_LABELS: Record<BoostTiming, string> = {
-  never: 'No boost',
-  when_client_active: 'Offer a boost when the client is active',
-};
-const BY_STRATEGY = 'strategy';
 const INTEREST = ['1, barely', '2', '3, normal', '4', '5, very much'];
 const MAX_HIGHLIGHTS = 4;
 
@@ -88,16 +84,11 @@ export function changeModal(data: DraftData): Block {
     numberInput(id('hours'), 'Realistic total hours', terms.hours.base),
     select(id('duration'), 'Duration', DURATIONS.map((value) => ({ value, text: words(value) })), terms.duration),
     ...(hourly ? [] : [textInput(id('milestones'), 'Milestones, one per line: amount | description', milestoneText(draft), { multiline: true })]),
-    heading('Boost'),
-    chooseOne(
-      id('timing'),
-      'It goes out without one. Later?',
-      [
-        { value: BY_STRATEGY, text: `As the strategy says: ${TIMING_LABELS[draft.strategy_snapshot.bidding.boost].toLowerCase()}` },
-        ...BOOST_TIMINGS.map((value) => ({ value, text: TIMING_LABELS[value] })),
-      ],
-      job.boost_timing ?? BY_STRATEGY,
-    ),
+    // Upwork boosts no answer to an invitation.
+    ...(job.invitation_uid ? [] : [
+      heading('Boost'),
+      numberInput(id('boost_max'), 'Most Connects for the automatic boost', job.boost_max, { hint: 'I boost once the client opens or answers proposals. 0 means no boost. Empty goes by the match, as the card shows.' }),
+    ]),
     heading('Approach'),
     ...(strategies.length > 0
       ? [select(id('strategy'), 'Strategy', strategies.map((s) => ({ value: s.id, text: draft.applicable_strategy_ids.includes(s.id) ? s.name : `${s.name} (not matched)` })), draft.strategy_id)]
@@ -108,6 +99,33 @@ export function changeModal(data: DraftData): Block {
     textInput(id('facts'), 'What should I know about you or the job?', '', { multiline: true, hint: 'Facts and answers start a new assessment and a new draft.' }),
     ...questions,
   ]);
+}
+
+/** The most for the automatic boost alone, which changes nothing else about the proposal. */
+export const boostMaxModal = (job: JobRow, current: number): Block =>
+  modal('change_boost', 'Boost maximum', job.id, [
+    context(`*${escape(cut(job.title, 150))}*\nWhat it is worth to you to be seen in a boosted place. I bid what the live bids call for, never more than this, once the client opens or answers proposals. 0 means no boost.`),
+    numberInput('max', 'Most Connects', current),
+  ]);
+
+/** Works out a bid from the bids that Chris sees on Upwork, when Upwork does not show them to the service. */
+export const workOutBidModal = (job: JobRow, max: number | null): Block =>
+  modal('work_out_bid', 'Work out a bid', job.id, [
+    context('Upwork shows the top bids where you boost a proposal. Nothing is sent or spent by this.'),
+    textInput('bids', 'The top bids you see', '', { optional: false, hint: 'Up to four numbers, such as 65, 6. Write 0 when there are none.' }),
+    numberInput('max', 'Most Connects', max),
+  ], 'Work it out');
+
+export function readConnects(state: FormState): number {
+  const max = Number(readOne(state, 'max') || NaN);
+  if (!Number.isInteger(max) || max < 0) throw new Error('Enter a whole number of Connects.');
+  return max;
+}
+
+export function readBids(state: FormState): LiveBoost {
+  const bids = (readOne(state, 'bids') ?? '').match(/\d+/g)?.map(Number);
+  if (!bids || bids.length > 4) throw new Error('Enter up to four numbers, or 0 when there are no bids.');
+  return { available: true, current_top_bids: bids.filter((b) => b > 0) };
 }
 
 /** Where Chris pastes the client's questions when Upwork does not open the job page for the service (DEC-073). */
@@ -179,8 +197,8 @@ export function readForm(state: FormState, data: FormData): JobChanges {
   }
   const strategy = read('strategy');
   const interest = Number(read('interest') || job.interest_level);
-  const choice = read('timing');
-  const timing = choice ? (BOOST_TIMINGS.find((t) => t === choice) ?? null) : job.boost_timing;
+  const most = read('boost_max');
+  const boostMax = most === undefined ? job.boost_max : most === '' ? null : Number(most);
   return {
     answers: questionsOf(data).map((q, i) => ({ question: q.question, answer: answerTo(state, formId(data, `q${i}`), q) })).filter((a) => a.answer),
     facts: read('facts') ?? '',
@@ -188,6 +206,6 @@ export function readForm(state: FormState, data: FormData): JobChanges {
     edit: draft ? readEdit(state, { ...data, draft }) : {},
     ...(strategy && strategy !== draft?.strategy_id ? { strategy_id: strategy } : {}),
     ...(interest !== job.interest_level ? { interest_level: interest } : {}),
-    ...(timing !== job.boost_timing ? { boost_timing: timing } : {}),
+    ...(boostMax !== job.boost_max ? { boost_max: boostMax } : {}),
   };
 }

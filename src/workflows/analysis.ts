@@ -8,7 +8,7 @@ import { isRequested, REQUESTED_PRIORITY } from '../policy/attention.ts';
 import { heldRating, proposalsOnArrival, rateCompetition, type CompetitionRating } from '../policy/competition.ts';
 import { draftProblems } from '../policy/draft-checks.ts';
 import type { PolicyLibrary } from '../policy/library.ts';
-import { boostPlan, termProblems } from '../policy/money.ts';
+import { boostMaximum, termProblems } from '../policy/money.ts';
 import { decide, isSampled, jobPolicy, prefilter, scoreInput, underpaid, worthFullAssessment, type AssessmentInput, type ScoredVerdict } from '../policy/score.ts';
 import { applicable, type Strategy } from '../policy/strategy.ts';
 import { isQuiet, type Settings, type SettingsStore } from '../settings.ts';
@@ -519,7 +519,7 @@ export class Analysis implements DraftEditor {
       proposals_expected_when_ours_arrives: proposalsOnArrival(job, policy.competition),
       connects_cost: base,
       connects_balance: balance,
-      later_boost_ceiling_connects: boostPlan({ ...job, boost_timing: null }, best, balance, base ?? boost.average_base_connects, this.settings.current).limit,
+      later_boost_ceiling_connects: boostMaximum({ ...job, boost_max: null }, best, balance, base ?? boost.average_base_connects, this.settings.current),
     });
   }
 

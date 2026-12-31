@@ -59,9 +59,6 @@ const analysis = new Analysis(store, upwork, claude, policy, settings, slack, wo
 const review = new Review(store, settings, slack);
 await review.load();
 const jobs = new JobActions(store, slack, config.slack.userId, analysis, work);
-const proposals = new Proposals(store, upwork, claude, policy, settings, slack);
-const conversations = new Conversations(store, upwork, claude, policy, settings, slack);
-const commands = new Commands({ store, settings, policy, claude, upwork, discovery, proposals, conversations, jobs, notifier: slack });
 const submission = new SubmissionService({
   userId: config.slack.userId,
   store,
@@ -70,6 +67,9 @@ const submission = new SubmissionService({
   highlights: (ids) => policy.highlights(ids),
   issues: claude.issues,
 });
+const proposals = new Proposals(store, upwork, claude, policy, settings, slack, submission);
+const conversations = new Conversations(store, upwork, claude, policy, settings, slack);
+const commands = new Commands({ store, settings, policy, claude, upwork, discovery, proposals, conversations, jobs, notifier: slack });
 
 // A crash may have interrupted an action. Never assume it went through: the proposal sync finds real submissions.
 await sql`update preview set status = 'failed' where status = 'confirming'`;
@@ -253,6 +253,7 @@ const running = Promise.all([
   poll('proposals', proposals.sync),
   runner.work('proposals', 'watch', proposals.watch),
   runner.work('proposals', 'advise', proposals.advise),
+  runner.work('proposals', 'tell_boosts', proposals.tellBoosts),
   // Messages: brings clients who wait for an answer to Chris.
   poll('messages', conversations.read),
   runner.work('messages', 'tell', conversations.tell),

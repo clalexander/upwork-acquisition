@@ -13,7 +13,8 @@ const CONFIRMED: readonly unknown[] = ['proposal', 'proposal_accept_invitation',
 /**
  * The complete list of Upwork operations this service may perform.
  * Writes exist only on the interactive lane: preparing a proposal or the answer to an invitation, adding a boost to a
- * submitted one, confirming any of these, and answering in a conversation that exists already.
+ * submitted one, confirming any of these, and answering in a conversation that exists already. They follow a tap by Chris,
+ * except for a boost that Chris approved with the proposal (DEC-089) and an automatic answer to a client (DEC-064).
  * A proposal never carries a boost.
  */
 export function isAllowed(lane: Lane, tool: string, action: string, params: Record<string, unknown> = {}): boolean {

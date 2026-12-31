@@ -1,7 +1,7 @@
 // TST-005: client activity is noticed once, and a boost is offered only while it can help.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boostPlan } from '../src/policy/money.ts';
+import { boostMaximum } from '../src/policy/money.ts';
 import { activeSince, boostClosed, boostRefusal, boostState, boostWaits, clientIsActive, detectEvents, nextLook, taskEnded } from '../src/policy/proposals.ts';
 import { createdAt, type ProposalState } from '../src/upwork/parse.ts';
 import { placeNews } from '../src/policy/attention.ts';
@@ -102,13 +102,17 @@ test('fresh proposals are read hourly, less often when many share the looks, old
   assert.equal(minutes(HOUR, 25), 90);
 });
 
-test("Chris's boost timing wins over the strategy, and an unscored job gets the lowest limit", () => {
+test("Chris's maximum for a boost wins over the strategy, and an unscored job gets the lowest limit", () => {
   const never = { boost: 'never', share_of_ceiling: 0 } as const;
-  const job = { score: 90, interest_level: 3, boost_timing: null };
-  assert.deepEqual(boostPlan(job, never, 500, 0, settings), { timing: 'never', limit: 0 });
-  assert.deepEqual(boostPlan({ ...job, boost_timing: 'when_client_active' }, never, 500, 0, settings), { timing: 'when_client_active', limit: 80 });
-  assert.equal(boostPlan({ ...job, score: null, boost_timing: 'when_client_active' }, null, 500, 0, settings).limit, 20);
-  assert.equal(boostPlan({ ...job, boost_timing: 'when_client_active' }, null, 100, 0, settings).limit, 0);
+  const job = { score: 90, interest_level: 3, boost_max: null, auto_boost: null, invitation_uid: null };
+  const later = { boost: 'when_client_active', share_of_ceiling: 1 } as const;
+  assert.equal(boostMaximum(job, never, 500, 0, settings), 0);
+  assert.equal(boostMaximum(job, later, 500, 0, settings), 80);
+  assert.equal(boostMaximum({ ...job, boost_max: 150 }, never, 500, 0, settings), 150);
+  assert.equal(boostMaximum({ ...job, boost_max: 0 }, later, 500, 0, settings), 0);
+  assert.equal(boostMaximum({ ...job, score: null }, later, 500, 0, settings), 20);
+  assert.equal(boostMaximum(job, later, 100, 0, settings), 0);
+  assert.equal(boostMaximum({ ...job, invitation_uid: 'i' }, later, 500, 0, settings), 0);
 });
 
 test('the job number is found in any form Chris may paste', () => {
