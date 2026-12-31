@@ -43,7 +43,7 @@ flowchart LR
 
 - **Discovery** reads the newest jobs of whole categories, the freelancer's personal feed, a rotating list of title searches, and invitations.
 - **Analysis** takes every stored job through the funnel below, wherever the job came from. A link that the freelancer pastes into Slack goes the same way.
-- **Proposals** follows each submitted proposal and suggests what to do next, for example to prepare for a call, or to add a boost now because the client is reading.
+- **Proposals** follows each submitted proposal and suggests what to do next, for example to prepare for a call, or to look at an offer. It also adds the boost that was approved with the proposal, once the client is reading.
 - **Messages** reads the conversations with clients and speaks up when an urgent one waits.
 
 ## The funnel
@@ -106,7 +106,7 @@ The bar for the stack stays the same. A busy day puts more jobs on it, but the b
 
 - **A job that cannot wait is marked.** A fresh job with few proposals gets "Needs you now". The mark goes away when it is no longer true.
 - **A suggestion is not taken back because time passes.** More proposals will arrive while the freelancer reads. The rating keeps the value it had when the card was sent. Before that, while a job waits on the stack, code rates it again every minute, so the order follows the competition and a job that falls below the bar leaves the stack.
-- **A boost waits for the client.** A top place is charged even when the client never looks. The service therefore offers one only after it has seen the client open or answer proposals.
+- **A boost waits for the client.** A top place is charged even when the client never looks. The service therefore adds one only after it has seen the client open or answer proposals. The freelancer sets the most it may cost, and submitting the proposal approves that. The service picks the cheapest place that is worth it, with some room over the bid below, and never goes above that maximum.
 - **A prepared submission expires** after 20 minutes, so that nobody confirms something they no longer remember.
 
 ## When a client writes

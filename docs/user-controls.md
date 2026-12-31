@@ -7,7 +7,7 @@ The service prepares, the freelancer decides. This page shows what they decide, 
 | Action | What it takes |
 | --- | --- |
 | Submit a proposal, or answer an invitation | Two taps: prepare the official preview, then confirm exactly that one with its price on the button. If Upwork will not open the job page for the service, the freelancer first pastes the client's questions into a window |
-| Spend extra on a boost | Two taps: check today's price, then confirm it |
+| Spend extra on a boost | Approved when submitting, up to the maximum on the button. *Change boost maximum* sets another one, and 0 calls it off, until the boost goes out. Without that approval: two taps, check today's price, then confirm it |
 | Answer a client | Pick or write an answer, check it in a window, send it |
 | Write a letter | One tap, because it costs money. Nothing is sent by it |
 | Skip a job that the freelancer has worked on | One tap. The service only suggests it |
